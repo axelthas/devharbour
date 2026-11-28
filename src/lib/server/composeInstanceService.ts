@@ -5,11 +5,11 @@ import type { ChoiceOutcome } from '../stackKinds/types.js';
  */
 import { execFile } from 'node:child_process';
 import { existsSync } from 'node:fs';
-import { hostname } from 'node:os';
+import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { composeGlobalArgs, type ComposeInstanceCommand } from '../composeCommands.js';
 import { collectInstanceOccupancy } from './composeInstanceOccupancy.js';
-import { instanceHostPath } from './composeInstanceHostPath.js';
+import { dashboardDockerId, instanceHostPath } from './composeInstanceHostPath.js';
 import { INSTANCE_LABEL, VOLUME_IDENTITY_LABEL } from './composeInstanceOverride.js';
 import { prepareInstance } from './composeInstancePrepare.js';
 import {
@@ -128,14 +128,31 @@ function matchesTarget(record: InstanceRecord, target: ComposeTarget): boolean {
 }
 
 /** Map a dashboard path to the Docker host path through this container's own bind mounts. */
-async function hostPathFor(client: InstanceDocker, path: string): Promise<string | undefined> {
-	try {
-		const info = await client.getContainer(hostname()).inspect();
-		return instanceHostPath(path, (info.Mounts ?? []) as never[]);
-	} catch {
-		// Outside a container, dashboard paths are host paths.
-		return existsSync('/.dockerenv') ? undefined : path;
-	}
+async function hostPathFor(client: InstanceDocker, path: string, fileId: string): Promise<string> {
+	const mountInfo = await readFile('/proc/self/mountinfo', 'utf8').catch(() => '');
+	const id = dashboardDockerId(mountInfo);
+	if (!id && !existsSync('/.dockerenv')) return path;
+	if (!id)
+		throw new InstanceRequestError(
+			503,
+			`Cannot mount instance file "${fileId}": could not identify the DevHarbour container.`
+		);
+	const info = await client
+		.getContainer(id)
+		.inspect()
+		.catch(() => {
+			throw new InstanceRequestError(
+				503,
+				`Cannot mount instance file "${fileId}": Docker could not inspect the DevHarbour container. Check the dashboard's Docker connection.`
+			);
+		});
+	const result = instanceHostPath(path, (info.Mounts ?? []) as never[]);
+	if ('reason' in result)
+		throw new InstanceRequestError(
+			409,
+			`Cannot mount instance file "${fileId}": ${result.reason}.`
+		);
+	return result.source;
 }
 
 /** Shared adapters for reservation and preparation. */
@@ -157,7 +174,7 @@ function adapters(
 				await docker(['compose', 'version', '--short'], target.projectDirectory, CHECK_TIMEOUT_MS)
 			).stdout.trim(),
 		getSourceConfig: async () => (await loadComposeInstanceSource(target)).raw,
-		hostPath: (path: string) => hostPathFor(client, path),
+		hostPath: (path: string, fileId: string) => hostPathFor(client, path, fileId),
 		checkConfig: async (record: InstanceRecord, overridePath: string) => {
 			const args = [
 				...composeGlobalArgs(target.repoPath, target.selection, source.overrideFile, {

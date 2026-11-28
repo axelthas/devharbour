@@ -27,7 +27,7 @@ export interface PrepareInstanceInput {
 	getComposeVersion: () => Promise<string>;
 	getSourceConfig: () => Promise<unknown>;
 	getOccupancy: () => Promise<DockerOccupancy>;
-	hostPath: (path: string) => Promise<string | undefined>;
+	hostPath: (path: string, fileId: string) => Promise<string | undefined>;
 	checkConfig: (record: InstanceRecord, overridePath: string) => Promise<unknown>;
 	/** Set by re-plan: the same instance generation may keep its project, volumes and previous subnets. */
 	owned?: { subnets: string[] };

@@ -101,7 +101,7 @@ export async function renderInstanceFiles(options: {
 	declarations: FileDeclaration[];
 	plan: ComposeInstancePlan;
 	kind: KindDescriptor;
-	hostPath: (path: string) => Promise<string | undefined>;
+	hostPath: (path: string, fileId: string) => Promise<string | undefined>;
 }): Promise<Record<string, InstanceMount[]>> {
 	const directory = join(options.instanceDirectory, 'files');
 	try {
@@ -127,7 +127,7 @@ export async function renderInstanceFiles(options: {
 		ids.add(declaration.id);
 		const targetServices = targets(declaration, options.plan, options.kind);
 		const path = join(directory, declaration.id);
-		const source = await options.hostPath(path);
+		const source = await options.hostPath(path, declaration.id);
 		if (!source || !isAbsolute(source)) invalid('Docker cannot resolve the instance file path');
 		const contents = await sourceFile(options.canonicalRepoPath, declaration.from.path);
 		await writeInstanceOverride(

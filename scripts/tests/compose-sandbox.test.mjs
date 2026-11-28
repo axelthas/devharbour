@@ -2027,21 +2027,53 @@ test('rendered files rewrite addresses only, refuse unverified host paths and st
 	await assert.rejects(instanceFiles.renderInstanceFiles(options), /invalid or inaccessible/);
 });
 
-test('instance bind files use the closest verified Docker host mount', () => {
+test('instance binds use the closest verified Docker mount and report why resolution failed', () => {
 	const mounts = [
 		{ Type: 'bind', Source: '/host/work', Destination: '/workspaces' },
 		{ Type: 'volume', Source: '/var/lib/docker/volumes/x', Destination: '/workspaces/private' }
 	];
-	assert.equal(
-		instanceHostPath.instanceHostPath(
-			'/workspaces/.devharbour/instances/example/files/hosts',
-			mounts
-		),
-		'/host/work/.devharbour/instances/example/files/hosts'
+	const path = '/workspaces/.devharbour/instances/example/files/hosts';
+	assert.deepEqual(instanceHostPath.instanceHostPath(path, mounts), {
+		source: '/host/work/.devharbour/instances/example/files/hosts'
+	});
+	assert.match(
+		instanceHostPath.instanceHostPath('/workspaces/private/file', mounts).reason,
+		/bind mount/
 	);
-	assert.equal(instanceHostPath.instanceHostPath('/workspaces/private/file', mounts), undefined);
-	assert.equal(instanceHostPath.instanceHostPath('/other/file', mounts), undefined);
-	assert.equal(instanceHostPath.instanceHostPath('/workspaces/../other/file', mounts), undefined);
+	assert.match(instanceHostPath.instanceHostPath('/other/file', mounts).reason, /not mounted/);
+	assert.match(
+		instanceHostPath.instanceHostPath('/workspaces/../other/file', mounts).reason,
+		/invalid/
+	);
+	assert.match(
+		instanceHostPath.instanceHostPath(path, [...mounts, { ...mounts[0], Source: '/other' }]).reason,
+		/conflicting/
+	);
+	assert.match(
+		instanceHostPath.instanceHostPath(path, [{ ...mounts[0], Source: 'relative' }]).reason,
+		/valid source/
+	);
+});
+
+test('dashboard Docker identity comes from system mounts, not its hostname', () => {
+	const id = 'a'.repeat(64);
+	const other = 'b'.repeat(64);
+	const mount = (id, file, target) =>
+		`123 456 8:1 /docker/containers/${id}/${file} ${target} rw - ext4 /dev/sda rw`;
+	const identity = mount(id, 'hostname', '/etc/hostname');
+	assert.equal(
+		instanceHostPath.dashboardDockerId(`${identity}\n${mount(id, 'hosts', '/etc/hosts')}`),
+		id
+	);
+	assert.equal(
+		instanceHostPath.dashboardDockerId(`${identity}\n${mount(other, 'hosts', '/etc/hosts')}`),
+		undefined
+	);
+	assert.equal(instanceHostPath.dashboardDockerId(mount(id, 'hostname', '/other')), undefined);
+	assert.equal(
+		instanceHostPath.dashboardDockerId(mount('not-a-docker-id', 'hostname', '/etc/hostname')),
+		undefined
+	);
 });
 
 test('preparation marks a reservation ready only after Compose verifies the override', async () => {
