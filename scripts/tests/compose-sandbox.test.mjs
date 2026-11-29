@@ -225,6 +225,7 @@ export default {
 		{
 			'node:child_process': './boundaries.mjs',
 			'../composeCommands.js': './commands.mjs',
+			'../imageReference.js': './image.mjs',
 			'./composeInstanceOccupancy.js': './instance-occupancy.mjs',
 			'./composeInstanceHostPath.js': './instance-hostpath.mjs',
 			'./composeInstanceOverride.js': './instance-override.mjs',
@@ -2557,4 +2558,55 @@ test('observation route reads only the verified project and never writes a versi
 			),
 		{ status: 409 }
 	);
+});
+
+test('Docker Services recovers an original sandbox only from verified Compose labels', async () => {
+	const target = await sandbox.resolveComposeTarget(root, input());
+	const desc = observableDescriptor();
+	const config = {
+		...JSON.parse(actionConfig().stdout),
+		name: 'label-stack',
+		'x-devharbour': desc
+	};
+	state.configResult = { stdout: JSON.stringify(config), stderr: '' };
+	const labels = (extra = {}) => ({
+		'com.docker.compose.project': config.name,
+		'com.docker.compose.project.working_dir': target.projectDirectory,
+		'com.docker.compose.project.config_files': [
+			...target.selection.files.map((file) => join(repo, file)),
+			'/data/compose-overrides/label-stack-0123456789ab.yaml'
+		].join(','),
+		'com.docker.compose.project.environment_file': join(repo, target.selection.envFile),
+		'com.docker.compose.service': 'web',
+		'devcontainer-dashboard.sandbox.tag': '26.0.63',
+		...extra
+	});
+	let containers = [{ Id: 'a'.repeat(64), State: 'running', Labels: labels() }];
+	const list = async () => containers;
+	const view = await instanceService.describeStack(root, config.name, list);
+	assert.equal(view.kind.kind, 'fixture-stack');
+	// Compose does not label profiles: recovery uses none and still requires known services.
+	assert.deepEqual(view.request, {
+		repoPath: target.repoPath,
+		files: target.selection.files,
+		envFile: target.selection.envFile,
+		profiles: [],
+		tag: '26.0.63'
+	});
+	assert.equal(view.kind.actions[0].observable, true);
+	const override = sandbox.composeOverridePath(
+		{ ...target, selection: { ...target.selection, tag: '26.0.63' } },
+		config.name
+	);
+	await assert.rejects(readFile(override), { code: 'ENOENT' });
+	for (const extra of [
+		{ 'com.docker.compose.project.working_dir': '/foreign' },
+		{ 'com.docker.compose.service': 'unknown-service' },
+		{ 'devcontainer-dashboard.instance': config.name }
+	]) {
+		containers = [{ Id: 'a'.repeat(64), State: 'running', Labels: labels(extra) }];
+		const generic = await instanceService.describeStack(root, config.name, list);
+		assert.equal(generic.kind.presenter, 'generic');
+		assert.equal(generic.request, undefined);
+	}
 });

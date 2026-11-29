@@ -209,7 +209,9 @@ it('keeps the selected instance observation when an old target responds late', a
 	await vi.waitFor(() => expect(loaded).toHaveBeenCalledWith(project));
 	const target = page.getByLabelText('Target', { exact: true });
 	await target.selectOptions(`${project}-i1`);
-	await expect.element(page.getByText(/Current mode: Testing.*1\/2 verified/)).toBeVisible();
+	const testing = page.getByRole('button', { name: 'Testing', exact: true });
+	await expect.element(testing).toHaveAttribute('aria-current', 'true');
+	await expect.element(page.getByRole('button', { name: /1\/2 hosts/ })).toBeVisible();
 	stale.resolve(
 		Response.json({
 			project,
@@ -221,6 +223,68 @@ it('keeps the selected instance observation when an old target responds late', a
 		})
 	);
 	await stale.promise;
-	await expect.element(page.getByText(/Current mode: Testing/)).toBeVisible();
-	await expect.element(page.getByText(/Current mode: Operational/)).not.toBeInTheDocument();
+	await expect.element(testing).toHaveAttribute('aria-current', 'true');
+	await expect
+		.element(page.getByRole('button', { name: 'Operational', exact: true }))
+		.not.toHaveAttribute('aria-current');
+	expect(page.getByText(/Current mode/).elements()).toHaveLength(0);
+});
+
+it('highlights the observed mode in Docker Services and marks a mixed system', async () => {
+	const view: StackView = {
+		project,
+		kind: {
+			kind: 'polaris-sandbox',
+			presenter: 'profile',
+			source: 'compose',
+			actions: [{ ...mode, observable: true }]
+		},
+		actionState: {},
+		request: { repoPath: 'solution', files: ['compose.yaml'], profiles: [] }
+	};
+	let observed: object = {
+		project,
+		action: 'mode',
+		status: 'verified',
+		option: 'mode-training',
+		verified: 2,
+		hosts: [
+			{ service: 'fdp-a', status: 'observed', option: 'mode-training' },
+			{ service: 'fdp-b', status: 'observed', option: 'mode-training' }
+		]
+	};
+	vi.stubGlobal(
+		'fetch',
+		vi.fn(async (url: string) => {
+			if (url.startsWith('/api/compose/stack?')) return Response.json(view);
+			if (url.startsWith('/api/compose/observation?')) return Response.json(observed);
+			throw new Error(`Unexpected fixture request: ${url}`);
+		})
+	);
+	root = document.createElement('div');
+	document.body.append(root);
+	component = mount(ComposeGroupRow, {
+		target: root,
+		props: { projectName: project, containers: [], vscodeSshHost: '', onRefresh: async () => {} }
+	});
+	const training = page.getByRole('button', { name: 'Training', exact: true });
+	await expect.element(training).toHaveAttribute('aria-current', 'true');
+	expect(page.getByText(/Current mode|Last request/).elements()).toHaveLength(0);
+	observed = {
+		project,
+		action: 'mode',
+		status: 'mixed',
+		verified: 2,
+		hosts: [
+			{ service: 'fdp-a', status: 'observed', option: 'mode-training' },
+			{ service: 'fdp-b', status: 'observed', option: 'mode-testing' }
+		]
+	};
+	await page.getByRole('button', { name: 'Refresh mode' }).click();
+	await expect.element(page.getByRole('button', { name: /Mixed/ })).toBeVisible();
+	await expect.element(training).not.toHaveAttribute('aria-current');
+	await page.getByRole('button', { name: /Mixed/ }).click();
+	await expect
+		.element(page.getByRole('list', { name: 'Mode per host' }))
+		.toHaveTextContent(/fdp-b.*Testing/);
 });

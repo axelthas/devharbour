@@ -3,12 +3,13 @@
 	import { tick } from 'svelte';
 	import { choiceLabel, type ChoiceOutcome } from '$lib/stackKinds/types';
 	import { errorMessage, requestJson } from '$lib/requests';
-	import ChoiceObservation from './ChoiceObservation.svelte';
+	import ChoiceControl from './ChoiceControl.svelte';
 	import RequestError from '../RequestError.svelte';
 	import type { PresenterProps } from './types';
 
 	let { view, onChanged }: PresenterProps = $props();
 	let busy = $state<string | null>(null);
+	let busyOption = $state<string | null>(null);
 	let dialog: HTMLDialogElement;
 	let pending = $state<{ action: string; option: string; label: string } | null>(null);
 	let message = $state('');
@@ -28,6 +29,7 @@
 	async function run(action: string, option: string, confirmed: boolean) {
 		if (blocked || busy !== null) return;
 		busy = action;
+		busyOption = option;
 		message = '';
 		try {
 			const outcome = await requestJson<ChoiceOutcome>('/api/compose/action', {
@@ -41,6 +43,7 @@
 			message = errorMessage(cause);
 		} finally {
 			busy = null;
+			busyOption = null;
 			refreshes = { ...refreshes, [action]: (refreshes[action] ?? 0) + 1 };
 		}
 	}
@@ -63,64 +66,63 @@
 
 {#each view.kind.actions ?? [] as action (action.id)}
 	{@const outcome = latestOutcome(action.id)}
-	<div
-		class="flex flex-wrap items-center gap-x-3 gap-y-2 text-sm"
-		role="group"
-		aria-label={action.label}
-	>
+	<div class="flex flex-wrap items-center gap-x-3 gap-y-2 text-sm">
 		<span class="font-semibold">{action.label}</span>
-		<div class="flex flex-wrap gap-1 rounded-lg bg-[#eceff4] p-1 dark:bg-[#2e3440]">
-			{#each action.options as option (option)}
-				{@const label = choiceLabel(action, option)}
-				<button
-					type="button"
-					disabled={blocked || busy !== null}
-					onclick={() => void choose(action.id, option, label, action.confirm.includes(option))}
-					class="rounded-md px-3 py-1.5 font-medium hover:bg-[#d8dee9] disabled:opacity-50 dark:hover:bg-[#434c5e]"
-				>
-					{label}
-				</button>
-			{/each}
-		</div>
-		<div class="min-w-0 text-xs text-[#4c566a] dark:text-[#d8dee9]" aria-live="polite">
-			{#if busy === action.id}
-				Sending request…
-			{:else if outcome}
-				Last request: {choiceLabel(action, outcome.value)} ·
-				<time datetime={outcome.at}
-					>{new Date(outcome.at).toLocaleTimeString([], {
-						hour: '2-digit',
-						minute: '2-digit'
-					})}</time
-				>
-				· {outcome.result === 'failed'
-					? 'failed'
-					: outcome.result === 'partial'
-						? 'partial'
-						: outcome.readBackPassed
-							? 'read-back passed'
-							: 'not verified'}
-			{:else if !action.observable}
-				Current state not verified
-			{/if}
-		</div>
-		{#if action.observable}
-			<ChoiceObservation
-				{action}
-				project={view.project}
-				request={view.request}
-				refresh={refreshes[action.id] ?? 0}
-			/>
+		<ChoiceControl
+			{action}
+			project={view.project}
+			request={view.request}
+			disabled={blocked}
+			busyOption={busy === action.id ? busyOption : busy === null ? null : ''}
+			refresh={refreshes[action.id] ?? 0}
+			onChoose={(option) =>
+				void choose(
+					action.id,
+					option,
+					choiceLabel(action, option),
+					action.confirm.includes(option)
+				)}
+		/>
+		{#if !action.observable}
+			<div class="min-w-0 text-xs text-[#4c566a] dark:text-[#d8dee9]" aria-live="polite">
+				{#if busy === action.id}
+					Sending request…
+				{:else if outcome}
+					Last request: {choiceLabel(action, outcome.value)} ·
+					<time datetime={outcome.at}
+						>{new Date(outcome.at).toLocaleTimeString([], {
+							hour: '2-digit',
+							minute: '2-digit'
+						})}</time
+					>
+					· {outcome.result === 'failed'
+						? 'failed'
+						: outcome.result === 'partial'
+							? 'partial'
+							: outcome.readBackPassed
+								? 'read-back passed'
+								: 'not verified'}
+				{:else}
+					Current state not verified
+				{/if}
+			</div>
 		{/if}
-		{#if outcome?.services?.length && outcome.result !== 'ok'}
+		{#if outcome?.services?.length && outcome.result !== 'ok' && busy !== action.id}
 			<details class="basis-full text-xs">
-				<summary class="cursor-pointer"
+				<summary
+					class="inline-flex cursor-pointer rounded-full border border-[#bf616a]/40 bg-[#bf616a]/10 px-2 py-0.5 font-medium text-[#bf616a]"
 					>{outcome.services.filter((item) => item.result === 'ok').length}/{outcome.services
 						.length} services succeeded</summary
 				>
-				<ul class="mt-1 pl-4">
+				<ul class="mt-1.5 flex flex-wrap gap-1.5">
 					{#each outcome.services as service (service.service)}
-						<li>{service.service}: {service.result}</li>
+						<li
+							class="rounded-md border px-2 py-0.5 {service.result === 'ok'
+								? 'border-[#a3be8c]/40 text-[#4c566a] dark:text-[#d8dee9]'
+								: 'border-[#bf616a]/40 text-[#bf616a]'}"
+						>
+							{service.service}: {service.result}
+						</li>
 					{/each}
 				</ul>
 			</details>

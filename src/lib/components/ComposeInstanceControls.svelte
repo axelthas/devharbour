@@ -8,9 +8,9 @@
 	import { onDestroy } from 'svelte';
 	import { errorMessage, latestRequest, requestJson } from '$lib/requests';
 	import { composeQuery, type ComposeSelection } from '$lib/composeCommands';
-	import { choiceLabel, type KindDescriptor } from '$lib/stackKinds/types';
+	import type { KindDescriptor } from '$lib/stackKinds/types';
 	import type { ComposeInstanceData, ComposeInstanceRemovalPreview } from '$lib/types';
-	import ChoiceObservation from './stack/ChoiceObservation.svelte';
+	import ChoiceControl from './stack/ChoiceControl.svelte';
 	import RequestError from './RequestError.svelte';
 
 	interface Props {
@@ -44,6 +44,7 @@
 	let pendingConfirm = $state<{ action: string; option: string } | null>(null);
 	let lastAction = $state<Record<string, { value: string; result: string }>>({});
 	let refreshes = $state<Record<string, number>>({});
+	let busyOption = $state<string | null>(null);
 	let disposed = false;
 	onDestroy(() => {
 		disposed = true;
@@ -177,6 +178,7 @@
 		}
 		pendingConfirm = null;
 		const requestKey = observationTargetKey;
+		busyOption = option;
 		const result = await write<{ result: string }>(`action:${action}`, '/api/compose/action', {
 			...selectionFields(),
 			...(target ? { instance: target.project } : {}),
@@ -184,6 +186,7 @@
 			option,
 			confirmed: confirm
 		});
+		busyOption = null;
 		if (disposed || requestKey !== observationTargetKey) return;
 		if (result) lastAction = { ...lastAction, [action]: { value: option, result: result.result } };
 		refreshes = { ...refreshes, [action]: (refreshes[action] ?? 0) + 1 };
@@ -289,39 +292,30 @@
 	{/if}
 
 	{#each kind.actions ?? [] as action (action.id)}
-		<div class="flex flex-wrap items-center gap-1.5" role="group" aria-label={action.label}>
+		<div class="flex flex-wrap items-center gap-2">
 			<span class="font-semibold text-[#4c566a] dark:text-[#d8dee9]/70">{action.label}</span>
-			{#each action.options as option (option)}
-				{@const confirm = action.confirm.includes(option)}
-				<button
-					type="button"
-					aria-label={pendingConfirm?.action === action.id && pendingConfirm.option === option
-						? `Confirm ${choiceLabel(action, option)}`
-						: choiceLabel(action, option)}
-					onclick={() => void runAction(action.id, option, confirm)}
-					disabled={disabled ||
-						busy !== null ||
-						target?.state === 'removing' ||
-						(target !== null && target.state !== 'ready')}
-					class="rounded-lg border border-[#d8dee9] px-2 py-0.5 font-medium text-[#2e3440] disabled:opacity-50 dark:border-[#4c566a] dark:text-[#d8dee9]"
-				>
-					{pendingConfirm?.action === action.id && pendingConfirm.option === option
-						? `Confirm ${choiceLabel(action, option)}`
-						: choiceLabel(action, option)}
-				</button>
-			{/each}
-			{#if actionValues[action.id]}
+			<ChoiceControl
+				{action}
+				size="sm"
+				project={target?.project ?? projectName}
+				request={observationRequest}
+				disabled={disabled ||
+					(busy !== null && busy !== `action:${action.id}`) ||
+					(target !== null && target.state !== 'ready')}
+				busyOption={busy === `action:${action.id}` ? (busyOption ?? '') : null}
+				confirmOption={pendingConfirm?.action === action.id ? pendingConfirm.option : null}
+				refresh={refreshes[action.id] ?? 0}
+				onChoose={(option) => void runAction(action.id, option, action.confirm.includes(option))}
+			/>
+			{#if !action.observable && actionValues[action.id]}
 				<span class="text-[#4c566a] dark:text-[#d8dee9]/60"
 					>Last request: {actionValues[action.id].result}</span
 				>
-			{/if}
-			{#if action.observable}
-				<ChoiceObservation
-					{action}
-					project={target?.project ?? projectName}
-					request={observationRequest}
-					refresh={refreshes[action.id] ?? 0}
-				/>
+			{:else if action.observable && actionValues[action.id] && actionValues[action.id].result !== 'ok'}
+				<span
+					class="rounded-full border border-[#bf616a]/40 bg-[#bf616a]/10 px-2 py-0.5 font-medium text-[#bf616a]"
+					>Request {actionValues[action.id].result}</span
+				>
 			{/if}
 		</div>
 	{/each}

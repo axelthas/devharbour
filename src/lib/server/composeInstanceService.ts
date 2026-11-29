@@ -6,11 +6,12 @@ import type { ChoiceOutcome } from '../stackKinds/types.js';
 import { execFile } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
-import { join } from 'node:path';
+import { basename, dirname, join, relative, resolve, sep } from 'node:path';
 import { composeGlobalArgs, type ComposeInstanceCommand } from '../composeCommands.js';
 import { collectInstanceOccupancy } from './composeInstanceOccupancy.js';
 import { dashboardDockerId, instanceHostPath } from './composeInstanceHostPath.js';
 import { INSTANCE_LABEL, VOLUME_IDENTITY_LABEL } from './composeInstanceOverride.js';
+import { SANDBOX_TAG_LABEL } from '../imageReference.js';
 import { prepareInstance } from './composeInstancePrepare.js';
 import {
 	findInstanceRecord,
@@ -24,11 +25,15 @@ import {
 import type { InstancePool } from './composeInstancePlan.js';
 import { getActiveComposeRuns, reserveProjectRemoval } from './composeRuns.js';
 import {
+	classifyStack,
 	composeEnvironment,
+	composeOverrideDirectory,
 	loadComposeInstanceSource,
 	resolveComposeTarget,
 	type ComposeInstanceSource,
-	type ComposeTarget
+	type ComposeTarget,
+	type ContainerListFilter,
+	type ListedContainer
 } from './composeSandbox.js';
 import type { KindAction } from './kindDescriptor.js';
 import type { ComposeSelection } from '../composeCommands.js';
@@ -467,13 +472,83 @@ export interface StackDescription {
 
 const GENERIC: KindDescriptor = { kind: 'generic', presenter: 'generic', source: 'default' };
 
+const PROJECT_LABEL = 'com.docker.compose.project';
+const WORKING_DIR_LABEL = 'com.docker.compose.project.working_dir';
+const CONFIG_FILES_LABEL = 'com.docker.compose.project.config_files';
+const ENV_FILE_LABEL = 'com.docker.compose.project.environment_file';
+
+/** One label value shared by every container, or undefined when absent everywhere. */
+function sharedLabel(containers: ListedContainer[], key: string): string | undefined | null {
+	const values = new Set(containers.map((item) => item.Labels?.[key] ?? ''));
+	if (values.size !== 1) return null;
+	return [...values][0] || undefined;
+}
+
+/** A repository-relative path, or null when the absolute path is outside the repository. */
+function inside(repoPath: string, path: string): string | null {
+	const child = relative(repoPath, resolve(path));
+	return child && !child.startsWith(`..${sep}`) && child !== '..' && !child.startsWith(sep)
+		? child.split(sep).join('/')
+		: null;
+}
+
 /**
- * Describe a project by its instance record or by the newest DevHarbour run of that project.
- * A project that DevHarbour did not start has no known selection and uses the generic presenter.
+ * Candidate original-sandbox selections from Compose labels. The candidates are untrusted until
+ * the caller resolves the files, matches the project name and verifies container ownership.
+ */
+export function selectionCandidates(
+	containers: ListedContainer[],
+	overrideDirectory = composeOverrideDirectory()
+): { repoPath: string; files: string[]; envFile?: string; profiles: string[]; tag?: string }[] {
+	const nodes = containers.filter(
+		(item) => item.Labels?.['com.docker.compose.oneoff']?.toLowerCase() !== 'true'
+	);
+	if (!nodes.length || nodes.some((item) => item.Labels?.[INSTANCE_LABEL])) return [];
+	const workingDir = sharedLabel(nodes, WORKING_DIR_LABEL);
+	const configFiles = sharedLabel(nodes, CONFIG_FILES_LABEL);
+	const envFiles = sharedLabel(nodes, ENV_FILE_LABEL);
+	if (!workingDir || !configFiles || envFiles === null) return [];
+	const tags = new Set(nodes.flatMap((item) => item.Labels?.[SANDBOX_TAG_LABEL] || []));
+	if (tags.size > 1) return [];
+	const managed = resolve(overrideDirectory);
+	const project = nodes[0].Labels?.[PROJECT_LABEL] ?? '';
+	// A version override written by this or another DevHarbour data directory is not a source file.
+	const versionOverride = (file: string) =>
+		dirname(file) === managed ||
+		(basename(dirname(file)) === 'compose-overrides' &&
+			basename(file).startsWith(`${project}-`) &&
+			/^[0-9a-f]{12}\.yaml$/.test(basename(file).slice(project.length + 1)));
+	const files = configFiles
+		.split(',')
+		.map((file) => resolve(workingDir, file))
+		.filter((file) => !versionOverride(file));
+	const envFile = envFiles?.split(',');
+	if (!files.length || (envFile && envFile.length !== 1)) return [];
+	const candidates = [];
+	for (const repoPath of [resolve(workingDir), dirname(resolve(workingDir))]) {
+		const relativeFiles = files.map((file) => inside(repoPath, file));
+		const relativeEnv = envFile ? inside(repoPath, resolve(workingDir, envFile[0])) : undefined;
+		if (relativeFiles.some((file) => file === null) || relativeEnv === null) continue;
+		candidates.push({
+			repoPath,
+			files: relativeFiles as string[],
+			...(relativeEnv ? { envFile: relativeEnv } : {}),
+			profiles: [],
+			...(tags.size ? { tag: [...tags][0] } : {})
+		});
+	}
+	return candidates;
+}
+
+/**
+ * Describe a project by its instance record, the newest DevHarbour run of that project, or the
+ * Compose labels of its containers. Labels identify an original sandbox only after the files
+ * resolve to the same project, every service is in that selection and ownership is verified.
  */
 export async function describeStack(
 	workspaceRoot: string,
-	project: unknown
+	project: unknown,
+	listContainers?: (options: ContainerListFilter) => Promise<ListedContainer[]>
 ): Promise<StackDescription> {
 	if (typeof project !== 'string' || !/^[a-z0-9][a-z0-9_-]{0,127}$/.test(project))
 		throw new InstanceRequestError(400, 'Invalid project');
@@ -487,6 +562,14 @@ export async function describeStack(
 				.sort((a, b) => b.startedAt.localeCompare(a.startedAt))[0];
 	const repoPath = record?.canonicalRepoPath ?? run?.repoPath;
 	const selection = record?.selection ?? run?.selection;
+	if ((!repoPath || !selection) && listContainers)
+		return (
+			(await describeFromLabels(workspaceRoot, project, listContainers).catch(() => null)) ?? {
+				project,
+				kind: GENERIC,
+				actionState: kindActionState(project)
+			}
+		);
 	if (!repoPath || !selection)
 		return { project, kind: GENERIC, actionState: kindActionState(project) };
 	try {
@@ -515,4 +598,46 @@ export async function describeStack(
 			actionState: kindActionState(project)
 		};
 	}
+}
+
+/** Describe an original sandbox from verified Compose labels; null when any check fails. */
+async function describeFromLabels(
+	workspaceRoot: string,
+	project: string,
+	listContainers: (options: ContainerListFilter) => Promise<ListedContainer[]>
+): Promise<StackDescription | null> {
+	const containers = await listContainers({
+		all: true,
+		filters: { label: [`${PROJECT_LABEL}=${project}`] }
+	});
+	if (containers.some((item) => item.Labels?.[PROJECT_LABEL] !== project)) return null;
+	for (const candidate of selectionCandidates(containers)) {
+		let target: ComposeTarget;
+		try {
+			target = await resolveComposeTarget(workspaceRoot, candidate);
+		} catch {
+			continue;
+		}
+		const source = await loadComposeInstanceSource(target, undefined, { readOnly: true }).catch(
+			() => null
+		);
+		if (!source || source.projectName !== project) continue;
+		const known = new Set(source.services);
+		const services = containers
+			.filter((item) => item.Labels?.['com.docker.compose.oneoff']?.toLowerCase() !== 'true')
+			.map((item) => item.Labels?.['com.docker.compose.service'] ?? '');
+		if (services.some((service) => !known.has(service))) continue;
+		const ownership = classifyStack(containers, [
+			target.projectDirectory,
+			target.canonicalProjectDirectory
+		]).ownership;
+		if (ownership !== 'this') continue;
+		return {
+			project,
+			kind: source.kind,
+			actionState: kindActionState(project),
+			request: { repoPath: target.repoPath, ...target.selection }
+		};
+	}
+	return null;
 }

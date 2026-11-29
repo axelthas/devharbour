@@ -370,20 +370,31 @@ observe:
 
 ### Display and refresh
 
-- Show a fully verified current choice only when every expected host reports
-  the same valid value. Include stopped containers and selected services with no container in
-  the coverage. Show `Mixed` if valid values disagree, even if coverage is
-  incomplete. If valid values agree but coverage is incomplete, show the value
-  with a verified count. If no valid value is available, show `Unknown`.
-- Keep **Last request** separate. A failed or partial action does not replace
-  the observed value with the requested one. A failed observation must not
-  break the rest of the stack view.
+- The choice options form one segmented switch. A fully verified observation
+  highlights its option: every expected host reports the same valid value.
+  Stopped containers and selected services with no container count as
+  expected hosts.
+- If valid values agree but coverage is incomplete, the option stays
+  highlighted with a warning dot, and a chip shows the verified count, for
+  example `16/17 hosts`. If valid values disagree, no option is highlighted.
+  Each reported option is outlined with its host count, and a `Mixed` chip
+  appears. If no valid value is available, an `Unknown` chip appears. A chip
+  opens the per-host results.
+- The switch shows no printed status text for an observable choice. A failed
+  or partial request appears as a chip. It never moves the highlight. A failed
+  observation must not break the rest of the stack view.
 - Read on view open or target change, after a choice request completes, and on
-  explicit refresh. Do not add reads to the general container poll or instance
-  list. Discard a late response for a previous selection or target.
-- If Docker Services cannot verify the source of an original sandbox, it must
-  not observe it. The Sandbox panel can still use its explicit selection
-  after verification. Do not infer a source from the project name.
+  the switch refresh button. Do not add reads to the general container poll or
+  instance list. A refresh keeps the current highlight until it answers.
+  Discard a late response for a previous selection or target.
+- Docker Services finds the source of an original sandbox from an active run
+  or from the Compose labels of its containers: working directory, ordered
+  files, environment file and version tag. DevHarbour version overrides are
+  not source files. Compose does not record profiles, so recovery uses none.
+  The recovered selection must resolve to the same project, include every
+  service of the project and own every container. Otherwise Docker Services
+  presents the stack as `generic` and does not observe it. Do not infer a
+  source from the project name.
 
 ### Verification for observations
 

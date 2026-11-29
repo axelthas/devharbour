@@ -15,9 +15,9 @@ import {
 import type { KindObservation } from './kindDescriptor.js';
 
 const MAX_BYTES = 16 * 1024;
-const READ_TIMEOUT_MS = 3_000;
-const OBSERVATION_TIMEOUT_MS = 8_000;
-const CONCURRENCY = 4;
+const READ_TIMEOUT_MS = 5_000;
+const OBSERVATION_TIMEOUT_MS = 15_000;
+const CONCURRENCY = 8;
 
 type FileRead = { status: 'read'; text: string } | { status: 'unreadable' | 'invalid' };
 
