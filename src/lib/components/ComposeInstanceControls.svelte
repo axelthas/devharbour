@@ -44,6 +44,8 @@
 	let pendingConfirm = $state<{ action: string; option: string } | null>(null);
 	let lastAction = $state<Record<string, { value: string; result: string }>>({});
 	let refreshes = $state<Record<string, number>>({});
+	/** Accepted option per action that the switch waits for after the request. */
+	let settles = $state<Record<string, string | null>>({});
 	let busyOption = $state<string | null>(null);
 	let disposed = false;
 	onDestroy(() => {
@@ -189,6 +191,7 @@
 		busyOption = null;
 		if (disposed || requestKey !== observationTargetKey) return;
 		if (result) lastAction = { ...lastAction, [action]: { value: option, result: result.result } };
+		settles = { ...settles, [action]: result && result.result !== 'failed' ? option : null };
 		refreshes = { ...refreshes, [action]: (refreshes[action] ?? 0) + 1 };
 	}
 
@@ -305,6 +308,7 @@
 				busyOption={busy === `action:${action.id}` ? (busyOption ?? '') : null}
 				confirmOption={pendingConfirm?.action === action.id ? pendingConfirm.option : null}
 				refresh={refreshes[action.id] ?? 0}
+				settle={settles[action.id] ?? null}
 				onChoose={(option) => void runAction(action.id, option, action.confirm.includes(option))}
 			/>
 			{#if !action.observable && actionValues[action.id]}

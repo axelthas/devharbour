@@ -383,6 +383,13 @@ observe:
 - The switch shows no printed status text for an observable choice. A failed
   or partial request appears as a chip. It never moves the highlight. A failed
   observation must not break the rest of the stack view.
+- Hosts can apply an accepted request after it returns. After a request that
+  did not fail, the switch reads again with growing pauses of at most
+  3 seconds, for at most 45 seconds, until every observed host reports the
+  requested option. Meanwhile, the requested option shows a spinner and an
+  outline, and an `Applying` chip shows how many hosts report it. No `Mixed`
+  warning appears during this time. If the time ends first, the switch shows
+  the observed state.
 - Read on view open or target change, after a choice request completes, and on
   the switch refresh button. Do not add reads to the general container poll or
   instance list. A refresh keeps the current highlight until it answers.

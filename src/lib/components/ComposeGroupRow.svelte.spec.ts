@@ -288,3 +288,66 @@ it('highlights the observed mode in Docker Services and marks a mixed system', a
 		.element(page.getByRole('list', { name: 'Mode per host' }))
 		.toHaveTextContent(/fdp-b.*Testing/);
 });
+
+it('keeps reading after a mode request until the hosts report the new mode', async () => {
+	const view: StackView = {
+		project,
+		kind: {
+			kind: 'polaris-sandbox',
+			presenter: 'profile',
+			source: 'compose',
+			actions: [{ ...mode, observable: true }]
+		},
+		actionState: {},
+		request: { repoPath: 'solution', files: ['compose.yaml'], profiles: [] }
+	};
+	/** Host modes per read: before the request, while hosts apply it, and after. */
+	const reads = [
+		['mode-operational', 'mode-operational'],
+		['mode-training', 'mode-operational'],
+		['mode-training', 'mode-training']
+	];
+	let read = 0;
+	vi.stubGlobal(
+		'fetch',
+		vi.fn(async (url: string) => {
+			if (url.startsWith('/api/compose/stack?')) return Response.json(view);
+			if (url === '/api/compose/action')
+				return Response.json({
+					value: 'mode-training',
+					at: new Date().toISOString(),
+					result: 'ok'
+				});
+			if (url.startsWith('/api/compose/observation?')) {
+				const [a, b] = reads[Math.min(read++, reads.length - 1)];
+				return Response.json({
+					project,
+					action: 'mode',
+					status: a === b ? 'verified' : 'mixed',
+					...(a === b ? { option: a } : {}),
+					verified: 2,
+					hosts: [
+						{ service: 'fdp-a', status: 'observed', option: a },
+						{ service: 'fdp-b', status: 'observed', option: b }
+					]
+				});
+			}
+			throw new Error(`Unexpected fixture request: ${url}`);
+		})
+	);
+	root = document.createElement('div');
+	document.body.append(root);
+	component = mount(ComposeGroupRow, {
+		target: root,
+		props: { projectName: project, containers: [], vscodeSshHost: '', onRefresh: async () => {} }
+	});
+	const training = page.getByRole('button', { name: 'Training', exact: true });
+	const operational = page.getByRole('button', { name: 'Operational', exact: true });
+	await expect.element(operational).toHaveAttribute('aria-current', 'true');
+	await training.click();
+	await expect.element(page.getByRole('button', { name: 'Applying 1/2' })).toBeVisible();
+	expect(page.getByRole('button', { name: /Mixed/ }).elements()).toHaveLength(0);
+	await expect.element(training, { timeout: 5_000 }).toHaveAttribute('aria-current', 'true');
+	await expect.element(page.getByRole('button', { name: /Applying/ })).not.toBeInTheDocument();
+	expect(read).toBe(3);
+});

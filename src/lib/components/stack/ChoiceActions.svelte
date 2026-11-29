@@ -14,6 +14,8 @@
 	let pending = $state<{ action: string; option: string; label: string } | null>(null);
 	let message = $state('');
 	let refreshes = $state<Record<string, number>>({});
+	/** Accepted option per action that the switch waits for after the request. */
+	let settles = $state<Record<string, string | null>>({});
 	let results = $state<Record<string, ChoiceOutcome>>({});
 	/** Prefer a newer result fetched from the server to a local request result. */
 	function latestOutcome(action: string) {
@@ -38,9 +40,11 @@
 				body: JSON.stringify({ ...view.request, action, option, confirmed })
 			});
 			results = { ...results, [action]: outcome };
+			settles = { ...settles, [action]: outcome.result === 'failed' ? null : option };
 			onChanged();
 		} catch (cause) {
 			message = errorMessage(cause);
+			settles = { ...settles, [action]: null };
 		} finally {
 			busy = null;
 			busyOption = null;
@@ -75,6 +79,7 @@
 			disabled={blocked}
 			busyOption={busy === action.id ? busyOption : busy === null ? null : ''}
 			refresh={refreshes[action.id] ?? 0}
+			settle={settles[action.id] ?? null}
 			onChoose={(option) =>
 				void choose(
 					action.id,

@@ -75,7 +75,8 @@
 					requestJson<StackView>(`/api/compose/stack?project=${encodeURIComponent(project)}`, {
 						signal
 					}),
-				(value) => (view = value)
+				// A response without kind metadata cannot select a presenter; keep the label fallback.
+				(value) => (view = typeof value?.kind?.presenter === 'string' ? value : null)
 			);
 		} catch {
 			view = null;
