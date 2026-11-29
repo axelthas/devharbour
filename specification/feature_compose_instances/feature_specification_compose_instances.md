@@ -148,7 +148,7 @@ The first source that answers decides the kind:
 
 The server validates each kind descriptor and refuses unknown keys, interpolated
 values, oversize values and paths that escape the repository. An invalid
-declaration does not fall through to a later source. Inspection shows a warning
+ declaration does not fall through to a later source. Inspection shows a warning
 and uses `generic`, and the server refuses new instances. The original sandbox
 is not blocked. Label and heuristic kinds do not enable instance files or
 actions. Compose drops service-level extension fields from `config` output, so
@@ -309,3 +309,91 @@ fake Docker client. They do not establish real-Docker acceptance.
 - Remove an instance. Check that volumes stay and the slot is free. Force a
   failed container removal and check that the record and the slot stay.
 - Use a Compose version below 2.24.4. Check the refusal message.
+
+## Proposed: Observe the current choice
+
+Tracked in [issue #77](https://github.com/axelthas/devharbour/issues/77).
+An observation reports the value configured on the sandbox hosts now. It does
+not report the last choice requested in DevHarbour or prove that a process has
+applied the configured value. A choice action and its existing `readBack`
+command remain unchanged.
+
+### Declaration
+
+A schema 1 choice action can opt in with `x-devharbour.actions.<id>.observe`.
+For example, add the following to an action whose option IDs are `primary` and
+`standby`:
+
+```yaml
+observe:
+  type: container-property
+  path: /etc/example/service-mode
+  key: example.system.mode
+  values:
+    primary: primary
+    standby: standby
+```
+
+- `type` selects a built-in reader. `container-property` is the only initial
+  reader. The declaration cannot supply a command or a parser.
+- `path` is a literal absolute path inside the target container. `key` is the
+  literal property name. The reader accepts one matching `key=value` entry,
+  trims surrounding whitespace and compares the value exactly. A missing or
+  duplicate entry, or an unmapped value, is not a valid observation.
+- `values` is a nonempty map from file values to declared option IDs. The UI
+  uses the existing choice labels for those IDs. The server rejects unknown
+  fields, invalid or oversized values, interpolation and invalid paths.
+- The reader uses the choice action's service selector against the resolved
+  selection. Descriptors without `observe` keep their existing behavior. Until
+  DevHarbour supports this field, its strict descriptor parser rejects it.
+
+### Read interface and ownership
+
+- The Sandbox panel and Docker Services use one authenticated, read-only,
+  non-cacheable observation endpoint. The request identifies the Compose
+  selection, the optional managed instance, and the action ID. It does not
+  accept a path, key, command, or container ID from the browser.
+- The server resolves the validated literal declaration. For the original
+  sandbox, it checks the Compose project and working-directory ownership. For
+  an instance, it checks the selection, instance project, and volume identity
+  against the instance record. If the source or ownership cannot be verified,
+  the server must not read any container. A matching project name is not enough.
+- The server reads each matching running container separately by Docker ID,
+  including replicas. It applies a size limit, a deadline, and a concurrency
+  limit. It must not start containers, write overrides, or change files.
+- The response identifies the target and action, gives the time of observation,
+  and reports the aggregate and per-host results. A host result identifies the
+  service and container when known and reports one of `observed`, `stopped`,
+  `missing`, `unreadable`, or `invalid`. Only `observed` carries a mapped option
+  ID. The response never includes the path, file contents, raw values, or
+  Docker diagnostics.
+
+### Display and refresh
+
+- Show the current choice only when every expected host reports the same valid
+  value. Include stopped containers and selected services with no container in
+  the coverage. Show `Mixed` if valid values disagree, even if coverage is
+  incomplete. If valid values agree but coverage is incomplete, show the value
+  with a verified count. If no valid value is available, show `Unknown`.
+- Keep **Last request** separate. A failed or partial action does not replace
+  the observed value with the requested one. A failed observation must not
+  break the rest of the stack view.
+- Read on view open or target change, after a choice request completes, and on
+  explicit refresh. Do not add reads to the general container poll or instance
+  list. Discard a late response for a previous selection or target.
+- If Docker Services cannot verify the source of an original sandbox, it must
+  not observe it. The Sandbox panel can still use its explicit selection
+  after verification. Do not infer a source from the project name.
+
+### Verification for the proposed contract
+
+- Run an original sandbox and an instance with different file values. Verify
+  that each view reports only the selected project.
+- Change the file through the sandbox's normal mode control outside DevHarbour.
+  Verify that refresh shows the new value without changing **Last request**.
+- Give two replicas different values. Verify `Mixed` and per-host results.
+- Stop a host, remove a selected service's container, or make the property file
+  invalid. Verify incomplete coverage and `Unknown` when nothing is valid.
+- Supply a foreign same-name project or a mismatched instance identity. Verify
+  that DevHarbour reads no files. Switch targets while a read is pending and
+  verify that the old response is discarded.
