@@ -12,6 +12,14 @@
 		row
 	}: { view: StackView; containers: ContainerData[]; row: Snippet<[ContainerData]> } = $props();
 	const groups = $derived(profileGroups(containers, view.kind));
+	/** A stopped node outside the active setup is expected to stop, so it is not an error. */
+	function outsideSetup(member: ContainerData): boolean {
+		return (
+			!!view.setup &&
+			member.state !== 'running' &&
+			!view.setup.services.includes(member.composeService ?? '')
+		);
+	}
 </script>
 
 <div
@@ -28,14 +36,21 @@
 				</span>
 				<span class="flex min-w-0 flex-wrap gap-2">
 					{#each group.members as member (member.id)}
+						{@const outside = outsideSetup(member)}
 						<span
-							class="inline-flex max-w-full items-center gap-1.5 rounded-md border border-[#d8dee9] px-2 py-0.5 font-mono text-xs [overflow-wrap:anywhere] dark:border-[#4c566a]"
-							title={`${member.name}: ${member.state}`}
+							class="inline-flex max-w-full items-center gap-1.5 rounded-md border px-2 py-0.5 font-mono text-xs [overflow-wrap:anywhere] {outside
+								? 'border-dashed border-[#d8dee9] text-[#4c566a] dark:border-[#4c566a] dark:text-[#d8dee9]/60'
+								: 'border-[#d8dee9] dark:border-[#4c566a]'}"
+							title={outside
+								? `${member.name}: ${member.state}, not in ${view.setup?.label}`
+								: `${member.name}: ${member.state}`}
 						>
 							<span
 								class="h-2 w-2 shrink-0 rounded-full {member.state === 'running'
 									? 'bg-[#a3be8c]'
-									: 'bg-[#bf616a]'}"
+									: outside
+										? 'ring-1 ring-[#4c566a] ring-inset dark:ring-[#d8dee9]/50'
+										: 'bg-[#bf616a]'}"
 							></span>
 							<span class="sr-only">{member.state}:</span>
 							{nodeLabel(member)}

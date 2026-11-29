@@ -707,6 +707,8 @@ export interface ComposeInstanceSource {
 	raw: unknown;
 	projectName: string;
 	services: string[];
+	/** depends_on per service, for setup resolution */
+	dependencies: Record<string, string[]>;
 	kind: KindDescriptor;
 	declaration?: ValidatedKind;
 	overrideFile?: string;
@@ -754,6 +756,9 @@ export async function loadComposeInstanceSource(
 		raw,
 		projectName: summary.projectName,
 		services: summary.services.map((service) => service.name),
+		dependencies: Object.fromEntries(
+			summary.services.map((service) => [service.name, service.dependsOn])
+		),
 		kind: kind.view,
 		...(kind.declaration ? { declaration: kind.declaration } : {}),
 		...(overrideFile ? { overrideFile } : {})

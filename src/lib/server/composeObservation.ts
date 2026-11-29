@@ -13,6 +13,8 @@ import {
 	type ListedContainer
 } from './composeSandbox.js';
 import type { KindObservation } from './kindDescriptor.js';
+import { runningServices, stackSetup } from './composeSetups.js';
+import { setupTargets } from '../stackKinds/setups.js';
 
 const MAX_BYTES = 16 * 1024;
 const READ_TIMEOUT_MS = 5_000;
@@ -207,11 +209,12 @@ export async function observeChoice(input: {
 	});
 	verifyObservationOwnership(containers, project, target, record?.volumeIdentity);
 	const signal = AbortSignal.any([input.signal, AbortSignal.timeout(OBSERVATION_TIMEOUT_MS)]);
-	const sample = await sampleChoice(
+	// Hosts outside the active setup that do not run are not expected to report.
+	const { counted } = setupTargets(
 		actionServices(action, source),
-		containers,
-		action.observe,
-		signal
+		stackSetup(project, source, containers),
+		runningServices(containers)
 	);
+	const sample = await sampleChoice(counted, containers, action.observe, signal);
 	return { project, action: id, at: new Date().toISOString(), ...sample };
 }

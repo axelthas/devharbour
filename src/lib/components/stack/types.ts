@@ -6,6 +6,7 @@
 import type { Component } from 'svelte';
 import type { ComposeInstanceData, ContainerData } from '$lib/types';
 import type { ChoiceOutcome, KindDescriptor, PresenterId } from '$lib/stackKinds/types';
+import type { ActiveSetup } from '$lib/stackKinds/setups';
 
 /** Response of GET /api/compose/stack. */
 export interface StackView {
@@ -13,6 +14,8 @@ export interface StackView {
 	kind: KindDescriptor;
 	instance?: Omit<ComposeInstanceData, 'overrideFile' | 'actions'>;
 	actionState: Record<string, ChoiceOutcome>;
+	/** The run setup that counts results; absent when the kind declares no setups */
+	setup?: ActiveSetup;
 	/** Selection fields that an action request repeats; absent when the source is unknown */
 	request?: {
 		repoPath: string;

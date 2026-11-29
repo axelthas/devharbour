@@ -18,6 +18,14 @@ export interface ChoiceActionView {
 	observable?: true;
 }
 
+/** One declared run setup. `services` is `all` or a list; `exclude` removes names from it. */
+export interface KindSetup {
+	id: string;
+	label: string;
+	services: 'all' | string[];
+	exclude?: string[];
+}
+
 export interface KindDescriptor {
 	kind: string;
 	presenter: PresenterId;
@@ -27,6 +35,9 @@ export interface KindDescriptor {
 	defaultServices?: string[];
 	panels?: string[];
 	groups?: KindGroups;
+	/** Declared run setups; the server resolves which one is active */
+	setups?: KindSetup[];
+	defaultSetup?: string;
 	actions?: ChoiceActionView[];
 }
 
@@ -52,6 +63,10 @@ export interface ChoiceOutcome {
 	result: 'ok' | 'partial' | 'failed';
 	readBackPassed?: boolean;
 	services?: { service: string; result: 'ok' | 'failed' }[];
+	/** Declared targets outside the active setup that were not running, so not counted */
+	skipped?: string[];
+	/** Label of the setup that the result was counted against */
+	setup?: string;
 }
 
 /** Read results contain only mapped choice IDs, never the source text. */

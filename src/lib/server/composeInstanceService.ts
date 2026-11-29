@@ -38,6 +38,8 @@ import {
 import type { KindAction } from './kindDescriptor.js';
 import type { ComposeSelection } from '../composeCommands.js';
 import type { KindDescriptor } from '../stackKinds/types.js';
+import { runningServices, stackSetup } from './composeSetups.js';
+import { setupTargets, type ActiveSetup } from '../stackKinds/setups.js';
 
 const CHECK_TIMEOUT_MS = 30_000;
 const ACTION_TIMEOUT_MS = 60_000;
@@ -378,7 +380,21 @@ export async function runKindAction(input: {
 		instance = resolved.instance;
 		env = instanceEnv(resolved.record);
 	}
-	const services = actionServices(action, source);
+	// Live containers matter only when the kind declares setups.
+	const containers = source.kind.setups?.length
+		? ((await input.client.listContainers({
+				all: true,
+				filters: { label: [`${PROJECT_LABEL}=${project}`] }
+			})) as ListedContainer[])
+		: [];
+	const running = runningServices(containers);
+	const setup = stackSetup(project, source, containers);
+	// Count only what the active setup expects, plus anything that runs anyway.
+	const { counted: services, skipped } = setupTargets(
+		actionServices(action, source),
+		setup,
+		running
+	);
 	if (!services.length) throw new InstanceRequestError(422, 'The action targets no service');
 	const release = reserveProjectRemoval(project);
 	try {
@@ -392,6 +408,11 @@ export async function runKindAction(input: {
 			argv.map((arg) => arg.replaceAll('{option}', input.option as string));
 		const results: { service: string; result: 'ok' | 'failed' }[] = [];
 		for (const service of services) {
+			// A setup service that does not run fails without a Compose call.
+			if (setup && !running.includes(service)) {
+				results.push({ service, result: 'failed' });
+				continue;
+			}
 			const run = await docker(
 				[...base, 'exec', '-T', service, ...substitute(action.argv)],
 				input.target.projectDirectory,
@@ -418,7 +439,9 @@ export async function runKindAction(input: {
 			at: new Date().toISOString(),
 			result,
 			services: results,
-			readBackPassed: !!action.readBack && result === 'ok'
+			readBackPassed: !!action.readBack && result === 'ok',
+			...(skipped.length ? { skipped } : {}),
+			...(setup ? { setup: setup.label } : {})
 		};
 		// A failed action never replaces the stored value.
 		if (result !== 'failed') {
@@ -468,6 +491,8 @@ export interface StackDescription {
 	actionState: ReturnType<typeof kindActionState>;
 	/** Fields that a declared action request must repeat; absent when the source is unknown */
 	request?: { repoPath: string; instance?: string } & ComposeSelection;
+	/** The run setup that counts results; absent when the kind declares no setups */
+	setup?: ActiveSetup;
 }
 
 const GENERIC: KindDescriptor = { kind: 'generic', presenter: 'generic', source: 'default' };
@@ -578,9 +603,15 @@ export async function describeStack(
 		// An original sandbox must still resolve to this project name.
 		if (!record && source.projectName !== project)
 			return { project, kind: GENERIC, actionState: kindActionState(project) };
+		const containers =
+			listContainers && source.kind.setups?.length
+				? await listContainers({ all: true, filters: { label: [`${PROJECT_LABEL}=${project}`] } })
+				: [];
+		const setup = stackSetup(project, source, containers);
 		return {
 			project,
 			kind: source.kind,
+			...(setup ? { setup } : {}),
 			...(record ? { instance: instanceSummary(record) } : {}),
 			actionState: kindActionState(project),
 			request: {
@@ -632,9 +663,11 @@ async function describeFromLabels(
 			target.canonicalProjectDirectory
 		]).ownership;
 		if (ownership !== 'this') continue;
+		const setup = stackSetup(project, source, containers);
 		return {
 			project,
 			kind: source.kind,
+			...(setup ? { setup } : {}),
 			actionState: kindActionState(project),
 			request: { repoPath: target.repoPath, ...target.selection }
 		};

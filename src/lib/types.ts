@@ -148,8 +148,8 @@ export interface ComposeRunData {
 	action: 'build' | 'up' | 'up-build' | 'stop' | 'pull' | 'up-pull';
 	/** Sandbox tag of the run; absent: the image references in the Compose files */
 	tag?: string;
-	/** Set on the Start run that the server began after Pull and start pulled */
-	after?: 'up-pull';
+	/** `up-pull`: the Start run after Pull and start pulled. `setup`: the Stop run after a setup Start */
+	after?: 'up-pull' | 'setup';
 	status: 'running' | 'success' | 'failed';
 	startedAt: string;
 	/** Selected files, in merge order, relative to the repository */

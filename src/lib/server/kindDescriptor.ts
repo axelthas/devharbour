@@ -2,6 +2,7 @@
 import type {
 	KindDescriptor,
 	KindEndpoint,
+	KindSetup,
 	PresenterId,
 	ServiceRole
 } from '../stackKinds/types.js';
@@ -241,6 +242,34 @@ function action(value: unknown): KindAction {
 	};
 }
 
+/**
+ * Parse `setups`: a default and up to 16 named options. Each option takes `services: all`, a
+ * service list, or `exclude` with an optional base. `services` and `exclude` lists cannot both
+ * name services, so one setup has one reading.
+ */
+function setups(value: unknown): { setups: KindSetup[]; defaultSetup: string } {
+	const item = object(value, ['default', 'options']);
+	const options = object(item.options);
+	const entries = Object.entries(options);
+	if (!entries.length || entries.length > 16) invalid();
+	const parsed = entries.map(([name, raw]): KindSetup => {
+		const setup = object(raw, ['label', 'services', 'exclude']);
+		const listed =
+			setup.services === undefined || setup.services === 'all' ? 'all' : services(setup.services);
+		const exclude = setup.exclude === undefined ? undefined : services(setup.exclude);
+		if (Array.isArray(listed) && exclude) invalid();
+		return {
+			id: id(name),
+			label: text(setup.label),
+			services: listed,
+			...(exclude ? { exclude } : {})
+		};
+	});
+	const defaultSetup = item.default === undefined ? parsed[0].id : id(item.default);
+	if (!parsed.some((setup) => setup.id === defaultSetup)) invalid();
+	return { setups: parsed, defaultSetup };
+}
+
 /** Validate the current IPv4 slot template syntax; the planner checks CIDR semantics. */
 function subnetTemplate(value: unknown): string {
 	const input = text(value, 64);
@@ -314,7 +343,8 @@ export function parseKindDescriptor(value: unknown): ValidatedKind {
 		'instances',
 		'actions',
 		'panels',
-		'groups'
+		'groups',
+		'setups'
 	]);
 	if (item.schema !== 1) invalid();
 	const actions =
@@ -344,6 +374,7 @@ export function parseKindDescriptor(value: unknown): ValidatedKind {
 					},
 					32
 				);
+	const declaredSetups = item.setups === undefined ? undefined : setups(item.setups);
 	const requested = item.presenter === undefined ? 'generic' : id(item.presenter);
 	const presenter: PresenterId = PRESENTERS.find((name) => name === requested) ?? 'generic';
 	return {
@@ -359,6 +390,7 @@ export function parseKindDescriptor(value: unknown): ValidatedKind {
 				: {}),
 			...(panels ? { panels } : {}),
 			...(groups ? { groups } : {}),
+			...(declaredSetups ?? {}),
 			...(actions
 				? {
 						actions: Object.entries(actions).map(

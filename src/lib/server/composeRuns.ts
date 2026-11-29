@@ -44,7 +44,7 @@ export interface ActiveComposeRun {
 	/** Version override file passed as the last `--file` */
 	overrideFile?: string;
 	/** Set on the Start run that follows a successful Pull of Pull and start */
-	after?: 'up-pull';
+	after?: 'up-pull' | 'setup';
 	/** Canonical project directory; one run per directory at a time. */
 	canonicalProjectDirectory?: string;
 	instanceProject?: string;
@@ -79,8 +79,10 @@ const removals = g.__composeRemovals;
 /** Options of one run beyond the selection. */
 export interface ComposeRunOptions {
 	overrideFile?: string;
-	after?: 'up-pull';
+	after?: 'up-pull' | 'setup';
 	instance?: ComposeInstanceCommand & { slot: number };
+	/** Services to stop after a successful Start: running services outside the chosen setup */
+	stopAfter?: string[];
 }
 
 /**
@@ -213,8 +215,13 @@ function startFollowUp(
 	options: ComposeRunOptions
 ): void {
 	const next = composeFollowUp(run.action);
-	// A dismissed or replaced Pull starts nothing.
-	if (!next || activeRuns.get(run.id) !== run) return;
+	// A dismissed or replaced run starts nothing.
+	if (activeRuns.get(run.id) !== run) return;
+	if (!next) {
+		if (run.action === 'up' || run.action === 'up-build')
+			stopOutsideSetup(run, target, repoName, projectName, output, options);
+		return;
+	}
 	try {
 		startComposeRun(randomUUID(), target, repoName, projectName, next, run.services, {
 			...options,
@@ -225,6 +232,37 @@ function startFollowUp(
 		run.exitCode = 1;
 		const reason = cause instanceof Error ? cause.message : 'Could not start';
 		keepFailedRunLog(run, `${output}\r\nPull succeeded, but Start was refused: ${reason}\r\n`);
+	}
+}
+
+/**
+ * After a setup Start succeeded, stop the running services outside the setup. The Start run is
+ * replaced by the Stop run. A refused stop keeps the Start run as a failure with a reason.
+ */
+function stopOutsideSetup(
+	run: ActiveComposeRun,
+	target: ComposeTarget,
+	repoName: string,
+	projectName: string,
+	output: string,
+	options: ComposeRunOptions
+): void {
+	const services = options.stopAfter ?? [];
+	if (!services.length) return;
+	try {
+		startComposeRun(randomUUID(), target, repoName, projectName, 'stop', services, {
+			...(options.overrideFile ? { overrideFile: options.overrideFile } : {}),
+			...(options.instance ? { instance: options.instance } : {}),
+			after: 'setup'
+		});
+	} catch (cause) {
+		run.status = 'failed';
+		run.exitCode = 1;
+		const reason = cause instanceof Error ? cause.message : 'Could not start';
+		keepFailedRunLog(
+			run,
+			`${output}\r\nStart succeeded, but stopping services outside the setup was refused: ${reason}\r\n`
+		);
 	}
 }
 

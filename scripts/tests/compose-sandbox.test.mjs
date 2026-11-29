@@ -39,7 +39,7 @@ let instanceVerify;
 let instancePrepare;
 let instanceRemoval;
 let instanceService;
-let observation;
+let observation, setups, composeSetups;
 let observationRoute;
 let runs;
 let inspectRoute;
@@ -191,6 +191,11 @@ export default {
 			'./composeInstanceVerify.js': './instance-verify.mjs'
 		}
 	);
+	process.env.COMPOSE_SETUP_STATE_FILE = join(temporary, 'state', 'compose-setups.json');
+	setups = await sourceModule('src/lib/stackKinds/setups.ts', 'setups.mjs');
+	composeSetups = await sourceModule('src/lib/server/composeSetups.ts', 'compose-setups.mjs', {
+		'../stackKinds/setups.js': './setups.mjs'
+	});
 	sandbox = await sourceModule('src/lib/server/composeSandbox.ts', 'sandbox.mjs', {
 		'./composeKinds.js': './compose-kinds.mjs',
 		'./kindDescriptor.js': './kind-descriptor.mjs',
@@ -232,7 +237,9 @@ export default {
 			'./composeInstancePrepare.js': './instance-prepare.mjs',
 			'./composeInstances.js': './instance-store.mjs',
 			'./composeRuns.js': './runs.mjs',
-			'./composeSandbox.js': './sandbox.mjs'
+			'./composeSandbox.js': './sandbox.mjs',
+			'./composeSetups.js': './compose-setups.mjs',
+			'../stackKinds/setups.js': './setups.mjs'
 		}
 	);
 	observation = await sourceModule('src/lib/server/composeObservation.ts', 'observation.mjs', {
@@ -240,7 +247,9 @@ export default {
 		'./composeInstanceOverride.js': './instance-override.mjs',
 		'./composeInstanceService.js': './instance-service.mjs',
 		'./composeInstances.js': './instance-store.mjs',
-		'./composeSandbox.js': './sandbox.mjs'
+		'./composeSandbox.js': './sandbox.mjs',
+		'./composeSetups.js': './compose-setups.mjs',
+		'../stackKinds/setups.js': './setups.mjs'
 	});
 	observationRoute = await sourceModule(
 		'src/routes/api/compose/observation/+server.ts',
@@ -279,7 +288,9 @@ export default {
 		...routeReplacements,
 		'$lib/composeCommands': './commands.mjs',
 		'$lib/server/composeRuns': './runs.mjs',
-		'$lib/server/composeInstanceService': './instance-service.mjs'
+		'$lib/server/composeInstanceService': './instance-service.mjs',
+		'$lib/server/composeSetups': './compose-setups.mjs',
+		'$lib/stackKinds/setups': './setups.mjs'
 	});
 	tagsRoute = await sourceModule('src/routes/api/compose/tags/+server.ts', 'tags-route.mjs', {
 		'@sveltejs/kit': './boundaries.mjs',
@@ -327,6 +338,7 @@ function resolvedConfig(name = 'keflavik') {
 /** Reset mocked effects without replacing maps captured by the production modules. */
 beforeEach(() => {
 	globalThis.__composeRuns?.clear();
+	delete globalThis.__composeSetups;
 	Object.assign(state, {
 		configCalls: [],
 		configResult: { stdout: resolvedConfig(), stderr: '' },
@@ -354,6 +366,8 @@ after(async () => {
 	delete globalThis.__dashboardComposeTests;
 	delete globalThis.__composeRuns;
 	delete globalThis.__composeRemovals;
+	delete globalThis.__composeSetups;
+	delete process.env.COMPOSE_SETUP_STATE_FILE;
 	await rm(temporary, { recursive: true, force: true });
 });
 
@@ -2609,4 +2623,196 @@ test('Docker Services recovers an original sandbox only from verified Compose la
 		assert.equal(generic.kind.presenter, 'generic');
 		assert.equal(generic.request, undefined);
 	}
+});
+
+/** Resolved config with a dependency, three setups, and one choice over every service. */
+function setupConfig() {
+	return {
+		stdout: JSON.stringify({
+			name: 'keflavik',
+			services: {
+				web: { image: 'nginx', depends_on: { db: { condition: 'service_started' } } },
+				db: { image: 'postgres' },
+				cache: { image: 'redis' }
+			},
+			'x-devharbour': {
+				schema: 1,
+				kind: 'setup-stack',
+				presenter: 'profile',
+				setups: {
+					default: 'full',
+					options: {
+						full: { label: 'Full', services: 'all' },
+						lean: { label: 'Lean', exclude: ['cache'] },
+						solo: { label: 'Cache only', services: ['cache'] }
+					}
+				},
+				actions: {
+					mode: {
+						type: 'choice',
+						label: 'Mode',
+						options: ['one', 'two'],
+						services: ['web', 'db', 'cache'],
+						argv: ['fixture-command', '{option}']
+					}
+				}
+			}
+		}),
+		stderr: ''
+	};
+}
+
+/** Containers of the setup fixture; names not listed in `up` are stopped. */
+function setupContainers(up, directory) {
+	return ['web', 'db', 'cache'].map((service, index) => ({
+		Id: String(index + 1).padEnd(64, '0'),
+		Names: [`/keflavik-${service}-1`],
+		State: up.includes(service) ? 'running' : 'exited',
+		Labels: {
+			'com.docker.compose.project': 'keflavik',
+			'com.docker.compose.service': service,
+			...(directory ? { 'com.docker.compose.project.working_dir': directory } : {})
+		}
+	}));
+}
+
+test('setups parse strictly and resolve with dependencies in config order', () => {
+	const parsed = kindDescriptor.parseKindDescriptor(
+		JSON.parse(setupConfig().stdout)['x-devharbour']
+	);
+	assert.equal(parsed.view.defaultSetup, 'full');
+	assert.deepEqual(
+		parsed.view.setups.map((setup) => setup.id),
+		['full', 'lean', 'solo']
+	);
+	const services = ['web', 'db', 'cache'];
+	const dependencies = { web: ['db'], db: [], cache: [] };
+	const lean = parsed.view.setups[1];
+	assert.deepEqual(setups.setupServices(lean, services, dependencies), ['web', 'db']);
+	assert.deepEqual(
+		setups.setupServices(
+			{ id: 'w', label: 'W', services: ['web', 'gone'] },
+			services,
+			dependencies
+		),
+		['web', 'db']
+	);
+	const base = { schema: 1, kind: 'fixture' };
+	for (const value of [
+		{ options: {} },
+		{ default: 'other', options: { full: { label: 'Full' } } },
+		{ options: { full: { label: 'Full', services: ['web'], exclude: ['db'] } } },
+		{ options: { full: { label: 'Full', extra: true } } },
+		{ options: { 'Bad Id': { label: 'Full' } } }
+	]) {
+		assert.throws(
+			() => kindDescriptor.parseKindDescriptor({ ...base, setups: value }),
+			kindDescriptor.KindDescriptorError
+		);
+	}
+});
+
+test('the active setup is selected, then an exact running match, then the default', () => {
+	const kind = kindDescriptor.parseKindDescriptor(
+		JSON.parse(setupConfig().stdout)['x-devharbour']
+	).view;
+	const base = {
+		setups: kind.setups,
+		defaultSetup: kind.defaultSetup,
+		services: ['web', 'db', 'cache'],
+		dependencies: { web: ['db'] }
+	};
+	const active = (running, selected) => setups.resolveActiveSetup({ ...base, running, selected });
+	assert.deepEqual(active(['web', 'db']), {
+		id: 'lean',
+		label: 'Lean',
+		source: 'inferred',
+		services: ['web', 'db']
+	});
+	// A stopped setup service never turns the run into a smaller setup.
+	assert.equal(active(['web']).id, 'full');
+	assert.equal(active(['web']).source, 'default');
+	assert.equal(active(['web', 'db'], 'solo').source, 'selected');
+	assert.equal(active(['web', 'db'], 'removed').id, 'lean');
+	assert.equal(setups.resolveActiveSetup({ ...base, setups: [], running: [] }), undefined);
+	const lean = active(['web', 'db']);
+	assert.deepEqual(setups.setupTargets(['web', 'db', 'cache'], lean, ['web', 'db']), {
+		counted: ['web', 'db'],
+		skipped: ['cache']
+	});
+	assert.deepEqual(setups.setupTargets(['web', 'cache'], lean, ['web', 'cache']).counted, [
+		'web',
+		'cache'
+	]);
+});
+
+test('a choice action counts only the active setup and fails missing setup services', async () => {
+	const target = await sandbox.resolveComposeTarget(root, input());
+	state.configResult = setupConfig();
+	let containers = setupContainers(['web', 'db']);
+	const client = { listContainers: async () => containers };
+	const run = () =>
+		instanceService.runKindAction({
+			client,
+			workspaceRoot: root,
+			target,
+			action: 'mode',
+			option: 'one'
+		});
+	state.configCalls.length = 0;
+	const lean = await run();
+	assert.equal(lean.result, 'ok');
+	assert.equal(lean.setup, 'Lean');
+	assert.deepEqual(lean.skipped, ['cache']);
+	assert.deepEqual(
+		lean.services.map((item) => item.service),
+		['web', 'db']
+	);
+	const execs = state.configCalls.filter((call) => call.args.includes('exec'));
+	assert.deepEqual(
+		execs.map((call) => call.args[call.args.indexOf('-T') + 1]),
+		['web', 'db']
+	);
+	// Selected Full expects cache too: it fails without a Compose call.
+	await composeSetups.rememberSetup('keflavik', 'full');
+	state.configCalls.length = 0;
+	const full = await run();
+	assert.equal(full.result, 'partial');
+	assert.deepEqual(full.services, [
+		{ service: 'web', result: 'ok' },
+		{ service: 'db', result: 'ok' },
+		{ service: 'cache', result: 'failed' }
+	]);
+	assert.equal(state.configCalls.filter((call) => call.args.includes('exec')).length, 2);
+	const stored = JSON.parse(await readFile(process.env.COMPOSE_SETUP_STATE_FILE, 'utf8'));
+	assert.deepEqual(stored, { keflavik: 'full' });
+	containers = setupContainers([]);
+	await composeSetups.rememberSetup('keflavik', null);
+	assert.equal(composeSetups.selectedSetup('keflavik'), undefined);
+});
+
+test('Start with a setup runs its services, then stops services outside it', async () => {
+	const target = await sandbox.resolveComposeTarget(root, input());
+	state.configResult = setupConfig();
+	state.containers = setupContainers(['web', 'db', 'cache'], target.projectDirectory);
+	const body = { ...input(), repoName: 'solution', action: 'up', setup: 'lean' };
+	await assert.rejects(runRoute.POST(postEvent({ ...body, setup: 'unknown' })), { status: 400 });
+	await runRoute.POST(postEvent(body));
+	const [run] = runs.getActiveComposeRuns();
+	// Inspection lists services by name.
+	assert.deepEqual(run.services, ['db', 'web']);
+	assert.deepEqual(state.spawns[0].options.executable.args.slice(-2), ['db', 'web']);
+	assert.equal(composeSetups.selectedSetup('keflavik'), 'lean');
+	state.exits.get(run.id)({ exitCode: 0, output: 'started' });
+	await new Promise((resolve) => setTimeout(resolve, 0));
+	assert.equal(state.spawns.length, 2);
+	assert.deepEqual(state.spawns[1].options.executable.args.slice(-2), ['stop', 'cache']);
+	const [stop] = runs.getActiveComposeRuns();
+	assert.equal(stop.after, 'setup');
+	// A custom service list clears the selection, so the setup is inferred again.
+	state.exits.get(stop.id)({ exitCode: 0, output: 'stopped' });
+	await runRoute.POST(
+		postEvent({ ...input(), repoName: 'solution', action: 'up', services: ['web'] })
+	);
+	assert.equal(composeSetups.selectedSetup('keflavik'), undefined);
 });

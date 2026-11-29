@@ -351,3 +351,52 @@ it('keeps reading after a mode request until the hosts report the new mode', asy
 	await expect.element(page.getByRole('button', { name: /Applying/ })).not.toBeInTheDocument();
 	expect(read).toBe(3);
 });
+
+it('counts running services against the active setup and mutes stopped services outside it', async () => {
+	const view: StackView = {
+		project,
+		kind: {
+			kind: 'polaris-sandbox',
+			presenter: 'profile',
+			source: 'compose',
+			groups: { FDP: ['fdp-a', 'fdp-b'] }
+		},
+		actionState: {},
+		setup: {
+			id: 'no-redundancy',
+			label: 'No redundancy',
+			source: 'inferred',
+			services: ['fdp-a', 'orion']
+		}
+	};
+	vi.stubGlobal(
+		'fetch',
+		vi.fn(async () => Response.json(view))
+	);
+	const containers: ContainerData[] = ['fdp-a', 'fdp-b', 'orion'].map((service, index) => ({
+		id: `container-${index}`,
+		name: `/${project}-${service}`,
+		projectName: `${project}-${service}`,
+		composeService: service,
+		state: service === 'fdp-b' ? 'exited' : 'running',
+		isDevcontainer: false,
+		ports: {},
+		image: `registry.example/polaris/${service}:26.0.63`,
+		networks: []
+	}));
+	root = document.createElement('div');
+	document.body.append(root);
+	component = mount(ComposeGroupRow, {
+		target: root,
+		props: { projectName: project, containers, vscodeSshHost: '', onRefresh: async () => {} }
+	});
+	await expect.element(page.getByText('2/2 running')).toBeVisible();
+	await expect.element(page.getByText(/No redundancy\s*· inferred/)).toBeVisible();
+	(root.querySelector('button[aria-expanded="false"]') as HTMLButtonElement).click();
+	await vi.waitFor(() =>
+		expect(root!.querySelector('[title$="not in No redundancy"]')).not.toBeNull()
+	);
+	const stopped = root.querySelector('[title*="fdp-b"][title$="not in No redundancy"]');
+	expect(stopped).not.toBeNull();
+	expect(stopped!.className).toContain('border-dashed');
+});

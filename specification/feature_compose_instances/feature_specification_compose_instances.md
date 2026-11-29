@@ -415,3 +415,71 @@ observe:
 - Supply a foreign same-name project or a mismatched instance identity. Verify
   that DevHarbour reads no files. Switch targets while a read is pending and
   verify that the old response is discarded.
+
+## Run setups
+
+A repository can declare named run setups. The active setup defines which
+services a complete run contains. Results count against that setup, not
+against every declared service.
+
+### Setup declaration
+
+```yaml
+x-devharbour:
+  setups:
+    default: full
+    options:
+      full: { label: Full, services: all }
+      no-redundancy: { label: No redundancy, exclude: [sdp-b, cdr-b] }
+      minimal: { label: Minimal, services: [sdp-a, cdr-a, atm1] }
+```
+
+- Each option has a label and one service rule: `services: all` (the default),
+  a `services` list, or an `exclude` list. A setup cannot have both lists.
+- `default` names an option. Without `default`, the first option applies.
+- At most 16 options. Unknown keys and invalid IDs refuse the descriptor.
+- DevHarbour drops names that the selected files and profiles do not define,
+  and adds the transitive `depends_on` services of the setup.
+
+### Active setup
+
+1. A setup that Start used is selected. DevHarbour stores the choice per
+   project in the data volume. Start with a custom service list clears it.
+2. Without a stored choice, DevHarbour infers the setup whose services equal
+   the running services exactly. A stopped setup service never makes the run
+   match a smaller setup.
+3. Otherwise the default setup applies.
+
+### Counting
+
+| Service                   | Gets the action | Result  |
+| ------------------------- | --------------- | ------- |
+| In setup, running         | yes             | counts  |
+| Running outside the setup | yes             | counts  |
+| In setup, not running     | no Compose call | fails   |
+| Outside, not running      | no              | skipped |
+
+The same rule selects the hosts that a choice observation expects. Docker
+Services shows `running/in setup`, the setup label with its source, and the
+number of services that run outside the setup. A stopped service outside the
+setup shows a dashed chip instead of an error.
+
+### Start a setup
+
+- The Sandbox panel shows the declared setups above the services. A setup
+  selects its services. A selection that equals no setup is `Custom`.
+- Build, Start, and Pull send the setup ID. The server resolves the services
+  again and refuses an unknown setup.
+- After a successful Start, DevHarbour stops the running services outside the
+  setup in a follow-up Stop run.
+
+### Verification for setups
+
+- Parse valid and invalid declarations, and resolve dependencies in order.
+- Infer an exact match, use the default for a partial run, and prefer a stored
+  choice.
+- Run a choice with a stopped service outside the setup. Verify success and a
+  skipped entry. Select a setup that contains the service, and verify failure
+  without a Compose call.
+- Start a setup while an extra service runs. Verify the Start services, the
+  follow-up Stop, and the stored choice.

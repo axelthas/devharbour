@@ -15,6 +15,9 @@ import {
 import { localImageInfo } from '$lib/server/composeImages';
 import { ComposeRunConflict, removeComposeRun, startComposeRun } from '$lib/server/composeRuns';
 import { instanceHttpStatus, resolveInstanceRun } from '$lib/server/composeInstanceService';
+import { rememberSetup, runningServices } from '$lib/server/composeSetups';
+import type { ListedContainer } from '$lib/server/composeSandbox';
+import { setupServices } from '$lib/stackKinds/setups';
 
 const WORKSPACE_ROOT = process.env.WORKSPACE_ROOT ?? '/workspaces';
 
@@ -22,7 +25,8 @@ export const POST: RequestHandler = async ({ request }) => {
 	const body = await request.json().catch(() => null);
 	if (!body || typeof body !== 'object') throw error(400, 'Invalid JSON body');
 	const fields = body as Record<string, unknown>;
-	const { repoPath, repoName, files, envFile, profiles, tag, action, services, instance } = fields;
+	const { repoPath, repoName, files, envFile, profiles, tag, action, services, instance, setup } =
+		fields;
 	if (typeof repoName !== 'string' || !repoName.trim() || repoName.length > 200) {
 		throw error(400, 'repoName is required');
 	}
@@ -77,6 +81,30 @@ export const POST: RequestHandler = async ({ request }) => {
 				'Stop that stack from its own repository, or give this sandbox another project name.'
 		);
 	}
+	const project = instanceRun?.record.project ?? inspection.projectName;
+	const starts = action === 'up' || action === 'up-build' || action === 'up-pull';
+	// A declared setup replaces the service list. Start then stops what runs outside it.
+	let stopAfter: string[] = [];
+	let setupId: string | null = null;
+	if (setup !== undefined && action !== 'stop') {
+		const declared = (inspection.kind.setups ?? []).find((item) => item.id === setup);
+		if (!declared) throw error(400, 'Unknown setup');
+		const names = inspection.services.map((service) => service.name);
+		const dependencies = Object.fromEntries(
+			inspection.services.map((service) => [service.name, service.dependsOn])
+		);
+		const chosen = setupServices(declared, names, dependencies);
+		if (!chosen.length) throw error(422, 'The setup contains no service of this selection');
+		selectedServices = chosen.length === names.length ? [] : chosen;
+		setupId = declared.id;
+		if (starts) {
+			const containers = (await docker.listContainers({
+				all: true,
+				filters: { label: [`com.docker.compose.project=${project}`] }
+			})) as ListedContainer[];
+			stopAfter = runningServices(containers).filter((name) => !chosen.includes(name));
+		}
+	}
 	// Start never pulls. Refuse before Compose fails on a missing registry image.
 	if (action === 'up') {
 		const missing = inspection.services.filter(
@@ -99,9 +127,12 @@ export const POST: RequestHandler = async ({ request }) => {
 			selectedServices,
 			{
 				overrideFile: inspection.overrideFile,
-				...(instanceRun ? { instance: instanceRun.instance } : {})
+				...(instanceRun ? { instance: instanceRun.instance } : {}),
+				...(stopAfter.length ? { stopAfter } : {})
 			}
 		);
+		// Start with a setup selects it; Start with a custom service list clears the selection.
+		if (starts) await rememberSetup(project, setupId).catch(() => {});
 		return json({
 			id: run.id,
 			repoPath: run.repoPath,

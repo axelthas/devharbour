@@ -83,7 +83,17 @@
 		}
 	}
 
+	/** Running services in a stable order; a change can change the active setup. */
+	const runningKey = $derived(
+		containers
+			.filter((c) => c.state === 'running')
+			.map((c) => c.composeService ?? c.name)
+			.sort()
+			.join(',')
+	);
+
 	$effect(() => {
+		void runningKey;
 		void loadView(projectName);
 		return () => viewReads.cancel();
 	});
@@ -99,6 +109,20 @@
 	const runningCount = $derived(containers.filter((c) => c.state === 'running').length);
 	const totalCount = $derived(containers.length);
 	const anyRunning = $derived(runningCount > 0);
+	/** The run setup that counts this stack; absent when the kind declares no setups. */
+	const setup = $derived(view?.setup);
+	const runningServices = $derived(
+		containers.filter((c) => c.state === 'running').map((c) => c.composeService ?? '')
+	);
+	const setupRunning = $derived(
+		setup ? setup.services.filter((name) => runningServices.includes(name)).length : 0
+	);
+	const setupComplete = $derived(!!setup && setupRunning === setup.services.length);
+	const outsideRunning = $derived(
+		setup
+			? [...new Set(runningServices)].filter((name) => name && !setup.services.includes(name))
+			: []
+	);
 	/** Live image data for the version chip. */
 	const versionContainers = $derived(
 		containers.map((c) => ({ image: c.image, service: c.composeService, sandboxTag: c.sandboxTag }))
@@ -258,14 +282,46 @@
 
 	<div class="flex flex-wrap items-center gap-x-4 gap-y-2 px-5 pb-3">
 		<!-- Running count badge -->
-		<span
-			class="rounded-full px-2 py-0.5 text-xs font-medium
+		{#if setup}
+			<span
+				class="rounded-full px-2 py-0.5 text-xs font-medium
+					{setupComplete
+					? 'border border-[#a3be8c]/20 bg-[#a3be8c]/15 text-[#a3be8c]'
+					: anyRunning
+						? 'border border-[#d08770]/30 bg-[#d08770]/10 text-[#d08770]'
+						: 'border border-[#4c566a]/20 bg-[#4c566a]/10 text-[#4c566a] dark:text-[#d8dee9]/50'}"
+				title={`${setupRunning} of the ${setup.services.length} services in ${setup.label} are running`}
+			>
+				{setupRunning}/{setup.services.length} running
+			</span>
+			<span
+				class="rounded-full border border-[#b48ead]/40 bg-[#b48ead]/10 px-2 py-0.5 text-xs font-medium text-[#b48ead]"
+				title={setup.source === 'selected'
+					? 'Setup that Start used'
+					: setup.source === 'inferred'
+						? 'The running services match this setup exactly'
+						: 'No setup matches the running services, so the default applies'}
+			>
+				{setup.label}{#if setup.source !== 'selected'}<span class="opacity-75"
+						>&nbsp;· {setup.source}</span
+					>{/if}
+			</span>
+			{#if outsideRunning.length}
+				<span
+					class="text-xs text-[#4c566a] dark:text-[#d8dee9]/60"
+					title={outsideRunning.join(', ')}>+{outsideRunning.length} outside setup</span
+				>
+			{/if}
+		{:else}
+			<span
+				class="rounded-full px-2 py-0.5 text-xs font-medium
 					{anyRunning
-				? 'border border-[#a3be8c]/20 bg-[#a3be8c]/15 text-[#a3be8c]'
-				: 'border border-[#4c566a]/20 bg-[#4c566a]/10 text-[#4c566a] dark:text-[#d8dee9]/50'}"
-		>
-			{runningCount}/{totalCount} running
-		</span>
+					? 'border border-[#a3be8c]/20 bg-[#a3be8c]/15 text-[#a3be8c]'
+					: 'border border-[#4c566a]/20 bg-[#4c566a]/10 text-[#4c566a] dark:text-[#d8dee9]/50'}"
+			>
+				{runningCount}/{totalCount} running
+			</span>
+		{/if}
 
 		{#if exposedCount > 0}
 			<span
