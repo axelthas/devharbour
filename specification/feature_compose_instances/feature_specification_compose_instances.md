@@ -148,7 +148,7 @@ The first source that answers decides the kind:
 
 The server validates each kind descriptor and refuses unknown keys, interpolated
 values, oversize values and paths that escape the repository. An invalid
- declaration does not fall through to a later source. Inspection shows a warning
+declaration does not fall through to a later source. Inspection shows a warning
 and uses `generic`, and the server refuses new instances. The original sandbox
 is not blocked. Label and heuristic kinds do not enable instance files or
 actions. Compose drops service-level extension fields from `config` output, so
