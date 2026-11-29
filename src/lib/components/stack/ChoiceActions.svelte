@@ -3,6 +3,7 @@
 	import { tick } from 'svelte';
 	import { choiceLabel, type ChoiceOutcome } from '$lib/stackKinds/types';
 	import { errorMessage, requestJson } from '$lib/requests';
+	import ChoiceObservation from './ChoiceObservation.svelte';
 	import RequestError from '../RequestError.svelte';
 	import type { PresenterProps } from './types';
 
@@ -11,6 +12,7 @@
 	let dialog: HTMLDialogElement;
 	let pending = $state<{ action: string; option: string; label: string } | null>(null);
 	let message = $state('');
+	let refreshes = $state<Record<string, number>>({});
 	let results = $state<Record<string, ChoiceOutcome>>({});
 	/** Prefer a newer result fetched from the server to a local request result. */
 	function latestOutcome(action: string) {
@@ -39,6 +41,7 @@
 			message = errorMessage(cause);
 		} finally {
 			busy = null;
+			refreshes = { ...refreshes, [action]: (refreshes[action] ?? 0) + 1 };
 		}
 	}
 
@@ -97,10 +100,18 @@
 						: outcome.readBackPassed
 							? 'read-back passed'
 							: 'not verified'}
-			{:else}
+			{:else if !action.observable}
 				Current state not verified
 			{/if}
 		</div>
+		{#if action.observable}
+			<ChoiceObservation
+				{action}
+				project={view.project}
+				request={view.request}
+				refresh={refreshes[action.id] ?? 0}
+			/>
+		{/if}
 		{#if outcome?.services?.length && outcome.result !== 'ok'}
 			<details class="basis-full text-xs">
 				<summary class="cursor-pointer"

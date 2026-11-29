@@ -716,7 +716,7 @@ export interface ComposeInstanceSource {
 export async function loadComposeInstanceSource(
 	target: ComposeTarget,
 	run: ConfigRunner = runComposeConfig,
-	options: InspectOptions = {}
+	options: InspectOptions & { readOnly?: boolean } = {}
 ): Promise<ComposeInstanceSource> {
 	const output = await run(target);
 	let raw: unknown;
@@ -728,7 +728,7 @@ export async function loadComposeInstanceSource(
 	const summary = summarizeComposeConfig(raw);
 	const tag = target.selection.tag;
 	let overrideFile: string | undefined;
-	if (tag) {
+	if (tag && !options.readOnly) {
 		overrideFile = composeOverridePath(target, summary.projectName, options.overrideDirectory);
 		await (options.writeOverride ?? writeComposeOverride)(
 			overrideFile,

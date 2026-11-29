@@ -39,6 +39,8 @@ let instanceVerify;
 let instancePrepare;
 let instanceRemoval;
 let instanceService;
+let observation;
+let observationRoute;
 let runs;
 let inspectRoute;
 let instanceListRoute;
@@ -101,7 +103,7 @@ before(async () => {
 		`const s = globalThis.__dashboardComposeTests;
 export function execFile(file, args, options, callback) {
   s.configCalls.push({ file, args, options });
-  const result = s.configResult;
+  const result = args[0] === 'exec' && options.encoding === 'buffer' ? { stdout: Buffer.from(s.propertyFiles?.[args[1]] ?? '') } : s.configResult;
   queueMicrotask(() => {
     if (result.error) callback(Object.assign(new Error('failed'), result.error), '', result.stderr ?? '');
     else callback(null, result.stdout, result.stderr ?? '');
@@ -230,6 +232,24 @@ export default {
 			'./composeInstances.js': './instance-store.mjs',
 			'./composeRuns.js': './runs.mjs',
 			'./composeSandbox.js': './sandbox.mjs'
+		}
+	);
+	observation = await sourceModule('src/lib/server/composeObservation.ts', 'observation.mjs', {
+		'node:child_process': './boundaries.mjs',
+		'./composeInstanceOverride.js': './instance-override.mjs',
+		'./composeInstanceService.js': './instance-service.mjs',
+		'./composeInstances.js': './instance-store.mjs',
+		'./composeSandbox.js': './sandbox.mjs'
+	});
+	observationRoute = await sourceModule(
+		'src/routes/api/compose/observation/+server.ts',
+		'observation-route.mjs',
+		{
+			'@sveltejs/kit': './boundaries.mjs',
+			'$lib/server/docker': './boundaries.mjs',
+			'$lib/server/composeInstanceService': './instance-service.mjs',
+			'$lib/server/composeObservation': './observation.mjs',
+			'$lib/server/composeSandbox': './sandbox.mjs'
 		}
 	);
 	const routeReplacements = {
@@ -2415,4 +2435,126 @@ test('stack description gives presenter data without execution details', async (
 		'generic'
 	);
 	await assert.rejects(instanceService.describeStack(root, '../x'), { status: 400 });
+});
+
+/** A descriptor with file values deliberately different from option IDs. */
+function observableDescriptor() {
+	const descriptor = profileDescriptor();
+	descriptor.actions.mode.observe = {
+		type: 'container-property',
+		path: '/etc/example/current-mode',
+		key: 'example.mode',
+		values: { primary: 'one', standby: 'two' }
+	};
+	return descriptor;
+}
+
+/** Make an owned listing row with an independent full Docker identity. */
+function observationContainer(id, project, workingDir, service, nodeState = 'running') {
+	return {
+		Id: id.repeat(64),
+		Names: [`/${project}-${service}-${id}`],
+		State: nodeState,
+		Labels: {
+			'com.docker.compose.project': project,
+			'com.docker.compose.project.working_dir': workingDir,
+			'com.docker.compose.service': service
+		}
+	};
+}
+
+test('observation descriptor validates mappings and exposes only the capability', () => {
+	const desc = observableDescriptor();
+	const result = kindDescriptor.parseKindDescriptor(desc);
+	assert.equal(result.view.actions[0].observable, true);
+	assert.doesNotMatch(JSON.stringify(result.view), /example\.mode|current-mode|standby/);
+	for (const extra of [
+		{ path: '../secret' },
+		{ values: { standby: 'missing' } },
+		{ values: {} },
+		{ argv: ['cat'] }
+	]) {
+		const bad = observableDescriptor();
+		Object.assign(bad.actions.mode.observe, extra);
+		assert.throws(
+			() => kindDescriptor.parseKindDescriptor(bad),
+			kindDescriptor.KindDescriptorError
+		);
+	}
+});
+
+test('observations handle replicas, missing services, stopped containers and invalid values', async () => {
+	const spec = observableDescriptor().actions.mode.observe;
+	const signal = new AbortController().signal;
+	const nodes = [
+		observationContainer('a', 'sandbox', repo, 'web'),
+		observationContainer('b', 'sandbox', repo, 'web'),
+		observationContainer('c', 'sandbox', repo, 'aux', 'exited')
+	];
+	const files = { a: 'ignored=value\r\n example.mode = primary\r\n', b: 'example.mode=standby' };
+	const read = async (id) => ({ status: 'read', text: files[id[0]] });
+	const result = await observation.sampleChoice(
+		['web', 'aux', 'missing-node'],
+		nodes,
+		spec,
+		signal,
+		read
+	);
+	assert.equal(result.status, 'mixed');
+	assert.deepEqual(
+		result.hosts.map((host) => host.status),
+		['observed', 'observed', 'stopped', 'missing']
+	);
+	files.b = 'example.mode=primary\nexample.mode=primary';
+	const partial = await observation.sampleChoice(['web', 'aux'], nodes, spec, signal, read);
+	assert.equal(partial.status, 'incomplete');
+	assert.equal(partial.option, 'one');
+	assert.equal(partial.verified, 1);
+	assert.equal(partial.hosts[1].status, 'invalid');
+	files.a = 'example.mode=private-unmapped-value';
+	const unknown = await observation.sampleChoice(['web'], nodes, spec, signal, read);
+	assert.equal(unknown.status, 'unknown');
+	assert.doesNotMatch(JSON.stringify(unknown), /private-unmapped-value/);
+});
+
+test('observation route reads only the verified project and never writes a version override', async () => {
+	const target = await sandbox.resolveComposeTarget(root, input());
+	const desc = observableDescriptor();
+	const config = {
+		...JSON.parse(actionConfig().stdout),
+		name: 'observation-test',
+		'x-devharbour': desc
+	};
+	state.configResult = { stdout: JSON.stringify(config), stderr: '' };
+	const container = observationContainer('a', config.name, target.projectDirectory, 'web');
+	state.containers = [container];
+	state.propertyFiles = { [container.Id]: 'example.mode=primary' };
+	const url = new URL(
+		`http://localhost/api/compose/observation?${commands.composeQuery(repo, { ...target.selection, tag: 'test-tag' })}`
+	);
+	url.searchParams.set('project', config.name);
+	url.searchParams.set('action', 'mode');
+	const request = new Request(url);
+	const response = await observationRoute.GET({ url, request });
+	assert.equal(response.headers.get('cache-control'), 'no-store');
+	assert.equal((await response.json()).status, 'verified');
+	const override = sandbox.composeOverridePath(target, config.name);
+	await assert.rejects(readFile(override), { code: 'ENOENT' });
+	const reads = () => state.configCalls.filter((call) => call.args[0] === 'exec');
+	assert.equal(reads().length, 1);
+	assert.equal(reads()[0].args[1], container.Id);
+	assert.equal(reads()[0].args.at(-2), desc.actions.mode.observe.path);
+	container.Labels['com.docker.compose.project.working_dir'] = '/foreign';
+	await assert.rejects(observationRoute.GET({ url, request }), { status: 409 });
+	assert.equal(reads().length, 1);
+	assert.throws(
+		() =>
+			observation.verifyObservationOwnership(
+				[container],
+				config.name,
+				target,
+				'foreign-instance-identity'
+			),
+		{ status: 409 }
+	);
 });

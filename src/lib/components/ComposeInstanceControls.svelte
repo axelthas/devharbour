@@ -10,6 +10,7 @@
 	import { composeQuery, type ComposeSelection } from '$lib/composeCommands';
 	import { choiceLabel, type KindDescriptor } from '$lib/stackKinds/types';
 	import type { ComposeInstanceData, ComposeInstanceRemovalPreview } from '$lib/types';
+	import ChoiceObservation from './stack/ChoiceObservation.svelte';
 	import RequestError from './RequestError.svelte';
 
 	interface Props {
@@ -42,6 +43,7 @@
 	let removal = $state<ComposeInstanceRemovalPreview | null>(null);
 	let pendingConfirm = $state<{ action: string; option: string } | null>(null);
 	let lastAction = $state<Record<string, { value: string; result: string }>>({});
+	let refreshes = $state<Record<string, number>>({});
 	let disposed = false;
 	onDestroy(() => {
 		disposed = true;
@@ -50,6 +52,14 @@
 
 	const selectionKey = $derived(
 		JSON.stringify([repoPath, selection.files, selection.profiles, selection.envFile])
+	);
+	const observationRequest = $derived({
+		repoPath,
+		...selection,
+		...(target ? { instance: target.project } : {})
+	});
+	const observationTargetKey = $derived(
+		JSON.stringify([composeQuery(repoPath, selection), target?.project ?? projectName])
 	);
 	const actionValues = $derived(target ? { ...target.actions, ...lastAction } : lastAction);
 
@@ -166,6 +176,7 @@
 			return;
 		}
 		pendingConfirm = null;
+		const requestKey = observationTargetKey;
 		const result = await write<{ result: string }>(`action:${action}`, '/api/compose/action', {
 			...selectionFields(),
 			...(target ? { instance: target.project } : {}),
@@ -173,7 +184,9 @@
 			option,
 			confirmed: confirm
 		});
+		if (disposed || requestKey !== observationTargetKey) return;
 		if (result) lastAction = { ...lastAction, [action]: { value: option, result: result.result } };
+		refreshes = { ...refreshes, [action]: (refreshes[action] ?? 0) + 1 };
 	}
 
 	/** Pick the target by project name; empty means the original sandbox. */
@@ -301,6 +314,14 @@
 				<span class="text-[#4c566a] dark:text-[#d8dee9]/60"
 					>Last request: {actionValues[action.id].result}</span
 				>
+			{/if}
+			{#if action.observable}
+				<ChoiceObservation
+					{action}
+					project={target?.project ?? projectName}
+					request={observationRequest}
+					refresh={refreshes[action.id] ?? 0}
+				/>
 			{/if}
 		</div>
 	{/each}

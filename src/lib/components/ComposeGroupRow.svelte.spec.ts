@@ -4,6 +4,7 @@ import { page } from 'vitest/browser';
 import { mount, unmount } from 'svelte';
 import '../../routes/layout.css';
 import ComposeGroupRow from './ComposeGroupRow.svelte';
+import ComposeInstanceControls from './ComposeInstanceControls.svelte';
 import type { ContainerData } from '$lib/types';
 import type { StackView } from './stack/types';
 
@@ -155,4 +156,71 @@ it('leaves generic stacks with the existing flat container rows', async () => {
 	await expect
 		.element(page.getByRole('group', { name: 'Mode', exact: true }))
 		.not.toBeInTheDocument();
+});
+
+it('keeps the selected instance observation when an old target responds late', async () => {
+	const stale = Promise.withResolvers<Response>();
+	const loaded = vi.fn();
+	vi.stubGlobal(
+		'fetch',
+		vi.fn(async (url: string) => {
+			if (url.startsWith('/api/compose/instances?')) {
+				return Response.json({
+					instances: [
+						{ project: `${project}-i1`, slot: 1, state: 'ready', subnets: [], actions: {} }
+					]
+				});
+			}
+			const params = new URL(url, window.location.origin).searchParams;
+			loaded(params.get('project'));
+			if (!params.get('instance')) return stale.promise;
+			return Response.json({
+				project: `${project}-i1`,
+				action: 'mode',
+				status: 'incomplete',
+				option: 'mode-testing',
+				verified: 1,
+				hosts: [
+					{ service: 'fdp-a', status: 'observed', option: 'mode-testing' },
+					{ service: 'fdp-b', status: 'stopped' }
+				]
+			});
+		})
+	);
+	root = document.createElement('div');
+	document.body.append(root);
+	component = mount(ComposeInstanceControls, {
+		target: root,
+		props: {
+			repoPath: '/fixture/solution',
+			target: null,
+			projectName: project,
+			selection: { files: ['compose.yaml'], profiles: [] },
+			disabled: false,
+			kind: {
+				kind: 'polaris-sandbox',
+				presenter: 'profile',
+				source: 'compose',
+				actions: [{ ...mode, observable: true }]
+			},
+			onChanged: vi.fn()
+		}
+	});
+	await vi.waitFor(() => expect(loaded).toHaveBeenCalledWith(project));
+	const target = page.getByLabelText('Target', { exact: true });
+	await target.selectOptions(`${project}-i1`);
+	await expect.element(page.getByText(/Current mode: Testing.*1\/2 verified/)).toBeVisible();
+	stale.resolve(
+		Response.json({
+			project,
+			action: 'mode',
+			status: 'verified',
+			option: 'mode-operational',
+			verified: 1,
+			hosts: []
+		})
+	);
+	await stale.promise;
+	await expect.element(page.getByText(/Current mode: Testing/)).toBeVisible();
+	await expect.element(page.getByText(/Current mode: Operational/)).not.toBeInTheDocument();
 });

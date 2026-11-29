@@ -117,7 +117,7 @@ function instanceEnv(record: InstanceRecord): Record<string, string> {
 }
 
 /** Same repository and same selection (files, profiles, env file). The version may change. */
-function matchesTarget(record: InstanceRecord, target: ComposeTarget): boolean {
+export function matchesTarget(record: InstanceRecord, target: ComposeTarget): boolean {
 	const a = record.selection;
 	const b = target.selection;
 	return (
@@ -316,7 +316,7 @@ export async function resolveInstanceRun(
 }
 
 /** Services that an action targets: an explicit list or every service outside a role. */
-function actionServices(action: KindAction, source: ComposeInstanceSource): string[] {
+export function actionServices(action: KindAction, source: ComposeInstanceSource): string[] {
 	if (Array.isArray(action.services))
 		return action.services.filter((name) => source.services.includes(name));
 	const role = action.services.exceptRole;
@@ -491,7 +491,7 @@ export async function describeStack(
 		return { project, kind: GENERIC, actionState: kindActionState(project) };
 	try {
 		const target = await resolveComposeTarget(workspaceRoot, { repoPath, ...selection });
-		const source = await loadComposeInstanceSource(target);
+		const source = await loadComposeInstanceSource(target, undefined, { readOnly: true });
 		// An original sandbox must still resolve to this project name.
 		if (!record && source.projectName !== project)
 			return { project, kind: GENERIC, actionState: kindActionState(project) };

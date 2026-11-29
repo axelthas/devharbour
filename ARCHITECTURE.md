@@ -368,6 +368,8 @@ Routes:
 - `GET, POST /api/compose/instances`: list, create and review plan.
 - `GET, POST /api/compose/instances/remove`: removal preview and token removal.
 - `POST /api/compose/action`: run one declared choice action.
+- `GET /api/compose/observation`: read a declared choice from the verified
+  containers of one Compose target, without changing its state.
 - `GET /api/compose/stack?project=`: kind and instance summary for Docker
   Services presenters.
 - `POST /api/compose/run`: accepts an `instance` target.

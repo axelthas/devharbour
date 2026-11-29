@@ -9,6 +9,15 @@ export type KindEndpoint = {
 };
 export type KindGroups = Record<string, string[] | { role: ServiceRole }>;
 
+export interface ChoiceActionView {
+	id: string;
+	label: string;
+	options: string[];
+	optionLabels?: Record<string, string>;
+	confirm: string[];
+	observable?: true;
+}
+
 export interface KindDescriptor {
 	kind: string;
 	presenter: PresenterId;
@@ -18,20 +27,11 @@ export interface KindDescriptor {
 	defaultServices?: string[];
 	panels?: string[];
 	groups?: KindGroups;
-	actions?: {
-		id: string;
-		label: string;
-		options: string[];
-		optionLabels?: Record<string, string>;
-		confirm: string[];
-	}[];
+	actions?: ChoiceActionView[];
 }
 
 /** Show a descriptor label or turn the literal option ID into readable text. */
-export function choiceLabel(
-	action: NonNullable<KindDescriptor['actions']>[number],
-	option: string
-): string {
+export function choiceLabel(action: ChoiceActionView, option: string): string {
 	const label =
 		action.optionLabels && Object.hasOwn(action.optionLabels, option)
 			? action.optionLabels[option]
@@ -52,4 +52,20 @@ export interface ChoiceOutcome {
 	result: 'ok' | 'partial' | 'failed';
 	readBackPassed?: boolean;
 	services?: { service: string; result: 'ok' | 'failed' }[];
+}
+
+/** Read results contain only mapped choice IDs, never the source text. */
+export type ChoiceHost = { service: string; container?: string } & (
+	| { status: 'observed'; option: string }
+	| { status: 'stopped' | 'missing' | 'unreadable' | 'invalid' }
+);
+
+export interface ChoiceObservation {
+	project: string;
+	action: string;
+	at: string;
+	status: 'verified' | 'mixed' | 'incomplete' | 'unknown';
+	option?: string;
+	verified: number;
+	hosts: ChoiceHost[];
 }

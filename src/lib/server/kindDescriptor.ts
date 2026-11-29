@@ -17,6 +17,13 @@ export class KindDescriptorError extends Error {
 	}
 }
 
+export interface KindObservation {
+	type: 'container-property';
+	path: string;
+	key: string;
+	values: Record<string, string>;
+}
+
 export interface KindAction {
 	label: string;
 	options: string[];
@@ -25,6 +32,7 @@ export interface KindAction {
 	services: string[] | { exceptRole: ServiceRole };
 	argv: string[];
 	readBack?: string[];
+	observe?: KindObservation;
 }
 
 export interface KindInstanceConfig {
@@ -166,6 +174,26 @@ function argv(value: unknown): string[] {
 	return args;
 }
 
+/** Validate one built-in reader and its mapping to declared options. */
+function observation(value: unknown, options: string[]): KindObservation {
+	const item = object(value, ['type', 'path', 'key', 'values']);
+	const values = map(
+		item.values,
+		(key) => {
+			const literal = text(key);
+			return literal === literal.trim() ? literal : invalid();
+		},
+		(value) => oneOf(value, options)
+	);
+	if (!Object.keys(values).length) invalid();
+	return {
+		type: oneOf(item.type, ['container-property'] as const),
+		path: path(item.path, true),
+		key: id(item.key, KEY),
+		values
+	};
+}
+
 /** Validate choice execution separately from its public metadata. */
 function action(value: unknown): KindAction {
 	const item = object(value, [
@@ -175,7 +203,8 @@ function action(value: unknown): KindAction {
 		'confirm',
 		'services',
 		'argv',
-		'readBack'
+		'readBack',
+		'observe'
 	]);
 	if (item.type !== 'choice') invalid();
 	const entries = list(
@@ -207,7 +236,8 @@ function action(value: unknown): KindAction {
 			? services(item.services)
 			: { exceptRole: role(object(item.services, ['exceptRole']).exceptRole) },
 		argv: argv(item.argv),
-		...(item.readBack !== undefined ? { readBack: argv(item.readBack) } : {})
+		...(item.readBack !== undefined ? { readBack: argv(item.readBack) } : {}),
+		...(item.observe !== undefined ? { observe: observation(item.observe, options) } : {})
 	};
 }
 
@@ -332,12 +362,13 @@ export function parseKindDescriptor(value: unknown): ValidatedKind {
 			...(actions
 				? {
 						actions: Object.entries(actions).map(
-							([id, { label, options, optionLabels, confirm }]) => ({
+							([id, { label, options, optionLabels, confirm, observe }]) => ({
 								id,
 								label,
 								options,
 								...(optionLabels ? { optionLabels } : {}),
-								confirm
+								confirm,
+								...(observe ? { observable: true as const } : {})
 							})
 						)
 					}

@@ -310,7 +310,7 @@ fake Docker client. They do not establish real-Docker acceptance.
   failed container removal and check that the record and the slot stay.
 - Use a Compose version below 2.24.4. Check the refusal message.
 
-## Proposed: Observe the current choice
+## Observe the current choice
 
 Tracked in [issue #77](https://github.com/axelthas/devharbour/issues/77).
 An observation reports the value configured on the sandbox hosts now. It does
@@ -344,14 +344,14 @@ observe:
   uses the existing choice labels for those IDs. The server rejects unknown
   fields, invalid or oversized values, interpolation and invalid paths.
 - The reader uses the choice action's service selector against the resolved
-  selection. Descriptors without `observe` keep their existing behavior. Until
-  DevHarbour supports this field, its strict descriptor parser rejects it.
+  selection. Descriptors without `observe` keep their existing behavior.
 
 ### Read interface and ownership
 
 - The Sandbox panel and Docker Services use one authenticated, read-only,
-  non-cacheable observation endpoint. The request identifies the Compose
-  selection, the optional managed instance, and the action ID. It does not
+  non-cacheable endpoint: `GET /api/compose/observation`. The request
+  supplies `repoPath`, ordered `file` values, optional `profile`, `envFile`
+  and `tag`, the expected `project`, optional `instance`, and the `action` ID. It does not
   accept a path, key, command, or container ID from the browser.
 - The server resolves the validated literal declaration. For the original
   sandbox, it checks the Compose project and working-directory ownership. For
@@ -370,8 +370,8 @@ observe:
 
 ### Display and refresh
 
-- Show the current choice only when every expected host reports the same valid
-  value. Include stopped containers and selected services with no container in
+- Show a fully verified current choice only when every expected host reports
+  the same valid value. Include stopped containers and selected services with no container in
   the coverage. Show `Mixed` if valid values disagree, even if coverage is
   incomplete. If valid values agree but coverage is incomplete, show the value
   with a verified count. If no valid value is available, show `Unknown`.
@@ -385,7 +385,7 @@ observe:
   not observe it. The Sandbox panel can still use its explicit selection
   after verification. Do not infer a source from the project name.
 
-### Verification for the proposed contract
+### Verification for observations
 
 - Run an original sandbox and an instance with different file values. Verify
   that each view reports only the selected project.
