@@ -27,8 +27,23 @@ let root;
 let repo;
 let commands;
 let sandbox;
+let kindDescriptor;
+let composeKinds;
+let instancePlan;
+let instanceStore;
+let instanceOccupancy;
+let instanceOverride;
+let instanceFiles;
+let instanceHostPath;
+let instanceVerify;
+let instancePrepare;
+let instanceRemoval;
+let instanceService;
+let observation, setups, composeSetups;
+let observationRoute;
 let runs;
 let inspectRoute;
+let instanceListRoute;
 let runRoute;
 let image;
 let registry;
@@ -88,7 +103,7 @@ before(async () => {
 		`const s = globalThis.__dashboardComposeTests;
 export function execFile(file, args, options, callback) {
   s.configCalls.push({ file, args, options });
-  const result = s.configResult;
+  const result = args[0] === 'exec' && options.encoding === 'buffer' ? { stdout: Buffer.from(s.propertyFiles?.[args[1]] ?? '') } : s.configResult;
   queueMicrotask(() => {
     if (result.error) callback(Object.assign(new Error('failed'), result.error), '', result.stderr ?? '');
     else callback(null, result.stdout, result.stderr ?? '');
@@ -121,7 +136,69 @@ export default {
 	);
 	commands = await sourceModule('src/lib/composeCommands.ts', 'commands.mjs');
 	image = await sourceModule('src/lib/imageReference.ts', 'image.mjs');
+	kindDescriptor = await sourceModule('src/lib/server/kindDescriptor.ts', 'kind-descriptor.mjs');
+	composeKinds = await sourceModule('src/lib/server/composeKinds.ts', 'compose-kinds.mjs', {
+		'../imageReference.js': './image.mjs',
+		'./kindDescriptor.js': './kind-descriptor.mjs'
+	});
+	await sourceModule('src/lib/server/composeInstanceAddresses.ts', 'instance-addresses.mjs');
+	instancePlan = await sourceModule('src/lib/server/composeInstancePlan.ts', 'instance-plan.mjs', {
+		'./composeInstanceAddresses.js': './instance-addresses.mjs'
+	});
+	instanceStore = await sourceModule('src/lib/server/composeInstances.ts', 'instance-store.mjs', {
+		'./composeInstancePlan.js': './instance-plan.mjs',
+		'./composeInstanceAddresses.js': './instance-addresses.mjs'
+	});
+	instanceOccupancy = await sourceModule(
+		'src/lib/server/composeInstanceOccupancy.ts',
+		'instance-occupancy.mjs',
+		{
+			'./composeInstanceAddresses.js': './instance-addresses.mjs',
+			'./composeInstances.js': './instance-store.mjs'
+		}
+	);
+	instanceOverride = await sourceModule(
+		'src/lib/server/composeInstanceOverride.ts',
+		'instance-override.mjs'
+	);
+	instanceFiles = await sourceModule(
+		'src/lib/server/composeInstanceFiles.ts',
+		'instance-files.mjs',
+		{
+			'./composeInstanceAddresses.js': './instance-addresses.mjs',
+			'./composeInstanceOverride.js': './instance-override.mjs'
+		}
+	);
+	instanceHostPath = await sourceModule(
+		'src/lib/server/composeInstanceHostPath.ts',
+		'instance-hostpath.mjs'
+	);
+	instanceVerify = await sourceModule(
+		'src/lib/server/composeInstanceVerify.ts',
+		'instance-verify.mjs',
+		{
+			'./composeInstanceOverride.js': './instance-override.mjs'
+		}
+	);
+	instancePrepare = await sourceModule(
+		'src/lib/server/composeInstancePrepare.ts',
+		'instance-prepare.mjs',
+		{
+			'./composeInstanceAddresses.js': './instance-addresses.mjs',
+			'./composeInstanceFiles.js': './instance-files.mjs',
+			'./composeInstanceOverride.js': './instance-override.mjs',
+			'./composeInstances.js': './instance-store.mjs',
+			'./composeInstanceVerify.js': './instance-verify.mjs'
+		}
+	);
+	process.env.COMPOSE_SETUP_STATE_FILE = join(temporary, 'state', 'compose-setups.json');
+	setups = await sourceModule('src/lib/stackKinds/setups.ts', 'setups.mjs');
+	composeSetups = await sourceModule('src/lib/server/composeSetups.ts', 'compose-setups.mjs', {
+		'../stackKinds/setups.js': './setups.mjs'
+	});
 	sandbox = await sourceModule('src/lib/server/composeSandbox.ts', 'sandbox.mjs', {
+		'./composeKinds.js': './compose-kinds.mjs',
+		'./kindDescriptor.js': './kind-descriptor.mjs',
 		'node:child_process': './boundaries.mjs',
 		'../composeCommands.js': './commands.mjs',
 		'../imageReference.js': './image.mjs'
@@ -137,12 +214,71 @@ export default {
 		'../imageReference.js': './image.mjs',
 		'./composeRuns.js': './runs.mjs'
 	});
+	instanceRemoval = await sourceModule(
+		'src/lib/server/composeInstanceRemoval.ts',
+		'instance-removal.mjs',
+		{
+			'./composeInstanceOverride.js': './instance-override.mjs',
+			'./composeInstances.js': './instance-store.mjs',
+			'./composeRemoval.js': './removal.mjs',
+			'./composeRuns.js': './runs.mjs'
+		}
+	);
+	instanceService = await sourceModule(
+		'src/lib/server/composeInstanceService.ts',
+		'instance-service.mjs',
+		{
+			'node:child_process': './boundaries.mjs',
+			'../composeCommands.js': './commands.mjs',
+			'../imageReference.js': './image.mjs',
+			'./composeInstanceOccupancy.js': './instance-occupancy.mjs',
+			'./composeInstanceHostPath.js': './instance-hostpath.mjs',
+			'./composeInstanceOverride.js': './instance-override.mjs',
+			'./composeInstancePrepare.js': './instance-prepare.mjs',
+			'./composeInstances.js': './instance-store.mjs',
+			'./composeRuns.js': './runs.mjs',
+			'./composeSandbox.js': './sandbox.mjs',
+			'./composeSetups.js': './compose-setups.mjs',
+			'../stackKinds/setups.js': './setups.mjs'
+		}
+	);
+	observation = await sourceModule('src/lib/server/composeObservation.ts', 'observation.mjs', {
+		'node:child_process': './boundaries.mjs',
+		'./composeInstanceOverride.js': './instance-override.mjs',
+		'./composeInstanceService.js': './instance-service.mjs',
+		'./composeInstances.js': './instance-store.mjs',
+		'./composeSandbox.js': './sandbox.mjs',
+		'./composeSetups.js': './compose-setups.mjs',
+		'../stackKinds/setups.js': './setups.mjs'
+	});
+	observationRoute = await sourceModule(
+		'src/routes/api/compose/observation/+server.ts',
+		'observation-route.mjs',
+		{
+			'@sveltejs/kit': './boundaries.mjs',
+			'$lib/server/docker': './boundaries.mjs',
+			'$lib/server/composeInstanceService': './instance-service.mjs',
+			'$lib/server/composeObservation': './observation.mjs',
+			'$lib/server/composeSandbox': './sandbox.mjs'
+		}
+	);
 	const routeReplacements = {
 		'@sveltejs/kit': './boundaries.mjs',
 		'$lib/server/docker': './boundaries.mjs',
 		'$lib/server/composeSandbox': './sandbox.mjs',
 		'$lib/server/composeImages': './images.mjs'
 	};
+	instanceListRoute = await sourceModule(
+		'src/routes/api/compose/instances/+server.ts',
+		'instance-list-route.mjs',
+		{
+			'@sveltejs/kit': './boundaries.mjs',
+			'$lib/server/composeSandbox': './sandbox.mjs',
+			'$lib/server/composeInstances': './instance-store.mjs',
+			'$lib/server/docker': './boundaries.mjs',
+			'$lib/server/composeInstanceService': './instance-service.mjs'
+		}
+	);
 	inspectRoute = await sourceModule(
 		'src/routes/api/compose/+server.ts',
 		'inspect-route.mjs',
@@ -151,7 +287,10 @@ export default {
 	runRoute = await sourceModule('src/routes/api/compose/run/+server.ts', 'run-route.mjs', {
 		...routeReplacements,
 		'$lib/composeCommands': './commands.mjs',
-		'$lib/server/composeRuns': './runs.mjs'
+		'$lib/server/composeRuns': './runs.mjs',
+		'$lib/server/composeInstanceService': './instance-service.mjs',
+		'$lib/server/composeSetups': './compose-setups.mjs',
+		'$lib/stackKinds/setups': './setups.mjs'
 	});
 	tagsRoute = await sourceModule('src/routes/api/compose/tags/+server.ts', 'tags-route.mjs', {
 		'@sveltejs/kit': './boundaries.mjs',
@@ -199,6 +338,7 @@ function resolvedConfig(name = 'keflavik') {
 /** Reset mocked effects without replacing maps captured by the production modules. */
 beforeEach(() => {
 	globalThis.__composeRuns?.clear();
+	delete globalThis.__composeSetups;
 	Object.assign(state, {
 		configCalls: [],
 		configResult: { stdout: resolvedConfig(), stderr: '' },
@@ -226,6 +366,8 @@ after(async () => {
 	delete globalThis.__dashboardComposeTests;
 	delete globalThis.__composeRuns;
 	delete globalThis.__composeRemovals;
+	delete globalThis.__composeSetups;
+	delete process.env.COMPOSE_SETUP_STATE_FILE;
 	await rm(temporary, { recursive: true, force: true });
 });
 
@@ -1275,4 +1417,1402 @@ test('remove routes map stale previews to 409 and bad input to 400', async () =>
 		});
 	await assert.rejects(post({ project: 'keflavik' }), { status: 400 });
 	await assert.rejects(post({ project: 'keflavik; rm', token: 'a'.repeat(32) }), { status: 400 });
+});
+
+/** Representative literal descriptor with fields that must stay on the server. */
+function profileDescriptor() {
+	return {
+		schema: 1,
+		kind: 'fixture-stack',
+		presenter: 'profile',
+		services: { web: { role: 'app' } },
+		defaults: { services: ['web'] },
+		panels: ['choice:mode'],
+		instances: {
+			files: [
+				{
+					id: 'hosts',
+					from: { path: 'fixtures/private-hosts' },
+					rewrite: 'addresses',
+					mount: { role: 'app', target: '/etc/fixture-hosts' }
+				}
+			]
+		},
+		actions: {
+			mode: {
+				type: 'choice',
+				label: 'Mode',
+				options: ['one', 'two'],
+				confirm: ['two'],
+				services: ['web'],
+				argv: ['fixture-command', '{option}'],
+				readBack: ['fixture-readback']
+			}
+		}
+	};
+}
+
+test('instance files default to known endpoints and require explicit subnet rewrite', () => {
+	const descriptor = profileDescriptor();
+	const file = descriptor.instances.files[0];
+	delete file.rewrite;
+	const validate = kindDescriptor.parseKindDescriptor;
+	assert.equal(validate(descriptor).instances.files[0].rewrite, 'addresses');
+	file.rewrite = 'subnet-addresses';
+	assert.equal(validate(descriptor).instances.files[0].rewrite, 'subnet-addresses');
+	file.rewrite = null;
+	assert.throws(() => validate(descriptor), /Invalid DevHarbour kind descriptor/);
+});
+
+test('choice labels preserve literal option IDs and reject duplicate IDs', () => {
+	const validate = kindDescriptor.parseKindDescriptor;
+	const descriptor = profileDescriptor();
+	descriptor.actions.mode.options = ['one', { value: 'two', label: 'Second mode' }];
+	const parsed = validate(descriptor);
+	assert.deepEqual(parsed.actions.mode.options, ['one', 'two']);
+	assert.deepEqual(parsed.view.actions[0].optionLabels, { two: 'Second mode' });
+	assert.deepEqual(parsed.view.actions[0].confirm, ['two']);
+	descriptor.actions.mode.options[1].value = 'one';
+	assert.throws(() => validate(descriptor), /Invalid DevHarbour kind descriptor/);
+});
+
+test('profiles can group declared services by name or role', () => {
+	const validate = kindDescriptor.parseKindDescriptor;
+	const descriptor = profileDescriptor();
+	descriptor.groups = { FDP: ['fdp-a', 'fdp-b'], Support: { role: 'support' } };
+	assert.deepEqual(validate(descriptor).view.groups, descriptor.groups);
+	descriptor.groups.Support.role = 'unknown';
+	assert.throws(() => validate(descriptor), /Invalid DevHarbour kind descriptor/);
+});
+
+test('kind descriptors reject unknown fields, invalid paths, interpolation and oversized values', () => {
+	const validate = kindDescriptor.parseKindDescriptor;
+	const parsed = validate(profileDescriptor());
+	assert.equal(parsed.view.kind, 'fixture-stack');
+	assert.deepEqual(parsed.view.actions, [
+		{ id: 'mode', label: 'Mode', options: ['one', 'two'], confirm: ['two'] }
+	]);
+	const candidates = [
+		{ ...profileDescriptor(), unknown: 'not-returned' },
+		{ ...profileDescriptor(), title: '${PASSWORD}' },
+		{ ...profileDescriptor(), title: 'a'.repeat(40000) },
+		{
+			...profileDescriptor(),
+			instances: {
+				files: [{ ...profileDescriptor().instances.files[0], from: { path: '../secret' } }]
+			}
+		},
+		{
+			...profileDescriptor(),
+			instances: {
+				files: [
+					{
+						...profileDescriptor().instances.files[0],
+						mount: { target: 'relative/file', role: 'app' }
+					}
+				]
+			}
+		}
+	];
+	for (const candidate of candidates)
+		assert.throws(() => validate(candidate), kindDescriptor.KindDescriptorError);
+});
+
+test('kind discovery respects precedence and keeps display-only fallbacks separate from policy', async () => {
+	const input = {
+		extension: profileDescriptor(),
+		literalExtension: async () => profileDescriptor(),
+		operatorProfile: async () => ({ schema: 1, kind: 'operator-stack' }),
+		labels: ['database'],
+		services: []
+	};
+	const resolve = composeKinds.resolveComposeKind;
+	assert.equal((await resolve(input)).view.source, 'compose');
+	assert.equal((await resolve({ ...input, extension: undefined })).view.source, 'operator');
+	const labelsOnly = { ...input, extension: undefined, operatorProfile: async () => undefined };
+	assert.deepEqual(await resolve(labelsOnly), {
+		view: { kind: 'database', presenter: 'database', source: 'label' }
+	});
+	assert.equal(
+		(await resolve({ ...labelsOnly, labels: ['database', 'web'] })).view.kind,
+		'generic'
+	);
+	assert.equal((await resolve({ ...labelsOnly, labels: ['unknown-value'] })).view.kind, 'generic');
+	assert.equal(
+		(
+			await resolve({
+				...labelsOnly,
+				labels: [],
+				services: [{ image: 'docker.io/library/postgres:17', ports: [] }]
+			})
+		).view.kind,
+		'database'
+	);
+	assert.equal(
+		(
+			await resolve({
+				...labelsOnly,
+				labels: [],
+				services: [{ image: 'example.test/library/postgres:17', ports: [] }]
+			})
+		).view.kind,
+		'generic'
+	);
+	assert.equal(
+		(
+			await resolve({
+				...labelsOnly,
+				labels: [],
+				services: [{ ports: [{ target: '80', protocol: 'tcp', published: '8080' }] }]
+			})
+		).view.kind,
+		'web'
+	);
+});
+
+test('inspection hides execution metadata and rejects interpolated declarations without breaking the original stack', async () => {
+	const target = await sandbox.resolveComposeTarget(root, input());
+	const descriptor = profileDescriptor();
+	const raw = (extension) => ({
+		stdout: JSON.stringify({ ...JSON.parse(resolvedConfig()), 'x-devharbour': extension }),
+		stderr: ''
+	});
+	const inspect = (literal) =>
+		sandbox.inspectComposeTarget(
+			target,
+			async () => [],
+			async (_, mode) => (mode ? raw(literal) : raw(descriptor))
+		);
+	const accepted = await inspect(descriptor);
+	assert.equal(accepted.kind.source, 'compose');
+	assert.doesNotMatch(
+		JSON.stringify(accepted),
+		/fixture-command|fixture-readback|private-hosts|never-return-this/
+	);
+	const rejected = await inspect({ ...descriptor, kind: '${TOKEN}' });
+	assert.equal(rejected.kind.kind, 'generic');
+	assert.equal(rejected.warnings.length, 1);
+	assert.equal(rejected.projectName, 'keflavik');
+	assert.doesNotMatch(JSON.stringify(rejected), /TOKEN|never-return-this/);
+});
+
+/** A daemon-free fixture in the shape emitted by Compose config. */
+function instanceFixture() {
+	return {
+		name: 'example',
+		networks: {
+			demo: {
+				ipam: {
+					config: [
+						{
+							subnet: '192.168.20.0/24',
+							gateway: '192.168.20.1',
+							ip_range: '192.168.20.128/25',
+							aux_addresses: { db: '192.168.20.20' }
+						}
+					]
+				}
+			},
+			shared: { external: true }
+		},
+		services: {
+			web: {
+				container_name: 'example-web',
+				networks: { demo: { ipv4_address: '192.168.20.10' }, shared: null },
+				extra_hosts: [
+					'db=192.168.20.20',
+					'mirror:192.168.20.21',
+					'local=::1',
+					'gateway=host-gateway'
+				],
+				ports: [{ target: 80, published: '8888' }, { target: 443 }],
+				environment: { APP_URL: 'http://192.168.20.20/secret-marker' }
+			},
+			db: { networks: { demo: { ipv4_address: '192.168.20.20' } } },
+			support: { networks: { demo: null }, extra_hosts: ['mirror=192.168.20.21'] }
+		},
+		volumes: { data: { name: 'shared-data' }, shared: { external: true } }
+	};
+}
+
+test('instance planner remaps fixture offsets and scopes names without copying environment values', () => {
+	const config = instanceFixture();
+	const before = JSON.stringify(config);
+	const plan = instancePlan.planComposeInstance(config, 21, { volumeIdentity: 'a'.repeat(32) });
+	assert.equal(plan.project, 'example-i21');
+	assert.equal(plan.addressPlan.subnets[0].to, '10.231.21.0/24');
+	assert.deepEqual(plan.override.networks.demo.ipam.value.config, [
+		{
+			subnet: '10.231.21.0/24',
+			gateway: '10.231.21.1',
+			ip_range: '10.231.21.128/25',
+			aux_addresses: { db: '10.231.21.20' }
+		}
+	]);
+	assert.equal(plan.override.networks.shared, undefined);
+	assert.deepEqual(plan.override.services.web.networks.demo, {
+		ipv4_address: '10.231.21.10',
+		aliases: ['example-web']
+	});
+	assert.equal(plan.override.services.web.networks.shared, undefined);
+	assert.deepEqual(plan.override.services.web.extra_hosts.value, [
+		'db=10.231.21.20',
+		'mirror=192.168.20.21',
+		'local=::1',
+		'gateway=host-gateway'
+	]);
+	assert.equal(plan.override.services.support?.extra_hosts, undefined);
+	assert.deepEqual(plan.override.services.web.ports.value, [
+		{ target: 80, protocol: 'tcp', host_ip: '127.0.0.1' },
+		{ target: 443, protocol: 'tcp', host_ip: '127.0.0.1' }
+	]);
+	assert.equal(plan.override.volumes.data.name, `devharbour_${'a'.repeat(32)}_data`);
+	assert.equal(plan.override.volumes.shared, undefined);
+	assert.match(plan.warnings[0], /APP_URL/);
+	assert.doesNotMatch(JSON.stringify(plan), /secret-marker/);
+	assert.equal(JSON.stringify(config), before);
+});
+
+test('instance planner refuses collisions, shared static addresses, unsupported namespaces and IPv6', () => {
+	const plan = (fixture, slot, pool = {}) =>
+		instancePlan.planComposeInstance(fixture, slot, { volumeIdentity: 'a'.repeat(32), ...pool });
+	assert.throws(
+		() => plan(instanceFixture(), 21, { occupiedSubnets: ['10.231.0.0/16'] }),
+		/overlaps/
+	);
+	assert.throws(
+		() => plan(instanceFixture(), 21, { occupiedProjects: ['example-i21'] }),
+		/already in use/
+	);
+	assert.throws(
+		() => plan(instanceFixture(), 20, { defaultSubnet: '192.168.{slot}.0/24' }),
+		/overlaps/
+	);
+	assert.throws(() => plan(instanceFixture(), 256), /outside the instance pool/);
+	const config = instanceFixture();
+	config.services.web.networks.shared = { ipv4_address: '10.1.1.10' };
+	assert.throws(() => plan(config, 21), /remappable subnet/);
+	config.services.web.networks.shared = null;
+	config.services.web.network_mode = 'host';
+	assert.throws(() => plan(config, 21), /namespace/);
+	delete config.services.web.network_mode;
+	config.networks.demo.enable_ipv6 = true;
+	assert.throws(() => plan(config, 21), /IPv4-only/);
+});
+
+/** Allocate on a separate temporary root using a deterministic fake Docker snapshot. */
+async function allocationFixture() {
+	const workspaceRoot = await mkdtemp(join(temporary, 'instances-'));
+	const canonicalRepoPath = join(workspaceRoot, 'task', 'repo');
+	await mkdir(canonicalRepoPath, { recursive: true });
+	await writeFile(join(canonicalRepoPath, 'compose.yaml'), 'services: {}\n');
+	return {
+		workspaceRoot,
+		canonicalRepoPath,
+		selection: { files: ['compose.yaml'], profiles: [] },
+		resolvedConfig: instanceFixture(),
+		kind: { kind: 'generic', presenter: 'generic', source: 'default' },
+		pool: { minSlot: 21, maxSlot: 23 },
+		getOccupancy: async () => ({ subnets: [], projects: [], volumeNames: [] })
+	};
+}
+
+test('instance store serializes parallel reservations and gives each retained volume its own identity', async () => {
+	const input = await allocationFixture();
+	const [first, second] = await Promise.all([
+		instanceStore.reserveInstance(input),
+		instanceStore.reserveInstance(input)
+	]);
+	assert.deepEqual([first.record.slot, second.record.slot].sort(), [21, 22]);
+	assert.notEqual(first.record.volumeIdentity, second.record.volumeIdentity);
+	assert.notEqual(first.plan.override.volumes.data.name, second.plan.override.volumes.data.name);
+	assert.equal((await instanceStore.listInstanceRecords(input.workspaceRoot)).length, 2);
+	const raw = await readFile(
+		join(input.workspaceRoot, '.devharbour/instances', first.record.project, 'instance.json'),
+		'utf8'
+	);
+	assert.doesNotMatch(raw, /secret-marker|APP_URL/);
+	assert.equal(
+		(
+			await instanceStore.prepareReservedInstance(
+				input.workspaceRoot,
+				first.record.project,
+				async () => {}
+			)
+		).state,
+		'ready'
+	);
+	await assert.rejects(
+		instanceStore.prepareReservedInstance(
+			input.workspaceRoot,
+			first.record.project,
+			async () => {}
+		),
+		/not ready for preparation/
+	);
+});
+
+test('instance store excludes occupied networks and projects and rejects incomplete snapshots', async () => {
+	const input = await allocationFixture();
+	input.getOccupancy = async () => ({
+		subnets: ['10.231.21.0/24'],
+		projects: ['example-i22'],
+		volumeNames: []
+	});
+	assert.equal((await instanceStore.reserveInstance(input)).record.slot, 23);
+	const bad = await allocationFixture();
+	bad.getOccupancy = async () => ({ subnets: [], projects: [] });
+	await assert.rejects(instanceStore.reserveInstance(bad), /snapshot is incomplete/);
+});
+
+test('an existing lock file is reusable, but an unknown directory blocks allocation', async () => {
+	const input = await allocationFixture();
+	const root = await instanceStore.instanceRoot(input.workspaceRoot);
+	await writeFile(join(root, '.lock'), 'old process exited');
+	assert.equal((await instanceStore.reserveInstance(input)).record.slot, 21);
+	await mkdir(join(root, 'unfinished'));
+	await assert.rejects(instanceStore.reserveInstance(input), /record is invalid or inaccessible/);
+});
+
+test('managed volumes require an identity and different generations do not reuse names', () => {
+	const config = instanceFixture();
+	assert.throws(
+		() => instancePlan.planComposeInstance(config, 21),
+		/unique instance volume identity/
+	);
+	const first = instancePlan.planComposeInstance(config, 21, { volumeIdentity: 'a'.repeat(32) });
+	const second = instancePlan.planComposeInstance(config, 21, { volumeIdentity: 'b'.repeat(32) });
+	assert.notEqual(first.override.volumes.data.name, second.override.volumes.data.name);
+});
+
+test('Docker occupancy includes all networks, stopped projects and retained volumes', async () => {
+	const docker = {
+		listNetworks: async () => [
+			{
+				IPAM: { Config: [{ Subnet: '192.168.1.0/24' }, { Subnet: 'fd00::/64' }] },
+				Labels: { 'com.docker.compose.project': 'one' }
+			}
+		],
+		listContainers: async ({ all }) => {
+			assert.equal(all, true);
+			return [{ Labels: { 'com.docker.compose.project': 'two' }, State: 'exited' }];
+		},
+		listVolumes: async () => ({ Volumes: [{ Name: 'retained-data' }] })
+	};
+	assert.deepEqual(await instanceOccupancy.collectInstanceOccupancy(docker), {
+		subnets: ['192.168.1.0/24'],
+		projects: ['one', 'two'],
+		volumeNames: ['retained-data']
+	});
+	await assert.rejects(
+		instanceOccupancy.collectInstanceOccupancy({
+			...docker,
+			listNetworks: async () => [{ IPAM: { Config: [{}] } }]
+		}),
+		/IPAM is incomplete/
+	);
+	await assert.rejects(
+		instanceOccupancy.collectInstanceOccupancy({ ...docker, listVolumes: async () => ({}) }),
+		/snapshot is incomplete/
+	);
+});
+
+test('instance allocation rejects a repository outside its workspace', async () => {
+	const input = await allocationFixture();
+	input.canonicalRepoPath = await import('node:fs/promises').then(({ realpath }) =>
+		realpath(temporary)
+	);
+	await assert.rejects(instanceStore.reserveInstance(input), /inside the workspace/);
+});
+
+test('override writer includes every service label, escapes dollars and never copies environment values', async () => {
+	const fixture = instanceFixture();
+	fixture.services.other = { image: 'busybox', environment: { SECRET: 'private-secret' } };
+	fixture.services.web.container_name = 'example-web';
+	const plan = instancePlan.planComposeInstance(fixture, 21, { volumeIdentity: 'a'.repeat(32) });
+	const yaml = instanceOverride.composeInstanceOverrideYaml(plan, 'a'.repeat(32));
+	assert.match(yaml, /devcontainer-dashboard.instance/);
+	assert.match(yaml, /"other":/);
+	assert.match(yaml, /!override/);
+	assert.doesNotMatch(yaml, /private-secret|secret-marker/);
+	assert.throws(() => instanceOverride.composeInstanceOverrideYaml(plan, 'invalid'), /identity/);
+	const path = join(temporary, 'test-instance-override.yaml');
+	await instanceOverride.writeInstanceOverride(path, yaml);
+	assert.equal(await readFile(path, 'utf8'), yaml);
+});
+
+test('Compose version gate accepts supported releases and rejects unsupported or ambiguous versions', () => {
+	for (const version of ['2.24.4', 'v2.24.5-rc1', 'v2.25.0', '5.8.0'])
+		assert.equal(instanceOverride.supportsInstanceOverrides(version), true);
+	for (const version of ['2.24.3', '2.24.4-rc1', '2.9.9', '1.99.99', 'garbage', '2.24'])
+		assert.equal(instanceOverride.supportsInstanceOverrides(version), false);
+});
+
+test('instance Compose argv uses an explicit project and puts its override after the version override', () => {
+	const selection = { files: ['compose.yaml'], profiles: ['dev'], envFile: '.env' };
+	const instance = { projectName: 'example-i21', overrideFile: '/managed/instance override.yaml' };
+	const versionOverride = '/managed/version override.yaml';
+	const argv = commands.composeActionCommand(
+		'/repo with spaces',
+		selection,
+		'up',
+		['web'],
+		versionOverride,
+		instance
+	).args;
+	assert.deepEqual(argv, [
+		'compose',
+		'--project-directory',
+		'/repo with spaces',
+		'--project-name',
+		'example-i21',
+		'--file',
+		'/repo with spaces/compose.yaml',
+		'--file',
+		versionOverride,
+		'--file',
+		instance.overrideFile,
+		'--env-file',
+		'/repo with spaces/.env',
+		'--profile',
+		'dev',
+		'up',
+		'--detach',
+		'--pull',
+		'never',
+		'web'
+	]);
+	assert.deepEqual(
+		commands
+			.composeConfigCommand('/repo with spaces', selection, versionOverride, instance)
+			.args.slice(-3),
+		['config', '--format', 'json']
+	);
+	assert.deepEqual(
+		commands
+			.composeLogsCommand('/repo with spaces', selection, [], versionOverride, instance)
+			.args.slice(-4),
+		['logs', '--follow', '--tail', '200']
+	);
+});
+
+test('instance runs lock by project while an original run still locks its directory', async () => {
+	const target = await sandbox.resolveComposeTarget(root, input());
+	const a = { projectName: 'keflavik-i1', overrideFile: '/managed/a.yaml', slot: 1 };
+	const b = { projectName: 'keflavik-i2', overrideFile: '/managed/b.yaml', slot: 2 };
+	runs.startComposeRun('instance-a', target, 'solution', a.projectName, 'up', [], { instance: a });
+	runs.startComposeRun('instance-b', target, 'solution', b.projectName, 'up', [], { instance: b });
+	assert.throws(
+		() =>
+			runs.startComposeRun('duplicate', target, 'solution', a.projectName, 'up', [], {
+				instance: a
+			}),
+		runs.ComposeRunConflict
+	);
+	assert.throws(
+		() => runs.startComposeRun('original', target, 'solution', 'keflavik', 'up'),
+		runs.ComposeRunConflict
+	);
+	assert.deepEqual(state.spawns[0].options.composeInstance, { project: 'keflavik-i1', slot: 1 });
+	assert.ok(state.spawns[0].options.executable.args.includes('/managed/a.yaml'));
+});
+
+test('pull-and-start retains the instance identity in its follow-up', async () => {
+	const target = await sandbox.resolveComposeTarget(root, input());
+	const instance = { projectName: 'keflavik-i1', overrideFile: '/managed/a.yaml', slot: 1 };
+	runs.startComposeRun('instance-pull', target, 'solution', instance.projectName, 'up-pull', [], {
+		instance
+	});
+	state.exits.get('instance-pull')({ exitCode: 0, output: '' });
+	await new Promise((resolve) => setImmediate(resolve));
+	assert.equal(state.spawns.length, 2);
+	assert.deepEqual(state.spawns[1].options.composeInstance, {
+		project: instance.projectName,
+		slot: 1
+	});
+	assert.ok(state.spawns[1].options.executable.args.includes(instance.overrideFile));
+});
+
+test('Compose config accepts the production instance override without a Docker daemon', async () => {
+	let composeVersion;
+	try {
+		composeVersion = execFileSync('docker', ['compose', 'version', '--short'], {
+			encoding: 'utf8'
+		}).trim();
+	} catch {
+		return;
+	}
+	if (!instanceOverride.supportsInstanceOverrides(composeVersion)) return;
+	const dir = await mkdtemp(join(temporary, 'compose-config-'));
+	const file = join(dir, 'compose.yaml');
+	const override = join(dir, 'override.yaml');
+	await writeFile(
+		file,
+		`name: example\nservices:\n  web:\n    image: nginx\n    container_name: example-web\n    extra_hosts: ['db=192.168.20.20']\n    ports: ['8888:80']\n    networks:\n      demo: {ipv4_address: 192.168.20.10, aliases: [legacy]}\n    environment: {APP_URL: 'http://192.168.20.20/private-marker'}\n    volumes: ['data:/data']\n  db:\n    image: nginx\n    networks: {demo: {ipv4_address: 192.168.20.20}}\nnetworks:\n  demo:\n    ipam:\n      config: [{subnet: '192.168.20.0/24', gateway: '192.168.20.1'}]\nvolumes:\n  data: {name: shared-data}\n`
+	);
+	const config = JSON.parse(
+		execFileSync('docker', ['compose', '-f', file, 'config', '--format', 'json'], {
+			encoding: 'utf8'
+		})
+	);
+	const identity = 'a'.repeat(32);
+	const plan = instancePlan.planComposeInstance(config, 21, { volumeIdentity: identity });
+	const yaml = instanceOverride.composeInstanceOverrideYaml(plan, identity);
+	assert.doesNotMatch(yaml, /private-marker|APP_URL/);
+	await instanceOverride.writeInstanceOverride(override, yaml);
+	const actual = JSON.parse(
+		execFileSync(
+			'docker',
+			['compose', '-p', plan.project, '-f', file, '-f', override, 'config', '--format', 'json'],
+			{ encoding: 'utf8' }
+		)
+	);
+	assert.equal(actual.networks.demo.ipam.config[0].subnet, '10.231.21.0/24');
+	assert.equal(actual.services.web.networks.demo.ipv4_address, '10.231.21.10');
+	assert.deepEqual(actual.services.web.networks.demo.aliases, ['legacy', 'example-web']);
+	assert.deepEqual(actual.services.web.extra_hosts, ['db=10.231.21.20']);
+	assert.equal(actual.services.web.ports[0].host_ip, '127.0.0.1');
+	assert.equal(actual.services.web.ports[0].published, undefined);
+	assert.equal(actual.services.web.labels['devcontainer-dashboard.instance'], 'example-i21');
+	assert.equal(actual.volumes.data.name, `devharbour_${identity}_data`);
+	instanceVerify.verifyInstanceConfig(actual, plan, identity);
+	actual.services.web.ports[0].host_ip = '0.0.0.0';
+	assert.throws(
+		() => instanceVerify.verifyInstanceConfig(actual, plan, identity),
+		/does not match/
+	);
+});
+
+test('allocation uses an interprocess lock and releases it on completion', async () => {
+	const input = await allocationFixture();
+	await instanceStore.withInstanceLock(input.workspaceRoot, async (directory) => {
+		assert.throws(() =>
+			execFileSync('flock', ['-xn', join(directory, '.lock'), 'true'], { stdio: 'ignore' })
+		);
+	});
+	const directory = await instanceStore.instanceRoot(input.workspaceRoot);
+	execFileSync('flock', ['-xn', join(directory, '.lock'), 'true'], { stdio: 'ignore' });
+});
+
+test('allocation rejects source file symlinks that escape the repository', async () => {
+	const input = await allocationFixture();
+	const other = join(input.workspaceRoot, 'other');
+	await mkdir(other);
+	await writeFile(join(other, 'compose.yaml'), 'services: {}\n');
+	await mkdir(join(input.canonicalRepoPath, 'subdir'));
+	await symlink(
+		join(other, 'compose.yaml'),
+		join(input.canonicalRepoPath, 'subdir', 'compose.yaml')
+	);
+	input.selection.files = ['subdir/compose.yaml'];
+	await assert.rejects(instanceStore.reserveInstance(input), /escapes the repository/);
+});
+
+test('rendered files rewrite addresses only, refuse unverified host paths and stay out of responses', async () => {
+	const input = await allocationFixture();
+	await writeFile(
+		join(input.canonicalRepoPath, 'hosts.txt'),
+		'192.168.20.20 db db-alias\n192.168.20.21 outside\n127.0.0.1 localhost\n192.168.20.2000 invalid\n'
+	);
+	const result = await instanceStore.reserveInstance(input);
+	const directory = join(input.workspaceRoot, '.devharbour/instances', result.record.project);
+	const declarations = [
+		{
+			id: 'hosts',
+			from: { path: 'hosts.txt' },
+			rewrite: 'addresses',
+			mount: { services: ['web'], target: '/etc/hosts' }
+		},
+		{
+			id: 'startup-hosts',
+			from: { path: 'hosts.txt' },
+			rewrite: 'subnet-addresses',
+			mount: { services: ['db'], target: '/opt/example/hosts-template' }
+		}
+	];
+	const options = {
+		canonicalRepoPath: input.canonicalRepoPath,
+		instanceDirectory: directory,
+		declarations,
+		plan: result.plan,
+		kind: { kind: 'generic', presenter: 'generic', source: 'default' },
+		hostPath: async () => undefined
+	};
+	await assert.rejects(instanceFiles.renderInstanceFiles(options), /Docker cannot resolve/);
+	options.hostPath = async (path) => path;
+	const mounts = await instanceFiles.renderInstanceFiles(options);
+	const content = await readFile(mounts.web[0].source, 'utf8');
+	assert.equal(
+		content,
+		'10.231.21.20 db db-alias\n192.168.20.21 outside\n127.0.0.1 localhost\n192.168.20.2000 invalid\n'
+	);
+	assert.equal(mounts.support, undefined);
+	assert.equal(mounts.web[0].target, '/etc/hosts');
+	assert.equal(mounts.db[0].target, '/opt/example/hosts-template');
+	assert.match(await readFile(mounts.db[0].source, 'utf8'), /10\.231\.21\.21 outside/);
+	assert.match(
+		await readFile(join(input.canonicalRepoPath, 'hosts.txt'), 'utf8'),
+		/^192\.168\.20\.20/
+	);
+	assert.match(
+		instanceOverride.composeInstanceOverrideYaml(result.plan, result.record.volumeIdentity, mounts),
+		/"read_only":true/
+	);
+	options.declarations = [{ ...declarations[0], from: { path: '../outside' } }];
+	await assert.rejects(instanceFiles.renderInstanceFiles(options), /invalid or inaccessible/);
+});
+
+test('instance binds use the closest verified Docker mount and report why resolution failed', () => {
+	const mounts = [
+		{ Type: 'bind', Source: '/host/work', Destination: '/workspaces' },
+		{ Type: 'volume', Source: '/var/lib/docker/volumes/x', Destination: '/workspaces/private' }
+	];
+	const path = '/workspaces/.devharbour/instances/example/files/hosts';
+	assert.deepEqual(instanceHostPath.instanceHostPath(path, mounts), {
+		source: '/host/work/.devharbour/instances/example/files/hosts'
+	});
+	assert.match(
+		instanceHostPath.instanceHostPath('/workspaces/private/file', mounts).reason,
+		/bind mount/
+	);
+	assert.match(instanceHostPath.instanceHostPath('/other/file', mounts).reason, /not mounted/);
+	assert.match(
+		instanceHostPath.instanceHostPath('/workspaces/../other/file', mounts).reason,
+		/invalid/
+	);
+	assert.match(
+		instanceHostPath.instanceHostPath(path, [...mounts, { ...mounts[0], Source: '/other' }]).reason,
+		/conflicting/
+	);
+	assert.match(
+		instanceHostPath.instanceHostPath(path, [{ ...mounts[0], Source: 'relative' }]).reason,
+		/valid source/
+	);
+});
+
+test('dashboard Docker identity comes from system mounts, not its hostname', () => {
+	const id = 'a'.repeat(64);
+	const other = 'b'.repeat(64);
+	const mount = (id, file, target) =>
+		`123 456 8:1 /docker/containers/${id}/${file} ${target} rw - ext4 /dev/sda rw`;
+	const identity = mount(id, 'hostname', '/etc/hostname');
+	assert.equal(
+		instanceHostPath.dashboardDockerId(`${identity}\n${mount(id, 'hosts', '/etc/hosts')}`),
+		id
+	);
+	assert.equal(
+		instanceHostPath.dashboardDockerId(`${identity}\n${mount(other, 'hosts', '/etc/hosts')}`),
+		undefined
+	);
+	assert.equal(instanceHostPath.dashboardDockerId(mount(id, 'hostname', '/other')), undefined);
+	assert.equal(
+		instanceHostPath.dashboardDockerId(mount('not-a-docker-id', 'hostname', '/etc/hostname')),
+		undefined
+	);
+});
+
+test('preparation marks a reservation ready only after Compose verifies the override', async () => {
+	let version;
+	try {
+		version = execFileSync('docker', ['compose', 'version', '--short'], {
+			encoding: 'utf8'
+		}).trim();
+	} catch {
+		return;
+	}
+	if (!instanceOverride.supportsInstanceOverrides(version)) return;
+	const input = await allocationFixture();
+	const sourcePath = join(input.canonicalRepoPath, 'compose.yaml');
+	await writeFile(
+		sourcePath,
+		`name: example\nservices:\n  web:\n    image: nginx\n    container_name: example-web\n    networks: { demo: { ipv4_address: 192.168.20.10 } }\n    ports: ['8080:80']\n    volumes: ['data:/data']\nnetworks:\n  demo:\n    ipam: { config: [{subnet: '192.168.20.0/24'}] }\nvolumes:\n  data: {}\n`
+	);
+	const config = () =>
+		JSON.parse(
+			execFileSync('docker', ['compose', '-f', sourcePath, 'config', '--format', 'json'], {
+				encoding: 'utf8'
+			})
+		);
+	input.resolvedConfig = config();
+	const reserved = await instanceStore.reserveInstance(input);
+	const ready = await instancePrepare.prepareInstance({
+		workspaceRoot: input.workspaceRoot,
+		project: reserved.record.project,
+		plan: reserved.plan,
+		kind: { kind: 'generic', presenter: 'generic', source: 'default' },
+		getComposeVersion: async () => version,
+		getSourceConfig: async () => config(),
+		getOccupancy: input.getOccupancy,
+		hostPath: async () => undefined,
+		checkConfig: async (record, override) =>
+			JSON.parse(
+				execFileSync(
+					'docker',
+					[
+						'compose',
+						'-p',
+						record.project,
+						'-f',
+						sourcePath,
+						'-f',
+						override,
+						'config',
+						'--format',
+						'json'
+					],
+					{ encoding: 'utf8' }
+				)
+			)
+	});
+	assert.equal(ready.state, 'ready');
+});
+
+test('failed preparation retains the reservation for recovery', async () => {
+	const input = await allocationFixture();
+	const reserved = await instanceStore.reserveInstance(input);
+	await assert.rejects(
+		instancePrepare.prepareInstance({
+			workspaceRoot: input.workspaceRoot,
+			project: reserved.record.project,
+			plan: reserved.plan,
+			kind: { kind: 'generic', presenter: 'generic', source: 'default' },
+			getComposeVersion: async () => '2.24.3',
+			getSourceConfig: async () => input.resolvedConfig,
+			getOccupancy: input.getOccupancy,
+			hostPath: async () => undefined,
+			checkConfig: async () => ({})
+		}),
+		/2.24.4/
+	);
+	const [record] = await instanceStore.listInstanceRecords(input.workspaceRoot);
+	assert.equal(record.state, 'failed');
+	assert.equal(record.slot, 21);
+	assert.equal((await instanceStore.reserveInstance(input)).record.slot, 22);
+});
+
+test('instance listing returns only safe summaries for the exact workspace selection', async () => {
+	const target = await sandbox.resolveComposeTarget(root, input());
+	await instanceStore.reserveInstance({
+		workspaceRoot: root,
+		canonicalRepoPath: target.canonicalRepoPath,
+		selection: target.selection,
+		resolvedConfig: instanceFixture(),
+		kind: { kind: 'generic', presenter: 'generic', source: 'default' },
+		pool: { minSlot: 21, maxSlot: 24 },
+		getOccupancy: async () => ({ subnets: [], projects: [], volumeNames: [] })
+	});
+	const url = new URL('http://localhost/api/compose/instances');
+	url.searchParams.set('repoPath', repo);
+	for (const file of target.selection.files) url.searchParams.append('file', file);
+	if (target.selection.envFile) url.searchParams.set('envFile', target.selection.envFile);
+	for (const profile of target.selection.profiles) url.searchParams.append('profile', profile);
+	const response = await instanceListRoute.GET({ url });
+	assert.equal(response.headers.get('cache-control'), 'no-store');
+	const body = await response.json();
+	assert.equal(body.instances.length, 1);
+	assert.equal(body.instances[0].project, 'example-i21');
+	assert.doesNotMatch(
+		JSON.stringify(body),
+		/sourceDigest|volumeIdentity|secret-marker|canonicalRepoPath/
+	);
+	url.searchParams.append('profile', 'different');
+	assert.deepEqual((await (await instanceListRoute.GET({ url })).json()).instances, []);
+});
+
+test('prepared instance removal preview requires owned resources and includes its directory', async () => {
+	const input = await allocationFixture();
+	const { record } = await instanceStore.reserveInstance(input);
+	const docker = {
+		listContainers: async () => [],
+		listNetworks: async () => [],
+		listVolumes: async () => [],
+		inspectNetwork: async () => ({ Containers: {} }),
+		stopContainer: async () => {
+			throw new Error('preview must not stop');
+		},
+		removeContainer: async () => {
+			throw new Error('preview must not remove');
+		},
+		removeNetwork: async () => {
+			throw new Error('preview must not remove');
+		}
+	};
+	const preview = await instanceRemoval.previewInstanceRemoval(
+		docker,
+		input.workspaceRoot,
+		record.project
+	);
+	assert.equal(preview.project, record.project);
+	assert.deepEqual(preview.files, ['instance.json']);
+	assert.deepEqual(preview.containers, []);
+	assert.match(preview.token, /^[0-9a-f]{64}$/);
+	const wrong = { ...docker, listContainers: async () => [{ Id: 'wrong', Labels: {} }] };
+	await assert.rejects(
+		instanceRemoval.previewInstanceRemoval(wrong, input.workspaceRoot, record.project),
+		/do not belong/
+	);
+	await writeFile(join(preview.directory, 'unexpected'), 'keep');
+	await assert.rejects(
+		instanceRemoval.previewInstanceRemoval(docker, input.workspaceRoot, record.project),
+		/unexpected contents/
+	);
+});
+
+/** Resolved config with one web service and the profile declaration. */
+function actionConfig() {
+	return {
+		stdout: JSON.stringify({
+			name: 'keflavik',
+			services: { web: { image: 'nginx', networks: { default: null } } },
+			networks: { default: { name: 'keflavik_default', ipam: {} } },
+			'x-devharbour': profileDescriptor()
+		}),
+		stderr: ''
+	};
+}
+
+test('declared actions accept only known options and run argv from the declaration', async () => {
+	const target = await sandbox.resolveComposeTarget(root, input());
+	state.configResult = actionConfig();
+	const run = (fields) =>
+		instanceService.runKindAction({ client: {}, workspaceRoot: root, target, ...fields });
+	await assert.rejects(run({ action: 'other', option: 'one' }), { status: 400 });
+	await assert.rejects(run({ action: 'mode', option: 'rm -rf' }), { status: 400 });
+	await assert.rejects(run({ action: 'mode', option: 'two' }), { status: 409 });
+	state.configCalls.length = 0;
+	const result = await run({ action: 'mode', option: 'one' });
+	assert.equal(result.result, 'ok');
+	assert.equal(result.readBackPassed, true);
+	assert.ok(Number.isFinite(Date.parse(result.at)));
+	assert.deepEqual(result.services, [{ service: 'web', result: 'ok' }]);
+	const execs = state.configCalls.filter((call) => call.args.includes('exec'));
+	assert.deepEqual(execs[0].args.slice(-5), ['exec', '-T', 'web', 'fixture-command', 'one']);
+	assert.deepEqual(execs[1].args.slice(-4), ['exec', '-T', 'web', 'fixture-readback']);
+	assert.equal(instanceService.kindActionState('keflavik').mode.value, 'one');
+	const config = JSON.parse(state.configResult.stdout);
+	delete config['x-devharbour'].actions.mode.readBack;
+	state.configResult = { stdout: JSON.stringify(config), stderr: '' };
+	const unverified = await run({ action: 'mode', option: 'one' });
+	assert.equal(unverified.result, 'ok');
+	assert.equal(unverified.readBackPassed, false);
+});
+
+/** A Docker fake with one owned container, network and volume. */
+function ownedDocker(record, attached = {}) {
+	const labels = {
+		'devcontainer-dashboard.instance': record.project,
+		'devcontainer-dashboard.volume-identity': record.volumeIdentity,
+		'com.docker.compose.project': record.project,
+		'com.docker.compose.service': 'web'
+	};
+	const calls = [];
+	const world = {
+		containers: [
+			{
+				Id: 'c1'.padEnd(64, '0'),
+				Names: [`/${record.project}-web-1`],
+				State: 'running',
+				Image: 'nginx',
+				Labels: labels
+			}
+		],
+		networks: [{ Id: 'n1', Name: `${record.project}_demo`, Labels: labels }]
+	};
+	return {
+		calls,
+		client: {
+			listContainers: async () => world.containers,
+			listNetworks: async () => world.networks,
+			inspectNetwork: async () => ({ Containers: attached }),
+			listVolumes: async () => [{ Name: `devharbour_${record.volumeIdentity}_data` }],
+			stopContainer: async (id) => calls.push(['stop', id]),
+			removeContainer: async (id) => {
+				calls.push(['removeContainer', id]);
+				world.containers = [];
+			},
+			removeNetwork: async (id) => {
+				calls.push(['removeNetwork', id]);
+				world.networks = [];
+			}
+		}
+	};
+}
+
+test('instance removal keeps volumes and releases the slot only after full success', async () => {
+	const input = await allocationFixture();
+	const { record } = await instanceStore.reserveInstance(input);
+	const { calls, client } = ownedDocker(record);
+	const preview = await instanceRemoval.previewInstanceRemoval(
+		client,
+		input.workspaceRoot,
+		record.project
+	);
+	await assert.rejects(
+		instanceRemoval.removeManagedInstance(
+			client,
+			input.workspaceRoot,
+			record.project,
+			'f'.repeat(64)
+		),
+		/changed after the preview/
+	);
+	assert.equal(calls.length, 0);
+	const removed = await instanceRemoval.removeManagedInstance(
+		client,
+		input.workspaceRoot,
+		record.project,
+		preview.token
+	);
+	assert.equal(removed.released, true);
+	assert.deepEqual(
+		removed.results.map((item) => [item.kind, item.result]),
+		[
+			['container', 'removed'],
+			['network', 'removed'],
+			['volume', 'kept']
+		]
+	);
+	assert.ok(!calls.some(([name]) => /volume/i.test(name)));
+	assert.deepEqual(await instanceStore.listInstanceRecords(input.workspaceRoot), []);
+});
+
+test('a kept network holds the record and the slot', async () => {
+	const input = await allocationFixture();
+	const { record } = await instanceStore.reserveInstance(input);
+	const { client } = ownedDocker(record, { other: { Name: 'outside' } });
+	const preview = await instanceRemoval.previewInstanceRemoval(
+		client,
+		input.workspaceRoot,
+		record.project
+	);
+	const result = await instanceRemoval.removeManagedInstance(
+		client,
+		input.workspaceRoot,
+		record.project,
+		preview.token
+	);
+	assert.equal(result.released, false);
+	const [kept] = await instanceStore.listInstanceRecords(input.workspaceRoot);
+	assert.equal(kept.state, 'removing');
+	assert.equal(kept.slot, record.slot);
+});
+
+test('run route refuses unknown and drifted instances before any process starts', async () => {
+	state.configResult = { stdout: resolvedConfig(), stderr: '' };
+	await assert.rejects(
+		runRoute.POST(
+			postEvent({ ...input(), repoName: 'solution', action: 'up', instance: 'keflavik-i99' })
+		),
+		{ status: 404 }
+	);
+	const target = await sandbox.resolveComposeTarget(root, input());
+	const { record } = await instanceStore.reserveInstance({
+		workspaceRoot: root,
+		canonicalRepoPath: target.canonicalRepoPath,
+		selection: target.selection,
+		resolvedConfig: instanceFixture(),
+		kind: { kind: 'generic', presenter: 'generic', source: 'default' },
+		pool: { minSlot: 30, maxSlot: 40 },
+		getOccupancy: async () => ({ subnets: [], projects: [], volumeNames: [] })
+	});
+	await assert.rejects(
+		runRoute.POST(
+			postEvent({ ...input(), repoName: 'solution', action: 'up', instance: record.project })
+		),
+		{ status: 409 }
+	);
+	assert.equal(state.spawns.length, 0);
+});
+
+test('stack description gives presenter data without execution details', async () => {
+	state.configResult = actionConfig();
+	const target = await sandbox.resolveComposeTarget(root, input());
+	const { record } = await instanceStore.reserveInstance({
+		workspaceRoot: root,
+		canonicalRepoPath: target.canonicalRepoPath,
+		selection: target.selection,
+		resolvedConfig: JSON.parse(actionConfig().stdout),
+		kind: { kind: 'fixture-stack', presenter: 'profile', source: 'compose' },
+		pool: { minSlot: 50, maxSlot: 60 },
+		getOccupancy: async () => ({ subnets: [], projects: [], volumeNames: [] })
+	});
+	const view = await instanceService.describeStack(root, record.project);
+	assert.equal(view.kind.kind, 'fixture-stack');
+	assert.equal(view.kind.presenter, 'profile');
+	assert.equal(view.instance.slot, record.slot);
+	assert.equal(view.request.instance, record.project);
+	assert.doesNotMatch(
+		JSON.stringify(view),
+		/fixture-command|fixture-readback|private-hosts|volumeIdentity|sourceDigest/
+	);
+	assert.equal(
+		(await instanceService.describeStack(root, 'unknown-stack')).kind.presenter,
+		'generic'
+	);
+	await assert.rejects(instanceService.describeStack(root, '../x'), { status: 400 });
+});
+
+/** A descriptor with file values deliberately different from option IDs. */
+function observableDescriptor() {
+	const descriptor = profileDescriptor();
+	descriptor.actions.mode.observe = {
+		type: 'container-property',
+		path: '/etc/example/current-mode',
+		key: 'example.mode',
+		values: { primary: 'one', standby: 'two' }
+	};
+	return descriptor;
+}
+
+/** Make an owned listing row with an independent full Docker identity. */
+function observationContainer(id, project, workingDir, service, nodeState = 'running') {
+	return {
+		Id: id.repeat(64),
+		Names: [`/${project}-${service}-${id}`],
+		State: nodeState,
+		Labels: {
+			'com.docker.compose.project': project,
+			'com.docker.compose.project.working_dir': workingDir,
+			'com.docker.compose.service': service
+		}
+	};
+}
+
+test('observation descriptor validates mappings and exposes only the capability', () => {
+	const desc = observableDescriptor();
+	const result = kindDescriptor.parseKindDescriptor(desc);
+	assert.equal(result.view.actions[0].observable, true);
+	assert.doesNotMatch(JSON.stringify(result.view), /example\.mode|current-mode|standby/);
+	for (const extra of [
+		{ path: '../secret' },
+		{ values: { standby: 'missing' } },
+		{ values: {} },
+		{ argv: ['cat'] }
+	]) {
+		const bad = observableDescriptor();
+		Object.assign(bad.actions.mode.observe, extra);
+		assert.throws(
+			() => kindDescriptor.parseKindDescriptor(bad),
+			kindDescriptor.KindDescriptorError
+		);
+	}
+});
+
+test('observations handle replicas, missing services, stopped containers and invalid values', async () => {
+	const spec = observableDescriptor().actions.mode.observe;
+	const signal = new AbortController().signal;
+	const nodes = [
+		observationContainer('a', 'sandbox', repo, 'web'),
+		observationContainer('b', 'sandbox', repo, 'web'),
+		observationContainer('c', 'sandbox', repo, 'aux', 'exited')
+	];
+	const files = { a: 'ignored=value\r\n example.mode = primary\r\n', b: 'example.mode=standby' };
+	const read = async (id) => ({ status: 'read', text: files[id[0]] });
+	const result = await observation.sampleChoice(
+		['web', 'aux', 'missing-node'],
+		nodes,
+		spec,
+		signal,
+		read
+	);
+	assert.equal(result.status, 'mixed');
+	assert.deepEqual(
+		result.hosts.map((host) => host.status),
+		['observed', 'observed', 'stopped', 'missing']
+	);
+	files.b = 'example.mode=primary\nexample.mode=primary';
+	const partial = await observation.sampleChoice(['web', 'aux'], nodes, spec, signal, read);
+	assert.equal(partial.status, 'incomplete');
+	assert.equal(partial.option, 'one');
+	assert.equal(partial.verified, 1);
+	assert.equal(partial.hosts[1].status, 'invalid');
+	files.a = 'example.mode=private-unmapped-value';
+	const unknown = await observation.sampleChoice(['web'], nodes, spec, signal, read);
+	assert.equal(unknown.status, 'unknown');
+	assert.doesNotMatch(JSON.stringify(unknown), /private-unmapped-value/);
+});
+
+test('observation route reads only the verified project and never writes a version override', async () => {
+	const target = await sandbox.resolveComposeTarget(root, input());
+	const desc = observableDescriptor();
+	const config = {
+		...JSON.parse(actionConfig().stdout),
+		name: 'observation-test',
+		'x-devharbour': desc
+	};
+	state.configResult = { stdout: JSON.stringify(config), stderr: '' };
+	const container = observationContainer('a', config.name, target.projectDirectory, 'web');
+	state.containers = [container];
+	state.propertyFiles = { [container.Id]: 'example.mode=primary' };
+	const url = new URL(
+		`http://localhost/api/compose/observation?${commands.composeQuery(repo, { ...target.selection, tag: 'test-tag' })}`
+	);
+	url.searchParams.set('project', config.name);
+	url.searchParams.set('action', 'mode');
+	const request = new Request(url);
+	const response = await observationRoute.GET({ url, request });
+	assert.equal(response.headers.get('cache-control'), 'no-store');
+	assert.equal((await response.json()).status, 'verified');
+	const override = sandbox.composeOverridePath(target, config.name);
+	await assert.rejects(readFile(override), { code: 'ENOENT' });
+	const reads = () => state.configCalls.filter((call) => call.args[0] === 'exec');
+	assert.equal(reads().length, 1);
+	assert.equal(reads()[0].args[1], container.Id);
+	assert.equal(reads()[0].args.at(-2), desc.actions.mode.observe.path);
+	container.Labels['com.docker.compose.project.working_dir'] = '/foreign';
+	await assert.rejects(observationRoute.GET({ url, request }), { status: 409 });
+	assert.equal(reads().length, 1);
+	assert.throws(
+		() =>
+			observation.verifyObservationOwnership(
+				[container],
+				config.name,
+				target,
+				'foreign-instance-identity'
+			),
+		{ status: 409 }
+	);
+});
+
+test('Docker Services recovers an original sandbox only from verified Compose labels', async () => {
+	const target = await sandbox.resolveComposeTarget(root, input());
+	const desc = observableDescriptor();
+	const config = {
+		...JSON.parse(actionConfig().stdout),
+		name: 'label-stack',
+		'x-devharbour': desc
+	};
+	state.configResult = { stdout: JSON.stringify(config), stderr: '' };
+	const labels = (extra = {}) => ({
+		'com.docker.compose.project': config.name,
+		'com.docker.compose.project.working_dir': target.projectDirectory,
+		'com.docker.compose.project.config_files': [
+			...target.selection.files.map((file) => join(repo, file)),
+			'/data/compose-overrides/label-stack-0123456789ab.yaml'
+		].join(','),
+		'com.docker.compose.project.environment_file': join(repo, target.selection.envFile),
+		'com.docker.compose.service': 'web',
+		'devcontainer-dashboard.sandbox.tag': '26.0.63',
+		...extra
+	});
+	let containers = [{ Id: 'a'.repeat(64), State: 'running', Labels: labels() }];
+	const list = async () => containers;
+	const view = await instanceService.describeStack(root, config.name, list);
+	assert.equal(view.kind.kind, 'fixture-stack');
+	// Compose does not label profiles: recovery uses none and still requires known services.
+	assert.deepEqual(view.request, {
+		repoPath: target.repoPath,
+		files: target.selection.files,
+		envFile: target.selection.envFile,
+		profiles: [],
+		tag: '26.0.63'
+	});
+	assert.equal(view.kind.actions[0].observable, true);
+	const override = sandbox.composeOverridePath(
+		{ ...target, selection: { ...target.selection, tag: '26.0.63' } },
+		config.name
+	);
+	await assert.rejects(readFile(override), { code: 'ENOENT' });
+	for (const extra of [
+		{ 'com.docker.compose.project.working_dir': '/foreign' },
+		{ 'com.docker.compose.service': 'unknown-service' },
+		{ 'devcontainer-dashboard.instance': config.name }
+	]) {
+		containers = [{ Id: 'a'.repeat(64), State: 'running', Labels: labels(extra) }];
+		const generic = await instanceService.describeStack(root, config.name, list);
+		assert.equal(generic.kind.presenter, 'generic');
+		assert.equal(generic.request, undefined);
+	}
+});
+
+/** Resolved config with a dependency, three setups, and one choice over every service. */
+function setupConfig() {
+	return {
+		stdout: JSON.stringify({
+			name: 'keflavik',
+			services: {
+				web: { image: 'nginx', depends_on: { db: { condition: 'service_started' } } },
+				db: { image: 'postgres' },
+				cache: { image: 'redis' }
+			},
+			'x-devharbour': {
+				schema: 1,
+				kind: 'setup-stack',
+				presenter: 'profile',
+				setups: {
+					default: 'full',
+					options: {
+						full: { label: 'Full', services: 'all' },
+						lean: { label: 'Lean', exclude: ['cache'] },
+						solo: { label: 'Cache only', services: ['cache'] }
+					}
+				},
+				actions: {
+					mode: {
+						type: 'choice',
+						label: 'Mode',
+						options: ['one', 'two'],
+						services: ['web', 'db', 'cache'],
+						argv: ['fixture-command', '{option}']
+					}
+				}
+			}
+		}),
+		stderr: ''
+	};
+}
+
+/** Containers of the setup fixture; names not listed in `up` are stopped. */
+function setupContainers(up, directory) {
+	return ['web', 'db', 'cache'].map((service, index) => ({
+		Id: String(index + 1).padEnd(64, '0'),
+		Names: [`/keflavik-${service}-1`],
+		State: up.includes(service) ? 'running' : 'exited',
+		Labels: {
+			'com.docker.compose.project': 'keflavik',
+			'com.docker.compose.service': service,
+			...(directory ? { 'com.docker.compose.project.working_dir': directory } : {})
+		}
+	}));
+}
+
+test('setups parse strictly and resolve with dependencies in config order', () => {
+	const parsed = kindDescriptor.parseKindDescriptor(
+		JSON.parse(setupConfig().stdout)['x-devharbour']
+	);
+	assert.equal(parsed.view.defaultSetup, 'full');
+	assert.deepEqual(
+		parsed.view.setups.map((setup) => setup.id),
+		['full', 'lean', 'solo']
+	);
+	const services = ['web', 'db', 'cache'];
+	const dependencies = { web: ['db'], db: [], cache: [] };
+	const lean = parsed.view.setups[1];
+	assert.deepEqual(setups.setupServices(lean, services, dependencies), ['web', 'db']);
+	assert.deepEqual(
+		setups.setupServices(
+			{ id: 'w', label: 'W', services: ['web', 'gone'] },
+			services,
+			dependencies
+		),
+		['web', 'db']
+	);
+	const base = { schema: 1, kind: 'fixture' };
+	for (const value of [
+		{ options: {} },
+		{ default: 'other', options: { full: { label: 'Full' } } },
+		{ options: { full: { label: 'Full', services: ['web'], exclude: ['db'] } } },
+		{ options: { full: { label: 'Full', extra: true } } },
+		{ options: { 'Bad Id': { label: 'Full' } } }
+	]) {
+		assert.throws(
+			() => kindDescriptor.parseKindDescriptor({ ...base, setups: value }),
+			kindDescriptor.KindDescriptorError
+		);
+	}
+});
+
+test('the active setup is selected, then an exact running match, then the default', () => {
+	const kind = kindDescriptor.parseKindDescriptor(
+		JSON.parse(setupConfig().stdout)['x-devharbour']
+	).view;
+	const base = {
+		setups: kind.setups,
+		defaultSetup: kind.defaultSetup,
+		services: ['web', 'db', 'cache'],
+		dependencies: { web: ['db'] }
+	};
+	const active = (running, selected) => setups.resolveActiveSetup({ ...base, running, selected });
+	assert.deepEqual(active(['web', 'db']), {
+		id: 'lean',
+		label: 'Lean',
+		source: 'inferred',
+		services: ['web', 'db']
+	});
+	// A stopped setup service never turns the run into a smaller setup.
+	assert.equal(active(['web']).id, 'full');
+	assert.equal(active(['web']).source, 'default');
+	assert.equal(active(['web', 'db'], 'solo').source, 'selected');
+	assert.equal(active(['web', 'db'], 'removed').id, 'lean');
+	assert.equal(setups.resolveActiveSetup({ ...base, setups: [], running: [] }), undefined);
+	const lean = active(['web', 'db']);
+	assert.deepEqual(setups.setupTargets(['web', 'db', 'cache'], lean, ['web', 'db']), {
+		counted: ['web', 'db'],
+		skipped: ['cache']
+	});
+	assert.deepEqual(setups.setupTargets(['web', 'cache'], lean, ['web', 'cache']).counted, [
+		'web',
+		'cache'
+	]);
+});
+
+test('a choice action counts only the active setup and fails missing setup services', async () => {
+	const target = await sandbox.resolveComposeTarget(root, input());
+	state.configResult = setupConfig();
+	let containers = setupContainers(['web', 'db']);
+	const client = { listContainers: async () => containers };
+	const run = () =>
+		instanceService.runKindAction({
+			client,
+			workspaceRoot: root,
+			target,
+			action: 'mode',
+			option: 'one'
+		});
+	state.configCalls.length = 0;
+	const lean = await run();
+	assert.equal(lean.result, 'ok');
+	assert.equal(lean.setup, 'Lean');
+	assert.deepEqual(lean.skipped, ['cache']);
+	assert.deepEqual(
+		lean.services.map((item) => item.service),
+		['web', 'db']
+	);
+	const execs = state.configCalls.filter((call) => call.args.includes('exec'));
+	assert.deepEqual(
+		execs.map((call) => call.args[call.args.indexOf('-T') + 1]),
+		['web', 'db']
+	);
+	// Selected Full expects cache too: it fails without a Compose call.
+	await composeSetups.rememberSetup('keflavik', 'full');
+	state.configCalls.length = 0;
+	const full = await run();
+	assert.equal(full.result, 'partial');
+	assert.deepEqual(full.services, [
+		{ service: 'web', result: 'ok' },
+		{ service: 'db', result: 'ok' },
+		{ service: 'cache', result: 'failed' }
+	]);
+	assert.equal(state.configCalls.filter((call) => call.args.includes('exec')).length, 2);
+	const stored = JSON.parse(await readFile(process.env.COMPOSE_SETUP_STATE_FILE, 'utf8'));
+	assert.deepEqual(stored, { keflavik: 'full' });
+	containers = setupContainers([]);
+	await composeSetups.rememberSetup('keflavik', null);
+	assert.equal(composeSetups.selectedSetup('keflavik'), undefined);
+});
+
+test('Start with a setup runs its services, then stops services outside it', async () => {
+	const target = await sandbox.resolveComposeTarget(root, input());
+	state.configResult = setupConfig();
+	state.containers = setupContainers(['web', 'db', 'cache'], target.projectDirectory);
+	const body = { ...input(), repoName: 'solution', action: 'up', setup: 'lean' };
+	await assert.rejects(runRoute.POST(postEvent({ ...body, setup: 'unknown' })), { status: 400 });
+	await runRoute.POST(postEvent(body));
+	const [run] = runs.getActiveComposeRuns();
+	// Inspection lists services by name.
+	assert.deepEqual(run.services, ['db', 'web']);
+	assert.deepEqual(state.spawns[0].options.executable.args.slice(-2), ['db', 'web']);
+	assert.equal(composeSetups.selectedSetup('keflavik'), 'lean');
+	state.exits.get(run.id)({ exitCode: 0, output: 'started' });
+	await new Promise((resolve) => setTimeout(resolve, 0));
+	assert.equal(state.spawns.length, 2);
+	assert.deepEqual(state.spawns[1].options.executable.args.slice(-2), ['stop', 'cache']);
+	const [stop] = runs.getActiveComposeRuns();
+	assert.equal(stop.after, 'setup');
+	// A custom service list clears the selection, so the setup is inferred again.
+	state.exits.get(stop.id)({ exitCode: 0, output: 'stopped' });
+	await runRoute.POST(
+		postEvent({ ...input(), repoName: 'solution', action: 'up', services: ['web'] })
+	);
+	assert.equal(composeSetups.selectedSetup('keflavik'), undefined);
 });

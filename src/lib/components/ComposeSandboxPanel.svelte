@@ -22,6 +22,8 @@
 		X
 	} from 'lucide-svelte';
 	import { onDestroy, untrack } from 'svelte';
+	import { setupServices } from '$lib/stackKinds/setups';
+	import type { KindSetup } from '$lib/stackKinds/types';
 	import { errorMessage, latestRequest, requestJson } from '$lib/requests';
 	import { generateId } from '$lib/index';
 	import {
@@ -42,10 +44,12 @@
 	import { IMAGE_TAG_PATTERN, sandboxVersion } from '$lib/imageReference';
 	import type {
 		ComposeInspection,
+		ComposeInstanceData,
 		ComposeRunData,
 		ComposeTagListing,
 		RepositoryData
 	} from '$lib/types';
+	import ComposeInstanceControls from './ComposeInstanceControls.svelte';
 	import RequestError from './RequestError.svelte';
 	import SandboxRemoveDialog from './SandboxRemoveDialog.svelte';
 	import TerminalTab from './TerminalTab.svelte';
@@ -155,12 +159,18 @@
 	});
 
 	const run = $derived(repo.composeRun);
+	/** Selected instance; null means the original sandbox, which behaves as before. */
+	let target = $state<ComposeInstanceData | null>(null);
+	const instanceArgs = $derived(
+		target ? { projectName: target.project, overrideFile: target.overrideFile } : undefined
+	);
 	/** Actions need a check of exactly the current selection. */
 	const fresh = $derived(inspection !== null && inspectedKey === selectionKey);
 	const blocked = $derived(
 		!fresh ||
 			!tagValid ||
-			inspection?.ownership === 'other' ||
+			(!target && inspection?.ownership === 'other') ||
+			(target !== null && target.state !== 'ready') ||
 			run?.status === 'running' ||
 			starting !== null
 	);
@@ -183,6 +193,30 @@
 	const allSelected = $derived(effective.length === serviceNames.length);
 	/** Service arguments for Compose; no arguments means every service. */
 	const serviceArgs = $derived(allSelected ? [] : effective);
+	/** Declared run setups of the selected kind, each resolved to its services. */
+	const setups = $derived(inspection?.kind.setups ?? []);
+	const setupLists = $derived(
+		Object.fromEntries(
+			setups.map((setup) => [
+				setup.id,
+				setupServices(
+					setup,
+					serviceNames,
+					Object.fromEntries(
+						(inspection?.services ?? []).map((service) => [service.name, service.dependsOn])
+					)
+				)
+			])
+		)
+	);
+	/** The setup that the service selection equals; none means a custom selection. */
+	const matchedSetup = $derived(
+		setups.find((setup) => {
+			const list = setupLists[setup.id] ?? [];
+			return list.length === effective.length && list.every((name) => effective.includes(name));
+		})
+	);
+
 	/** Running services outside the selection; Build and Start do not change them. */
 	const runningOutside = $derived(
 		serviceNames.filter(
@@ -208,7 +242,8 @@
 								selection,
 								action,
 								actionServices(action),
-								overrideFile
+								overrideFile,
+								instanceArgs
 							)
 						)
 					)
@@ -389,6 +424,13 @@
 		);
 	}
 
+	/** Select the services of one setup. Keep exclusions for services of other profiles. */
+	function selectSetup(setup: KindSetup) {
+		const list = setupLists[setup.id] ?? [];
+		const others = excluded.filter((name) => !serviceNames.includes(name));
+		saveExcluded([...others, ...serviceNames.filter((name) => !list.includes(name))]);
+	}
+
 	/** Select or deselect every service. Keep exclusions for services of other profiles. */
 	function selectAllServices(selected: boolean) {
 		const others = excluded.filter((name) => !serviceNames.includes(name));
@@ -417,7 +459,10 @@
 					repoName: repo.name,
 					action,
 					...selection,
-					...(services.length > 0 ? { services } : {})
+					...(target ? { instance: target.project } : {}),
+					...(services.length > 0 ? { services } : {}),
+					// The server resolves the setup again and stops what runs outside it on Start.
+					...(matchedSetup && action !== 'stop' ? { setup: matchedSetup.id } : {})
 				})
 			});
 			await onRefresh();
@@ -458,8 +503,10 @@
 		if (!inspection || !fresh) return;
 		onOpenTerminal(
 			generateId(),
-			shellCommand(composeLogsCommand(repo.path, selection, serviceArgs, overrideFile)),
-			`Logs ${inspection.projectName}`,
+			shellCommand(
+				composeLogsCommand(repo.path, selection, serviceArgs, overrideFile, instanceArgs)
+			),
+			`Logs ${target?.project ?? inspection.projectName}`,
 			inspection.projectDirectory
 		);
 	}
@@ -467,7 +514,12 @@
 	/** Name the action of a run, with its services when it ran on a subset. */
 	function runLabel(activeRun: ComposeRunData): string {
 		const label = `${COMPOSE_ACTION_LABELS[activeRun.action]}${activeRun.tag ? ` ${activeRun.tag}` : ''}`;
-		const after = activeRun.after ? ' after Pull' : '';
+		const after =
+			activeRun.after === 'up-pull'
+				? ' after Pull'
+				: activeRun.after === 'setup'
+					? ' outside setup'
+					: '';
 		const services = activeRun.services ?? [];
 		return services.length > 0 ? `${label}${after}: ${services.join(', ')}` : `${label}${after}`;
 	}
@@ -688,6 +740,18 @@
 		</div>
 	{/if}
 
+	{#if inspection && fresh}
+		<ComposeInstanceControls
+			repoPath={repo.path}
+			{selection}
+			projectName={inspection.projectName}
+			kind={inspection.kind}
+			disabled={run?.status === 'running' || starting !== null}
+			bind:target
+			onChanged={runExited}
+		/>
+	{/if}
+
 	<RequestError message={inspectError} onRetry={() => void inspect()} />
 	<RequestError message={actionError} />
 
@@ -718,6 +782,46 @@
 				No services in the selected files and profiles.
 			</p>
 		{:else}
+			{#if setups.length}
+				<div class="mt-3 flex flex-wrap items-center gap-2 text-xs">
+					<span class="font-semibold text-[#4c566a] dark:text-[#d8dee9]/70">Setup</span>
+					<div
+						role="group"
+						aria-label="Setup"
+						class="flex flex-wrap items-center gap-0.5 rounded-lg bg-[#e5e9f0] p-0.5 dark:bg-[#2e3440]"
+					>
+						{#each setups as setup (setup.id)}
+							{@const active = matchedSetup?.id === setup.id}
+							<button
+								type="button"
+								aria-pressed={active}
+								onclick={() => selectSetup(setup)}
+								title={(setupLists[setup.id] ?? []).join(', ')}
+								class="rounded-md px-2 py-1 font-medium transition-colors {active
+									? 'bg-[#5e81ac] text-white shadow-sm dark:bg-[#88c0d0] dark:text-[#2e3440]'
+									: 'text-[#4c566a] hover:bg-white/70 dark:text-[#d8dee9]/80 dark:hover:bg-[#3b4252]'}"
+							>
+								{setup.label}<span class="ml-1 font-mono opacity-70"
+									>{(setupLists[setup.id] ?? []).length}</span
+								>
+							</button>
+						{/each}
+						{#if !matchedSetup}
+							<span
+								class="rounded-md px-2 py-1 font-medium text-[#4c566a] ring-1 ring-[#4c566a]/40 ring-inset dark:text-[#d8dee9]/80 dark:ring-[#d8dee9]/30"
+								title="The service selection matches no declared setup">Custom</span
+							>
+						{/if}
+					</div>
+					{#if matchedSetup && runningOutside.length}
+						<span class="text-[#d08770]" title={runningOutside.join(', ')}
+							>Start stops {runningOutside.length} running {runningOutside.length === 1
+								? 'service'
+								: 'services'} outside {matchedSetup.label}</span
+						>
+					{/if}
+				</div>
+			{/if}
 			<div class="mt-3 flex flex-wrap items-center gap-2 text-xs">
 				<span class="font-semibold text-[#4c566a] dark:text-[#d8dee9]/70">Services</span>
 				<span class="text-[#4c566a] dark:text-[#d8dee9]/60"
@@ -740,7 +844,9 @@
 					None
 				</button>
 				<span class="text-[#4c566a]/80 dark:text-[#d8dee9]/50"
-					>Build and Start use the selection. Other services keep their state.</span
+					>{matchedSetup
+						? 'Start runs the setup and stops services outside it.'
+						: 'Build and Start use the selection. Other services keep their state.'}</span
 				>
 			</div>
 			<ul
@@ -860,7 +966,10 @@
 		<button
 			type="button"
 			onclick={() => (removing = true)}
-			disabled={!fresh || inspection?.ownership !== 'this' || run?.status === 'running'}
+			disabled={!fresh ||
+				target !== null ||
+				inspection?.ownership !== 'this' ||
+				run?.status === 'running'}
 			class="flex items-center gap-1 rounded-lg border border-[#d8dee9] bg-white px-2.5 py-1 text-xs font-medium text-[#bf616a] transition-colors hover:bg-[#e5e9f0] disabled:cursor-not-allowed disabled:opacity-50 dark:border-[#4c566a] dark:bg-[#2e3440] dark:hover:bg-[#434c5e]"
 			title="Remove the containers and project networks. Volumes, images, and source files stay."
 		>
