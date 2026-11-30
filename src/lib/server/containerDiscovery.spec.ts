@@ -1,0 +1,69 @@
+/** Verify that the dashboard and polling discover the same devcontainers and services. */
+import { expect, it, vi } from 'vitest';
+import { GET } from '../../routes/api/containers/+server';
+import { loadDashboardData } from './dashboardData';
+
+const { listContainers, inspect } = vi.hoisted(() => ({
+	listContainers: vi.fn(),
+	inspect: vi.fn()
+}));
+
+vi.mock('./docker', () => ({
+	default: { listContainers, getContainer: () => ({ inspect }) }
+}));
+vi.mock('./workspaces', () => ({
+	WORKSPACE_ROOT: '/workspaces',
+	loadMergedWorkspaces: async () => [],
+	resolveContainerWorkspaceFolder: () => undefined
+}));
+
+/** Create a portless running Docker container unless the fixture overrides a field. */
+function container(id: number, image: string, overrides: Record<string, unknown> = {}) {
+	return {
+		Id: id.toString(16).padStart(12, '0'),
+		Names: [`/container-${id}`],
+		Image: image,
+		State: 'running',
+		Labels: {},
+		Ports: [],
+		...overrides
+	};
+}
+
+it('uses config labels or generated image basenames without requiring published ports', async () => {
+	const labels = { 'devcontainer.config_file': '/workspaces/repo/.devcontainer/devcontainer.json' };
+	const compose = { 'com.docker.compose.project': 'repo' };
+	const stopped = container(2, 'ubuntu:24.04', { Labels: labels, State: 'exited' });
+	listContainers.mockResolvedValue([
+		container(1, 'ubuntu:24.04', { Labels: labels }),
+		stopped,
+		container(3, 'localhost:5000/team/vsc-project-features-uid:latest@sha256:0123456789abcdef'),
+		container(4, 'jb-project-uid:latest'),
+		container(5, 'vsc-project-features', { Labels: { ...labels, ...compose } }),
+		container(6, 'postgres:17', { Labels: compose }),
+		container(7, 'nginx:latest', { Ports: [{ PrivatePort: 80, PublicPort: 8080, Type: 'tcp' }] }),
+		container(8, 'nginx:latest', { Ports: [{ PrivatePort: 80, Type: 'tcp' }] }),
+		container(9, 'my-vsc-project-uid'),
+		container(10, 'vsc-project-uid-extra'),
+		container(11, 'other:vsc-project-uid', { Names: ['/jb-project-uid'] }),
+		container(12, 'team/vsc-project-uid/other'),
+		container(13, 'devcontainer-tools-features')
+	]);
+	inspect.mockResolvedValue({ Id: stopped.Id, HostConfig: { PortBindings: {} } });
+
+	const initial = (await loadDashboardData()).containers;
+	const polled = await (await GET({} as Parameters<typeof GET>[0])).json();
+	expect(polled).toEqual(JSON.parse(JSON.stringify(initial)));
+	expect(initial.map(({ name, isDevcontainer, state }) => [name, isDevcontainer, state])).toEqual([
+		['/container-1', true, 'running'],
+		['/container-2', true, 'exited'],
+		['/container-3', true, 'running'],
+		['/container-4', true, 'running'],
+		['/container-5', true, 'running'],
+		['/container-6', false, 'running'],
+		['/container-7', false, 'running']
+	]);
+	expect(initial[0].ports).toEqual({});
+	expect(initial[1].ports).toEqual({});
+	expect(initial[6].ports).toEqual({ '80': '8080' });
+});
