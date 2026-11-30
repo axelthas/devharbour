@@ -12,6 +12,11 @@ service from the dashboard.
 - The dashboard distinguishes Dev Containers, Docker services, and local
   workspaces. It shows container state and available actions. A local workspace
   can exist without a running container.
+- A container with a `devcontainer.config_file` label is a Dev Container. If
+  the label is absent, the image repository basename must start with `vsc-` or
+  `jb-` and end with `-uid`. The tag and digest do not affect this check. Dev
+  Containers do not need a published port. Other containers appear as Docker
+  services only if they publish a host port or belong to a Compose project.
 - Initial dashboard data comes from the server. The browser refreshes it through
   the containers endpoint. Container actions use the current server-side state
   rather than trusting the display alone.

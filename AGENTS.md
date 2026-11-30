@@ -104,7 +104,7 @@ npm run test             # deployment + unit + e2e combined
 | `/service-proxy/[id]/[port]/`                  | Opt-in authenticated streaming gateway to a running container web service                    |
 | `/demo/playwright`                             | Playwright test target page                                                                  |
 | `/healthz`                                     | Public production readiness (GET or HEAD)                                                    |
-| `/api/containers` (GET)                        | Returns all containers with exposed ports as JSON                                            |
+| `/api/containers` (GET)                        | Returns devcontainers and eligible Docker services as JSON                                   |
 | `/api/containers/[id]/[action]` (POST)         | Executes `start`, `stop`, `restart`, or `delete` on a container                              |
 | `/api/presets` (GET)                           | Returns bootstrap presets from `PRESETS_FILE`                                                |
 | `/api/workspaces` (GET, DELETE)                | Returns discovered local workspaces or removes a workspace directory with `path` in the body |
@@ -155,8 +155,8 @@ npm run test             # deployment + unit + e2e combined
 | `src/lib/server/brain/viewers.ts`         | Brain terminal viewer protocol: replay, live output, operator input and PTY size               |
 | `src/lib/server/brainTerminal.ts`         | WebSocket transport for Brain terminal tabs on the dashboard listener                          |
 | `src/lib/components/`                     | UI components (see conventions below)                                                          |
-| `src/routes/+page.server.ts`              | SSR data loader: filters containers, builds port maps                                          |
-| `src/routes/api/containers/+server.ts`    | REST endpoint duplicating page.server logic for client polling                                 |
+| `src/routes/+page.server.ts`              | Shared initial load for desktop and mobile                                                     |
+| `src/routes/api/containers/+server.ts`    | REST endpoint sharing container discovery with the initial load                                |
 
 ### Component conventions
 
@@ -200,7 +200,7 @@ export const GET: RequestHandler = async ({ params, request }) => {
 - **No `$lib/server/` imports from client**: Server modules are in `src/lib/server/`, excluded from browser test projects
 - **Nord palette only**: Use Nord hex values via Tailwind arbitrary values, no custom theme config. Key colors: `#2e3440` (polar night), `#3b4252` (storm), `#434c5e` (storm), `#4c566a` (storm), `#d8dee9` (snow storm), `#e5e9f0` (snow storm), `#eceff4` (snow storm), `#88c0d0` (frost), `#81a1c1` (frost), `#5e81ac` (frost)
 - **Native dependencies**: `node-pty` requires `build-essential python3` (dev) or `python3 make g++` (Alpine production)
-- **Container metadata**: Compose projects are grouped by `com.docker.compose.project`, while devcontainers are identified from name and image heuristics plus the `devcontainer.local_folder` label.
+- **Container metadata**: Compose projects are grouped by `com.docker.compose.project`, while devcontainers are identified from the `devcontainer.config_file` label or the generated image name. Port publication is not required for devcontainers.
 
 ## Testing
 
