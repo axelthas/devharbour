@@ -86,8 +86,10 @@ export async function listDashboardContainers(): Promise<ContainerData[]> {
 		const devcontainerConfigFile = labels['devcontainer.config_file'];
 		const isDevcontainer =
 			Boolean(devcontainerConfigFile?.trim()) || matchesDevcontainerImage(image);
-		// Published ports and Compose membership only control discovery of other services.
-		if (!isDevcontainer && Object.keys(ports).length === 0 && !composeProject) continue;
+		// Host-network services listen directly on the host without Docker port mappings.
+		const usesHostNetwork = c.HostConfig?.NetworkMode === 'host';
+		if (!isDevcontainer && !usesHostNetwork && Object.keys(ports).length === 0 && !composeProject)
+			continue;
 
 		const localWorkspacePath = labels['devcontainer.local_folder'] ?? undefined;
 		const projectName = localWorkspacePath

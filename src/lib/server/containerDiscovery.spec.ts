@@ -102,3 +102,32 @@ it('preserves live and stopped port binding metadata on initial load and polling
 	expect(initial).toMatchObject(expected);
 	expect(polled).toMatchObject(expected);
 });
+
+it('lists portless host-network services without adding port bindings', async () => {
+	const host = { NetworkMode: 'host' };
+	const stopped = container(2, 'nginx:latest', { HostConfig: host, State: 'exited' });
+	listContainers.mockResolvedValue([
+		container(1, 'devharbour-local:example', { Names: ['/devharbour'], HostConfig: host }),
+		stopped,
+		container(3, 'nginx:latest', { HostConfig: { NetworkMode: 'bridge' } }),
+		container(4, 'vsc-project-uid', { HostConfig: host })
+	]);
+	inspect.mockResolvedValue({ Id: stopped.Id, HostConfig: { PortBindings: {} } });
+
+	const initial = (await loadDashboardData()).containers;
+	const polled = await (await GET({} as Parameters<typeof GET>[0])).json();
+	expect(polled).toEqual(JSON.parse(JSON.stringify(initial)));
+	expect(
+		initial.map(({ name, isDevcontainer, state, ports, portBindings }) => ({
+			name,
+			isDevcontainer,
+			state,
+			ports,
+			portBindings
+		}))
+	).toEqual([
+		{ name: '/devharbour', isDevcontainer: false, state: 'running', ports: {}, portBindings: [] },
+		{ name: '/container-2', isDevcontainer: false, state: 'exited', ports: {}, portBindings: [] },
+		{ name: '/container-4', isDevcontainer: true, state: 'running', ports: {}, portBindings: [] }
+	]);
+});

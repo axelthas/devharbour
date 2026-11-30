@@ -778,7 +778,7 @@
 							class="overflow-hidden rounded-xl border border-[#d8dee9] bg-white shadow-sm dark:border-[#4c566a] dark:bg-[#3b4252]"
 						>
 							<div class="p-8 text-center text-[#4c566a] italic dark:text-[#d8dee9]/60">
-								No external services exposing ports.
+								No Docker services found.
 							</div>
 						</div>
 					{:else}
