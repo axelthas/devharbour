@@ -45,7 +45,7 @@
 <MSearch bind:value={query} placeholder="Search stacks and services" />
 {#if stacks.length === 0 && standalone.length === 0}
 	<p class="px-8 py-10 text-center text-[15px] text-m-dim">
-		{needle ? 'Nothing matches the search.' : 'No Docker services publish ports.'}
+		{needle ? 'Nothing matches the search.' : 'No Docker services found.'}
 	</p>
 {/if}
 {#if stacks.length}
