@@ -67,3 +67,38 @@ it('uses config labels or generated image basenames without requiring published 
 	expect(initial[1].ports).toEqual({});
 	expect(initial[6].ports).toEqual({ '80': '8080' });
 });
+
+it('preserves live and stopped port binding metadata on initial load and polling', async () => {
+	const live = container(1, 'nginx:latest', {
+		Ports: [
+			{ PrivatePort: 80, PublicPort: 8080, IP: '0.0.0.0', Type: 'tcp' },
+			{ PrivatePort: 80, PublicPort: 8080, IP: '::', Type: 'tcp' }
+		]
+	});
+	const stopped = container(2, 'nginx:latest', { State: 'exited' });
+	listContainers.mockResolvedValue([live, stopped]);
+	inspect.mockResolvedValue({
+		Id: stopped.Id,
+		HostConfig: { PortBindings: { '80/tcp': [{ HostIp: '127.0.0.1', HostPort: '8081' }] } }
+	});
+
+	const initial = (await loadDashboardData()).containers;
+	const polled = await (await GET({} as Parameters<typeof GET>[0])).json();
+	const expected = [
+		{
+			name: '/container-1',
+			portBindings: [
+				{ containerPort: '80', hostPort: '8080', hostIp: '0.0.0.0', protocol: 'tcp' },
+				{ containerPort: '80', hostPort: '8080', hostIp: '::', protocol: 'tcp' }
+			]
+		},
+		{
+			name: '/container-2',
+			portBindings: [
+				{ containerPort: '80', hostPort: '8081', hostIp: '127.0.0.1', protocol: 'tcp' }
+			]
+		}
+	];
+	expect(initial).toMatchObject(expected);
+	expect(polled).toMatchObject(expected);
+});
