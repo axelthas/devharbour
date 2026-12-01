@@ -1,7 +1,7 @@
 # Service identity and launch
 
-**Proposed.** Tracked in [issue #81](https://github.com/axelthas/devharbour/issues/81).
-Nothing in this specification is implemented yet.
+Tracked in [issue #81](https://github.com/axelthas/devharbour/issues/81).
+The illustration is the design reference. The current UI opens a dialog from the Services menu.
 
 ![Three states of the Services menu: port 5000 not classified, the Configure service sheet, and SWIM Explorer under Open in DevHarbour](mockups/configure-service-menu.svg)
 
@@ -30,7 +30,7 @@ port. It has these fields:
 | `app`      | an app type identifier, or `web` | Icon, tint and embed profile                |
 | `path`     | starts with `/`, default `/`     | Path that DevHarbour opens after the origin |
 
-An app type supplies the icon, the Nord tint, and the embed profile. The
+An app type supplies the icon and tint. It does not authorize embedding. The
 built-in app types are `web`, `map`, `api`, `docs`, `dashboard`, `opencode`,
 `openchamber`, `novnc` and `supervisor`. An unknown `app` value must fall back
 to `web` and must not fail the container listing.
@@ -53,14 +53,12 @@ layer sets `protocol: off`.
 ### Configure a port
 
 1. The operator opens **Services** on a running container.
-2. For a not-classified port, the menu shows **Is this a web app? Configure…**.
-   Every non-built-in entry also shows a **Configure service** button.
+2. Every published TCP port has a **Configure service** action. Unknown TCP ports also offer **Copy address**.
 3. The Configure sheet opens in the menu. It shows the identity key, for
    example `swim-explorer · 5000 -> 13000`, and the current values.
-4. The operator selects a protocol, a name, an app type and a start path.
-   The sheet hides app type and path for `protocol: off`.
-5. **Save** stores the override and updates the menu, the trigger icons and
-   the mobile views on the next poll. No container restart occurs.
+4. The operator selects a protocol, a name, an app type, a start path and a launch preference.
+   The dialog hides web-only settings when the port is not a web service.
+5. **Save** stores the override and refreshes container data. No container restart occurs.
 6. **Reset to default** removes the override. The next layer then applies.
 
 Save must reject an empty name and a path that does not start with `/`. A
@@ -70,58 +68,66 @@ failed save must keep the sheet open with the entered values and an error.
 
 An override must apply to one service and one container port. The key is:
 
-| Container type  | Key                                                                     |
-| --------------- | ----------------------------------------------------------------------- |
-| Devcontainer    | `devcontainer.config_file` label, container port, transport             |
-| Compose service | `com.docker.compose.project.working_dir`, service name, port, transport |
-| Other container | container name, container port, transport                               |
+| Container type  | Key                                                                                                                   |
+| --------------- | --------------------------------------------------------------------------------------------------------------------- |
+| Devcontainer    | Workspace and config labels, plus Compose identity when present.                                                      |
+| Compose service | Project working directory, Compose project name, service name, and the managed instance volume identity when present. |
+| Other container | Docker container name.                                                                                                |
 
-The key must not contain a container ID or a published host port. Recreation
-with a new host port therefore keeps the identity. Instances of one Compose
-selection share the working directory and service, so they share an override.
-Another service that publishes the same container port must keep its own
-identity.
+All keys also include the TCP container port. They never include a container ID
+or a published host port. Restarting a sandbox or rebuilding a devcontainer
+keeps the override if its key is unchanged. A second Compose instance does not
+inherit it, even when it uses the same project directory and port.
 
 ### Project declarations
 
-DevHarbour must read these declarations, in this order, for the project layer:
+Project files provide portable defaults. Local overrides take precedence and
+never edit these files. Each declaration can set a name, protocol, app type,
+start path and launch preference. The launch values are `viewer` (default) and
+`direct`. A declaration cannot grant viewer access.
 
-1. Compose: `x-devharbour.services.<service>.ports."<port>"` with `name`,
-   `protocol`, `app` and `path`.
-2. Dev Containers: the standard `portsAttributes."<port>"` `label` and
-   `protocol`, then `customizations.devcontainer-dashboard.ports."<port>"`
-   for `app` and `path`. DevHarbour reads both from the
-   `devcontainer.metadata` label, as it does for `remoteUser`.
-3. Container labels: `devcontainer-dashboard.service.<port>.name`,
-   `.protocol`, `.app` and `.path`.
+- Compose: use labels under the service, for example:
 
-The menu can show the current identity as a Compose or label snippet for the
-operator to copy into the project.
+  ```yaml
+  services:
+    swim-explorer:
+      labels:
+        devcontainer-dashboard.service.5000.name: SWIM Explorer
+        devcontainer-dashboard.service.5000.protocol: http
+        devcontainer-dashboard.service.5000.app: map
+  ```
+
+  Managed Compose instances can also declare these fields under
+  `x-devharbour.services.<service>.ports."<port>"`. DevHarbour emits the
+  corresponding labels when it prepares the managed instance.
+
+- Devcontainers: use `portsAttributes."<port>"` for `label` and `protocol`,
+  or use `customizations.devcontainer-dashboard.ports."<port>"` for the full
+  declaration. DevHarbour reads these fields from `devcontainer.metadata` when
+  the Dev Containers tool emits them. These settings do not publish a port.
+- Other containers can use the same Docker labels as Compose.
 
 ### Launch
 
-The launch label must follow the route that DevHarbour can actually use:
+**Prefer DevHarbour** is the default. DevHarbour offers the direct destination
+as a secondary action when it can derive one. **Open directly in a new tab**
+selects the app without the viewer. In Tailscale mode, the direct destination
+can use the same validated, dedicated HTTPS origin as the viewer. If there is
+no usable destination, DevHarbour reports that instead of opening another app.
 
-| Route                                                | Label                  | Result                                |
-| ---------------------------------------------------- | ---------------------- | ------------------------------------- |
-| Gateway or Tailscale allocation accepts the identity | **Open in DevHarbour** | Service viewer with the start path    |
-| Only the published host port is reachable            | **Open in browser**    | New tab on `http(s)://host:port/path` |
-| No route                                             | **No route**           | Disabled, with the missing condition  |
-
-The gateway and Tailscale allocation must accept a port when the port policy
-(`SERVICE_PROXY_PORTS`, `--gateway-ports`) allows it, or when an operator
-override for that exact identity sets `http` or `https`. A project declaration
-alone must not allow gateway or Tailscale exposure. For a declared web port
-that the policy does not allow, the menu shows **Allow in DevHarbour**, which
-opens the Configure sheet with the declared values.
+Tailscale viewer access uses the existing port policy or explicit local
+approval for the exact service. A global `off` still blocks that port. Live
+Docker binding, authentication, and Tailscale rules still apply. The old
+same-origin gateway keeps its existing policy and verified embed profiles.
+Neither project metadata nor the launch preference grants authorization.
 
 ## Interfaces and constraints
 
 - **Storage**: overrides persist in one JSON file in the DevHarbour data
-  volume, written by atomic rename. They survive DevHarbour recreation.
+  volume (`/data/service-overrides.json`), written by atomic rename. They survive DevHarbour recreation when it mounts the same volume. Source deployments can set `SERVICE_OVERRIDES_FILE` to a persistent writable path.
 - **API**: `GET /api/services/identities` lists overrides.
-  `PUT /api/services/identities` saves one override by key.
-  `DELETE /api/services/identities` removes one by key. All routes require an
+  `PUT /api/services/identities` saves one override by container reference and TCP port. The server derives the key from live Docker metadata.
+  `DELETE /api/services/identities` removes the corresponding override. All routes require an
   authenticated session.
 - **Container data**: `ContainerData` gains a resolved identity per published
   port, computed once on the server. The initial load in
@@ -154,9 +160,9 @@ opens the Configure sheet with the declared values.
   **Not classified**.
 - Reset the override while a Compose declaration exists. The `project` layer
   applies.
-- Declare a web port in the project without a port policy entry. The menu
-  shows **Allow in DevHarbour** and the viewer does not embed it.
+- Declare a web port without a port policy entry. The declaration does not grant viewer access.
 - Set `protocol: off`. The entry shows under "Not a web service" with copy
   only.
+- Save each launch preference and verify that the primary launch opens the selected destination.
 - Compare desktop and mobile Services for the same container: they show the
   same names and icons.

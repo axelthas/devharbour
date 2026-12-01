@@ -1,4 +1,5 @@
 /** Serialize an instance plan without copying the resolved configuration or secrets. */
+import { composeServiceLabels } from './serviceIdentities.js';
 import { randomUUID } from 'node:crypto';
 import { constants } from 'node:fs';
 import { open, rename, unlink } from 'node:fs/promises';
@@ -37,7 +38,8 @@ export function composeInstanceOverrideYaml(
 	plan: ComposeInstancePlan,
 	volumeIdentity: string,
 	mounts: Record<string, InstanceMount[]> = {},
-	kind?: { kind: string; presenter: string }
+	kind?: { kind: string; presenter: string },
+	sourceConfig?: unknown
 ): string {
 	if (!/^[a-f0-9]{32}$/.test(volumeIdentity)) throw new Error('Invalid instance volume identity');
 	const services: Record<string, Record<string, unknown>> = Object.create(null);
@@ -46,6 +48,7 @@ export function composeInstanceOverrideYaml(
 			...plan.override.services[service.service],
 			...(mounts[service.service]?.length ? { volumes: mounts[service.service] } : {}),
 			labels: {
+				...composeServiceLabels(sourceConfig, service.service),
 				[INSTANCE_LABEL]: plan.project,
 				[SLOT_LABEL]: String(plan.slot),
 				[VOLUME_IDENTITY_LABEL]: volumeIdentity,

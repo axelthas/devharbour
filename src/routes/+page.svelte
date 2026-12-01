@@ -709,6 +709,8 @@
 									{container}
 									{vscodeSshHost}
 									serviceProxyEnabled={data.serviceProxyEnabled}
+									servicePorts={data.servicePorts}
+									serviceAccess={data.serviceAccess}
 									onRefresh={refreshContainersAndNetworks}
 									onOpenTerminal={handleOpenTerminal}
 									onConnectNetwork={openNetworkDrawer}
@@ -725,6 +727,8 @@
 										{container}
 										{vscodeSshHost}
 										serviceProxyEnabled={data.serviceProxyEnabled}
+										servicePorts={data.servicePorts}
+										serviceAccess={data.serviceAccess}
 										onRefresh={refreshContainersAndNetworks}
 										onOpenTerminal={handleOpenTerminal}
 										onConnectNetwork={openNetworkDrawer}
@@ -752,6 +756,8 @@
 					{containers}
 					{vscodeSshHost}
 					serviceProxyEnabled={data.serviceProxyEnabled}
+					servicePorts={data.servicePorts}
+					serviceAccess={data.serviceAccess}
 					onOpenTerminal={handleOpenTerminal}
 					onRefreshWorkspaces={refreshWorkspaces}
 					onBootstrap={() => (bootstrapModalOpen = true)}
@@ -791,7 +797,6 @@
 										projectName={group.projectName}
 										containers={group.containers}
 										{vscodeSshHost}
-										serviceProxyEnabled={data.serviceProxyEnabled}
 										servicePorts={data.servicePorts}
 										serviceAccess={data.serviceAccess}
 										onRefresh={refreshContainersAndNetworks}
@@ -805,7 +810,6 @@
 									<SandboxRow
 										{container}
 										{vscodeSshHost}
-										serviceProxyEnabled={data.serviceProxyEnabled}
 										servicePorts={data.servicePorts}
 										serviceAccess={data.serviceAccess}
 										standalone

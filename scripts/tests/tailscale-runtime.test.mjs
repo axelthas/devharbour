@@ -251,6 +251,23 @@ async function until(check) {
 	assert.fail('Condition did not become true');
 }
 
+test('a local service approval is scoped and rechecked on every request', async (t) => {
+	let approved = false;
+	const runtime = await fixture(t, {
+		ports: {},
+		resolveProtocol: async (info, port, policy) =>
+			approved && info.Id === id && port === '4096' ? 'http' : policy
+	});
+	await assert.rejects(launchTailscaleService(id, '4096'), { code: 'port-not-allowed' });
+	approved = true;
+	await assert.rejects(launchTailscaleService(otherId, '4096'), { code: 'port-not-allowed' });
+	await assert.rejects(launchTailscaleService(id, '5000'), { code: 'port-not-allowed' });
+	assert.equal(await launchTailscaleService(id, '4096'), `https://${publicHost}:8400`);
+	assert.equal((await fetchLocal(runtime.port, '/maps')).text, '/maps');
+	approved = false;
+	assert.equal((await fetchLocal(runtime.port)).status, 403);
+});
+
 test('settings are disabled by default and validate loopback listener/range separation', () => {
 	assert.equal(tailscaleSettings({}), null);
 	const base = { TAILSCALE_SOCKET: '/run/ts.sock', ORIGIN: dashboardOrigin };
@@ -721,6 +738,18 @@ test('the viewer allocates a root HTTPS iframe and does not fall back on failure
 	};
 	const viewer = await routeModule(t, 'src/lib/server/serviceViewer.ts', [
 		[
+			"import docker from '$lib/server/docker.js';",
+			'const docker = {getContainer: () => ({inspect: async () => undefined})};'
+		],
+		[
+			"import { readServiceOverrides, resolveServiceIdentity } from '$lib/server/serviceIdentities.js';",
+			'const readServiceOverrides = async () => ({}); const resolveServiceIdentity = () => undefined;'
+		],
+		[
+			"import { validServicePort } from '$lib/serviceIdentity.js';",
+			'const validServicePort = (port: string | null) => Boolean(port);'
+		],
+		[
 			"import { describeServiceTarget, isServiceProxyEnabled } from '$lib/server/serviceGatewayRuntime.js';",
 			"const describeServiceTarget = async () => { throw Error('Unexpected path gateway fallback'); }; const isServiceProxyEnabled = () => false;"
 		],
@@ -741,12 +770,29 @@ test('the viewer allocates a root HTTPS iframe and does not fall back on failure
 		'src/routes/mobile/services/view/+page.server.ts'
 	]) {
 		const module = await routeModule(t, path, [
+			...(path === 'src/routes/service/+page.server.ts'
+				? [
+						[
+							"import { redirect } from '@sveltejs/kit';",
+							'function redirect(status: number, location: string) { throw {status, location}; }'
+						]
+					]
+				: []),
 			[
 				"import { loadServiceViewer } from '$lib/server/serviceViewer';",
 				'const loadServiceViewer = (url: URL) => (globalThis as any).__testLoadServiceViewer(url);'
 			]
 		]);
 		await expectViewer(module);
+		if (path === 'src/routes/service/+page.server.ts') {
+			globalThis.__testTailscaleLaunch = async () => `https://${publicHost}:8400`;
+			await assert.rejects(
+				module.load({
+					url: new URL(`/service?cid=${id}&port=4096&destination=direct`, dashboardOrigin)
+				}),
+				{ status: 303, location: `https://${publicHost}:8400/` }
+			);
+		}
 	}
 
 	/** Keep allocation, fail-closed and error-redaction checks identical for both routes. */

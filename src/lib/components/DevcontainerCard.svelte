@@ -4,6 +4,8 @@
 	import type { ContainerData } from '$lib/types';
 	import { ContainerActions, TRANSITION_LABELS } from '$lib/containerActions.svelte';
 	import ServiceButton from './ServiceButton.svelte';
+	import SandboxServicesMenu from './SandboxServicesMenu.svelte';
+	import type { ServiceAccess, ServicePortPolicy } from '$lib/types';
 	import OpenWithMenu from './OpenWithMenu.svelte';
 	import ContainerMoreMenu from './ContainerMoreMenu.svelte';
 	import BrainAccessButton from './BrainAccessButton.svelte';
@@ -13,6 +15,8 @@
 		container: ContainerData;
 		vscodeSshHost?: string;
 		serviceProxyEnabled?: boolean;
+		servicePorts?: ServicePortPolicy;
+		serviceAccess?: ServiceAccess;
 		onRefresh: () => Promise<void>;
 		onOpenTerminal?: (id: string, command: string, name: string, cwd: string) => void;
 		/** Open the network drawer for this container */
@@ -23,6 +27,8 @@
 		container,
 		vscodeSshHost,
 		serviceProxyEnabled,
+		servicePorts,
+		serviceAccess,
 		onRefresh,
 		onOpenTerminal,
 		onConnectNetwork
@@ -141,6 +147,14 @@
 
 	<!-- Card Services Grid: cards have room, so services stay one click away. -->
 	<div class="flex-grow p-5">
+		{#if Object.keys(container.ports).length}<div class="mb-2">
+				<SandboxServicesMenu
+					{container}
+					{servicePorts}
+					{serviceAccess}
+					onSaved={() => void onRefresh()}
+				/>
+			</div>{/if}
 		<div class="grid grid-cols-2 gap-3">
 			{#each Object.entries(container.ports) as [containerPort, hostPort] (containerPort)}
 				<ServiceButton
@@ -154,6 +168,9 @@
 					allPorts={container.ports}
 					containerId={container.id}
 					{serviceProxyEnabled}
+					{servicePorts}
+					{serviceAccess}
+					{container}
 				/>
 			{/each}
 		</div>

@@ -13,7 +13,8 @@
 	} from '$lib/containerOpenTargets';
 	import { DEFAULT_NETWORKS } from '$lib/networkRules';
 	import { NetworkActions } from '$lib/networkActions.svelte';
-	import ServicesMenu from './ServicesMenu.svelte';
+	import SandboxServicesMenu from './SandboxServicesMenu.svelte';
+	import type { ServiceAccess, ServicePortPolicy } from '$lib/types';
 	import NetworkChips from './NetworkChips.svelte';
 	import OpenWithMenu from './OpenWithMenu.svelte';
 	import ContainerMoreMenu from './ContainerMoreMenu.svelte';
@@ -23,6 +24,8 @@
 		container: ContainerData;
 		vscodeSshHost?: string;
 		serviceProxyEnabled?: boolean;
+		servicePorts?: ServicePortPolicy;
+		serviceAccess?: ServiceAccess;
 		onRefresh: () => Promise<void>;
 		onOpenTerminal?: (id: string, command: string, name: string, cwd: string) => void;
 		/** Open the network drawer for this container, optionally on a network and a seat */
@@ -33,6 +36,8 @@
 		container,
 		vscodeSshHost,
 		serviceProxyEnabled,
+		servicePorts,
+		serviceAccess,
 		onRefresh,
 		onOpenTerminal,
 		onConnectNetwork
@@ -202,7 +207,12 @@
 				</span>
 			{:else if isRunning}
 				{#if portCount > 0}
-					<ServicesMenu {container} {serviceProxyEnabled} />
+					<SandboxServicesMenu
+						{container}
+						{servicePorts}
+						{serviceAccess}
+						onSaved={() => void onRefresh()}
+					/>
 				{/if}
 			{:else}
 				<button

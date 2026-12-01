@@ -3,6 +3,9 @@
  * (`/service`) and the phone viewer (`/mobile/services/view`) render the same contract
  * from the same query parameters, so both validate the target in one place.
  */
+import docker from '$lib/server/docker.js';
+import { readServiceOverrides, resolveServiceIdentity } from '$lib/server/serviceIdentities.js';
+import { validServicePort } from '$lib/serviceIdentity.js';
 import { describeServiceTarget, isServiceProxyEnabled } from '$lib/server/serviceGatewayRuntime.js';
 import { launchTailscaleService } from '$lib/server/tailscaleServiceRuntime.js';
 import { embedProfile, serviceDirectUrl, serviceProxyPath } from '$lib/serviceTargets.js';
@@ -44,6 +47,30 @@ export async function loadServiceViewer(url: URL) {
 	const workspacePath = params.get('path') ?? '';
 	const allPorts = parsePortsParam(params.get('ports'));
 	const base = { label, project, container, workspacePath, allPorts, containerId, containerPort };
+	let startPath = '/';
+	if (
+		(process.env.TAILSCALE_SOCKET || isServiceProxyEnabled()) &&
+		containerId &&
+		/^[a-f0-9]{12,64}$/.test(containerId) &&
+		validServicePort(containerPort)
+	) {
+		const info = await docker
+			.getContainer(containerId)
+			.inspect()
+			.catch(() => undefined);
+		if (info?.Id.startsWith(containerId) && info.Name) {
+			const identity = resolveServiceIdentity(
+				await readServiceOverrides().catch(() => ({})),
+				info.Config?.Labels ?? {},
+				info.Name,
+				containerPort
+			);
+			if (identity) {
+				base.label = identity.name;
+				startPath = identity.path;
+			}
+		}
+	}
 	if (params.get('local') === 'openchamber') {
 		try {
 			const { aiWebOrigin } = await import('$lib/server/aiRuntime.js');
@@ -85,8 +112,8 @@ export async function loadServiceViewer(url: URL) {
 				...base,
 				viewer: {
 					kind: 'proxy',
-					target: `${origin}/`,
-					directUrl: `${origin}/`,
+					target: `${origin}${startPath}`,
+					directUrl: `${origin}${startPath}`,
 					containerId,
 					containerPort
 				} satisfies ViewerContract
@@ -140,7 +167,10 @@ export async function loadServiceViewer(url: URL) {
 					...base,
 					viewer: {
 						kind: 'proxy',
-						target: serviceProxyPath(containerId, containerPort),
+						target:
+							startPath === '/'
+								? serviceProxyPath(containerId, containerPort)
+								: `/service-proxy/${containerId}/${containerPort}${startPath}`,
 						containerId,
 						containerPort,
 						directUrl

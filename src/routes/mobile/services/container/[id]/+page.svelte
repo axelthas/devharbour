@@ -12,7 +12,6 @@
 		Code,
 		Copy,
 		FolderGit2,
-		Globe,
 		Layers,
 		Loader2,
 		Play,
@@ -37,8 +36,9 @@
 	} from '$lib/containerOpenTargets';
 	import { DEFAULT_NETWORKS } from '$lib/networkRules';
 	import { useMobileDashboard, workspaceKey } from '$lib/mobile/dashboard.svelte';
-	import { portEntries, tcpAddress, type PortEntry } from '$lib/mobile/ports';
-	import { openMobileService } from '$lib/mobile/serviceOpen';
+	import { portEntries, tcpAddress } from '$lib/mobile/ports';
+	import { serviceActions, serviceGraphic } from '$lib/servicePresentation';
+	import ServiceIdentityDialog from '$lib/components/ServiceIdentityDialog.svelte';
 	import { sandboxOwner } from '$lib/mobile/serviceContext';
 	import { buildContainerVscodeUri } from '$lib/vscode';
 	import BrainAccessDialog from '$lib/components/BrainAccessDialog.svelte';
@@ -112,19 +112,17 @@
 	}
 
 	/** Open a web port in the phone service viewer, inside the app. */
-	function openPort(entry: PortEntry) {
-		if (!container) return;
-		openMobileService({
-			containerPort: entry.containerPort,
-			hostPort: entry.hostPort,
-			label: entry.label,
-			containerName: container.name,
-			projectName: container.projectName,
-			workspacePath: container.localWorkspacePath,
-			allPorts: container.ports,
-			containerId: container.id,
-			serviceProxyEnabled: dashboard.serviceProxyEnabled
-		});
+	let editingPort = $state<string | undefined>();
+
+	/** Open the viewer inside the phone layout or open the service in a new tab. */
+	function openPort(url?: string, viewer?: string) {
+		if (url && url === viewer) {
+			void goto(resolve(`/mobile/services/view?${url.split('?')[1]}`));
+		} else if (url) window.open(url, '_blank', 'noopener,noreferrer');
+		else
+			dashboard.toast(
+				'No route for the selected destination. Check the binding or service settings.'
+			);
 	}
 
 	/** Copy a value and say what was copied; the clipboard needs a secure context. */
@@ -320,16 +318,39 @@
 	{#if running}
 		<MGroup title="Services and editors">
 			{#each web as entry (entry.containerPort)}
+				{@const Graphic = serviceGraphic(
+					entry.containerPort,
+					container.serviceIdentities?.[entry.containerPort]
+				).icon}
+				{@const routes = serviceActions(
+					container,
+					entry.containerPort,
+					dashboard.servicePorts,
+					dashboard.serviceAccess,
+					page.url.hostname
+				)}
+				{@const alternate = routes.primary === routes.viewer ? routes.direct : routes.viewer}
+
 				<MRow
 					title={entry.label}
-					subtitle={`Port ${entry.containerPort} · opens in DevHarbour`}
+					subtitle={`Port ${entry.containerPort} · ${!routes.primary ? 'No route' : routes.primary === routes.viewer ? 'Open in DevHarbour' : 'Open directly in new tab'}`}
 					tone="bg-m-frost/15 text-m-frost"
-					onclick={() => openPort(entry)}
-					>{#snippet icon()}<Globe size={18} />{/snippet}{#snippet trailing()}<ArrowUpRight
+					onclick={() => openPort(routes.primary, routes.viewer)}
+					>{#snippet icon()}<Graphic size={18} />{/snippet}{#snippet trailing()}<ArrowUpRight
 							size={18}
 							class="shrink-0 text-m-dim"
 						/>{/snippet}</MRow
 				>
+
+				{#if alternate && alternate !== routes.primary}
+					<MRow
+						title={alternate === routes.viewer
+							? `Open ${entry.label} in DevHarbour`
+							: `Open ${entry.label} directly in new tab`}
+						onclick={() => openPort(alternate, routes.viewer)}
+						chevron
+					/>
+				{/if}
 			{/each}
 			<MRow
 				title="Copy VS Code link"
@@ -346,6 +367,16 @@
 						class="shrink-0 text-m-frost"
 					/>{/snippet}
 			</MRow>
+			{#each [...new Set(ports
+						.filter((entry) => entry.port.protocol === 'tcp')
+						.map((entry) => entry.containerPort))] as port (port)}
+				<MRow
+					title={`Configure service: ${port}`}
+					subtitle={container.serviceIdentities?.[port]?.name}
+					onclick={() => (editingPort = port)}
+					chevron
+				/>
+			{/each}
 		</MGroup>
 	{/if}
 	<details class="mb-6" data-testid="service-details">
@@ -407,4 +438,11 @@
 	{#if brainOpen && brain}
 		<BrainAccessDialog access={brain} {container} {grant} onClose={() => (brainOpen = false)} />
 	{/if}
+	{#if editingPort}<ServiceIdentityDialog
+			{container}
+			port={editingPort}
+			policy={dashboard.servicePorts}
+			onClose={() => (editingPort = undefined)}
+			onSaved={() => void dashboard.refreshContainers()}
+		/>{/if}
 {/if}
