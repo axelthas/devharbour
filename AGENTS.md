@@ -82,7 +82,7 @@ npm run test             # deployment + unit + e2e combined
 
 ### Runtime notes
 
-- The dashboard SSR load in [src/routes/+page.server.ts](src/routes/+page.server.ts) is the authoritative entry for initial container and workspace data.
+- The dashboard SSR load in [src/routes/(desktop)/+layout.server.ts](<src/routes/(desktop)/+layout.server.ts>) is the authoritative entry for initial container and workspace data.
 - The client polling endpoint is [src/routes/api/containers/+server.ts](src/routes/api/containers/+server.ts); keep its response shape aligned with the page load data.
 - Workspace discovery lives in [src/lib/server/workspaces.ts](src/lib/server/workspaces.ts) and merges in-memory bootstrap and devcontainer build sessions.
 - Bootstrap provider loading lives in [src/lib/server/bootstrap.ts](src/lib/server/bootstrap.ts), with a fallback to `~/.devbootstrap` if no providers file exists.
@@ -155,7 +155,7 @@ npm run test             # deployment + unit + e2e combined
 | `src/lib/server/brain/viewers.ts`         | Brain terminal viewer protocol: replay, live output, operator input and PTY size               |
 | `src/lib/server/brainTerminal.ts`         | WebSocket transport for Brain terminal tabs on the dashboard listener                          |
 | `src/lib/components/`                     | UI components (see conventions below)                                                          |
-| `src/routes/+page.server.ts`              | Shared initial load for desktop and mobile                                                     |
+| `src/routes/(desktop)/+layout.server.ts`  | Desktop initial load (shares the loader with mobile)                                           |
 | `src/routes/api/containers/+server.ts`    | REST endpoint sharing container discovery with the initial load                                |
 
 ### Component conventions

@@ -1,4 +1,8 @@
-import { readServiceOverrides, resolveServiceIdentity } from './serviceIdentities';
+import {
+	readServiceOverrides,
+	resolveServiceIdentity,
+	serviceOverrideKey
+} from './serviceIdentities';
 import { resolveServicePorts } from './serviceGatewayRuntime';
 import { basename } from 'node:path';
 import docker from './docker';
@@ -121,6 +125,16 @@ export async function listDashboardContainers(): Promise<ContainerData[]> {
 			})
 		);
 
+		// A Compose replica shares service configuration, but opens in its own dock slot.
+		const replica = labels['com.docker.compose.container-number'];
+		const serviceDockRefs = Object.fromEntries(
+			portBindings.flatMap(({ containerPort, protocol }) => {
+				if (protocol !== 'tcp') return [];
+				const key = serviceOverrideKey(labels, rawName, containerPort);
+				return [[containerPort, replica && /^\d+$/.test(replica) ? `${key}-${replica}` : key]];
+			})
+		);
+
 		containers.push({
 			id: c.Id.substring(0, 12),
 			name: rawName,
@@ -129,6 +143,7 @@ export async function listDashboardContainers(): Promise<ContainerData[]> {
 			isDevcontainer,
 			ports,
 			portBindings,
+			serviceDockRefs,
 			...(Object.keys(serviceIdentities).length ? { serviceIdentities } : {}),
 			image,
 			localWorkspacePath,

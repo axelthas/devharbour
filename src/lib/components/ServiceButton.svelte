@@ -1,5 +1,6 @@
 <script lang="ts">
 	import { page } from '$app/state';
+	import { launchServiceChoice, useDockLaunch } from '$lib/dockLaunch';
 	import { serviceActions, serviceGraphic } from '$lib/servicePresentation';
 	import type { ContainerData, ServiceAccess, ServicePortPolicy } from '$lib/types';
 	import { PORT_MAP, fallbackColorClass, disabledClass } from '$lib/portConfig';
@@ -38,10 +39,12 @@
 	}: Props = $props();
 
 	/** The Services menu uses the same launch function, so both open the same viewer. */
-	function openService() {
-		if (!running) return;
+	const dock = useDockLaunch();
+	function openService(event: MouseEvent) {
+		if (!running || (event.type === 'auxclick' && event.button !== 1)) return;
 		if (container) {
-			if (actions.primary) window.open(actions.primary, '_blank', 'noopener,noreferrer');
+			if (actions.primary)
+				launchServiceChoice(dock, container, containerPort, actions, actions.primary, event);
 			return;
 		}
 		openContainerService({
@@ -82,6 +85,7 @@
 		disabled={!usable}
 		title={usable ? undefined : 'No route. Use the Services menu to configure this port.'}
 		onclick={openService}
+		onauxclick={openService}
 	>
 		<IconComponent size={20} class="shrink-0" />
 		<span class="truncate text-sm font-bold">{label}</span>
@@ -93,6 +97,7 @@
 		disabled={!usable}
 		title={usable ? undefined : 'No route. Use the Services menu to configure this port.'}
 		onclick={openService}
+		onauxclick={openService}
 	>
 		<IconComponent size={14} />
 		<span>{label}</span>

@@ -41,7 +41,10 @@ test('stopped bindings preserve configured addresses and do not invent allocated
 
 test('desktop and mobile share the dashboard loader and both row types show binding metadata', async () => {
 	// Desktop and mobile SSR delegate to the same loader after the mobile extraction.
-	for (const path of ['src/routes/+page.server.ts', 'src/routes/mobile/+layout.server.ts']) {
+	for (const path of [
+		'src/routes/(desktop)/+layout.server.ts',
+		'src/routes/mobile/+layout.server.ts'
+	]) {
 		const source = await readFile(new URL(`../../${path}`, import.meta.url), 'utf8');
 		assert.match(source, /import \{ loadDashboardData \} from '\$lib\/server\/dashboardData';/);
 		assert.match(source, /\bloadDashboardData\(\)/);

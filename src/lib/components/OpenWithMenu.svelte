@@ -2,7 +2,10 @@
 	import { ChevronDown, Code, PanelsTopLeft, TerminalSquare } from 'lucide-svelte';
 	import { resolve } from '$app/paths';
 	import { generateId } from '$lib';
-	import type { ContainerData } from '$lib/types';
+	import { launchServiceChoice, useDockLaunch } from '$lib/dockLaunch';
+	import { serviceActions } from '$lib/servicePresentation';
+	import { page } from '$app/state';
+	import type { ContainerData, ServiceAccess, ServicePortPolicy } from '$lib/types';
 	import { buildContainerVscodeUri } from '$lib/vscode';
 	import {
 		containerOpenCodeBlocker,
@@ -24,6 +27,8 @@
 		 */
 		container?: ContainerData;
 		serviceProxyEnabled?: boolean;
+		servicePorts?: ServicePortPolicy;
+		serviceAccess?: ServiceAccess;
 		disabled?: boolean;
 		onOpenTerminal: (id: string, command: string, name: string, cwd: string) => void;
 	}
@@ -33,12 +38,15 @@
 		aiDisabled = false,
 		container,
 		serviceProxyEnabled,
+		servicePorts,
+		serviceAccess,
 		disabled = false,
 		onOpenTerminal
 	}: Props = $props();
 
 	/** Container port that OpenChamber publishes. */
 	const OPENCHAMBER_PORT = '3000';
+	const dock = useDockLaunch();
 
 	const inContainer = $derived(container?.state === 'running');
 	const name = $derived(container?.projectName ?? path.split('/').filter(Boolean).pop() ?? path);
@@ -63,7 +71,23 @@
 	const openCodeBlocker = $derived(target ? containerOpenCodeBlocker(target) : null);
 	const servesOpenChamber = $derived(Boolean(container?.ports[OPENCHAMBER_PORT]));
 	const tuiDisabled = $derived(inContainer ? !openCodeCommand : aiDisabled);
-	const chamberDisabled = $derived(inContainer ? !servesOpenChamber : aiDisabled);
+	const chamberDisabled = $derived(
+		inContainer
+			? !servesOpenChamber ||
+					Boolean(
+						container &&
+						servicePorts &&
+						serviceAccess &&
+						!serviceActions(
+							container,
+							OPENCHAMBER_PORT,
+							servicePorts,
+							serviceAccess,
+							page.url.hostname
+						).primary
+					)
+			: aiDisabled
+	);
 	const where = $derived(inContainer ? 'in container' : 'host');
 	const terminalHint = $derived(commandHint(shellBlocker));
 	const tuiHint = $derived(commandHint(openCodeBlocker));
@@ -112,13 +136,26 @@
 	}
 
 	/** Open the container's OpenChamber service, or OpenChamber for the host folder. */
-	function openChamber(close: () => void) {
+	function openChamber(close: () => void, event: MouseEvent) {
+		if (event.type === 'auxclick' && event.button !== 1) return;
 		if (!container || !inContainer) {
 			openAi(close, 'openchamber');
 			return;
 		}
 		if (!servesOpenChamber) return;
 		close();
+		if (servicePorts && serviceAccess) {
+			const routes = serviceActions(
+				container,
+				OPENCHAMBER_PORT,
+				servicePorts,
+				serviceAccess,
+				page.url.hostname
+			);
+			if (routes.primary)
+				launchServiceChoice(dock, container, OPENCHAMBER_PORT, routes, routes.primary, event);
+			return;
+		}
 		openContainerService({
 			containerPort: OPENCHAMBER_PORT,
 			hostPort: container.ports[OPENCHAMBER_PORT],
@@ -183,7 +220,8 @@
 			title={inContainer && !servesOpenChamber
 				? 'Unavailable: this container does not publish OpenChamber'
 				: undefined}
-			onclick={() => openChamber(close)}
+			onclick={(event) => openChamber(close, event)}
+			onauxclick={(event) => openChamber(close, event)}
 		>
 			<PanelsTopLeft size={15} class="text-[#8fbcbb]" /><span class="menu-text">OpenChamber</span>
 			{#if container}<span class="menu-hint" aria-hidden="true"

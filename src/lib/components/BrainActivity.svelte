@@ -5,6 +5,7 @@
 	 * command show in their container, or under "Refused outside granted containers".
 	 * The desktop Brain pane and the mobile Brain tab both use this view.
 	 */
+	import { untrack } from 'svelte';
 	import type { Attachment } from 'svelte/attachments';
 	import { SvelteSet } from 'svelte/reactivity';
 	import {
@@ -60,6 +61,10 @@
 	});
 	/** The group that a container row asked for shows expanded and passes every filter. */
 	const focused = $derived(access.focusRequest?.grantId ?? null);
+	$effect(() => {
+		const id = focused;
+		if (id) untrack(() => collapsed.delete(id));
+	});
 
 	const visible = $derived(
 		activity.groups.filter((group) => {

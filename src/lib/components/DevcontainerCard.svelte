@@ -124,6 +124,8 @@
 						{container}
 						{vscodeSshHost}
 						{serviceProxyEnabled}
+						{servicePorts}
+						{serviceAccess}
 						disabled={Boolean(transition)}
 						onOpenTerminal={openTerminal}
 					/>

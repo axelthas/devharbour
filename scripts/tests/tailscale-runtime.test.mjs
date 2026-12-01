@@ -867,14 +867,18 @@ test('dashboard policy refuses service-origin writes and reads while allowing lo
 			)};`
 		]
 	]);
-	const invoke = (method, headers, path = '/api/containers', valid = true) =>
+	const invoke = (method, headers, path = '/api/containers', valid = true, routeId = path) =>
 		module.handle({
 			event: {
+				route: { id: routeId },
 				url: new URL(path, dashboardOrigin),
 				request: new Request(new URL(path, dashboardOrigin), { method, headers }),
 				cookies: { get: () => (valid ? 'valid' : undefined) }
 			},
-			resolve: () => new Response('allowed', { status: 200 })
+			resolve: () =>
+				new Response('allowed', {
+					headers: { 'content-type': path === '/' ? 'text/html' : 'text/plain' }
+				})
 		});
 	assert.equal((await invoke('POST', { origin: `https://${publicHost}:8400` })).status, 403);
 	assert.equal((await invoke('GET', { origin: `https://${publicHost}:8400` })).status, 403);
@@ -887,4 +891,13 @@ test('dashboard policy refuses service-origin writes and reads while allowing lo
 	assert.equal((await invoke('POST', { origin: dashboardOrigin })).status, 200);
 	assert.equal((await invoke('POST', { origin: dashboardOrigin }, '/login', false)).status, 200);
 	assert.equal((await invoke('GET', {}, '/api/containers', false)).status, 401);
+	const shell = await invoke('GET', {}, '/');
+	assert.equal(shell.headers.get('content-security-policy'), "frame-ancestors 'none'");
+	assert.equal(shell.headers.get('x-frame-options'), 'DENY');
+	const wrapper = await invoke('GET', {}, '/', true, '/api/services/dock/[serviceRef]/[port]');
+	assert.equal(
+		wrapper.headers.get('content-security-policy'),
+		null,
+		'the wrapper applies its own frame policy'
+	);
 });

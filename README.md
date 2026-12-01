@@ -62,6 +62,18 @@ changes that are not in a release yet, select a local build from `main` in setup
 3. Use **Open with** to open a terminal or editor. Use **Services** to open the
    ports the container publishes.
 
+## Switch between services on desktop
+
+With private Tailscale HTTPS configured, **Services → Open in DevHarbour** opens
+an approved service in the main area and adds it to the left dock. Switch back
+with **Home** or the dock. The six most recently used app frames stay loaded.
+Brain and the terminal drawer remain available while you switch.
+
+Use **Open in new tab**, Ctrl/Cmd-click, or middle-click to open an app separately.
+An app that blocks framing or requires an external sign-in can still use this
+path. Without an isolated HTTPS origin, DevHarbour keeps the existing separate
+launch behavior. Phone controls are unchanged.
+
 ## Run more copies of a Compose sandbox
 
 1. In **Local Workspaces**, open the **Sandbox** panel of a repository with a

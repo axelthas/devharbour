@@ -9,6 +9,8 @@ export interface ContainerData {
 	ports: Record<string, string>;
 	/** Published addresses for display; service authorization always re-inspects Docker. */
 	portBindings?: PublishedPortBinding[];
+	/** Stable, server-computed references for TCP services in the desktop dock. */
+	serviceDockRefs?: Record<string, string>;
 	serviceIdentities?: Record<string, ServiceIdentity>;
 	image: string;
 	localWorkspacePath?: string;

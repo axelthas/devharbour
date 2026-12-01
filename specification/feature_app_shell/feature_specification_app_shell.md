@@ -1,6 +1,6 @@
 # Desktop app shell and Brain pane
 
-**Proposed.** Builds on [PR #82](https://github.com/axelthas/devharbour/pull/82).
+Builds on [Service identity and launch](../feature_service_identity/feature_specification_service_identity.md).
 
 ## Purpose and scope
 
@@ -35,8 +35,7 @@ are simulated. The requirements below govern production behavior.
   recovery state. A poll must not attach an old entry to a different service
   just because it got the same host port.
 - On switch, keep the previous compatible app mounted and sized but hidden
-  and out of focus and accessibility navigation. The proposed default cap is
-  six loaded apps per browser tab. At the cap, unload the least recently used
+  and out of focus and accessibility navigation. The cap is six loaded apps per browser tab. At the cap, unload the least recently used
   inactive app, visibly distinguish it from a loaded app, and load it again
   on selection. Unloading or reloading a service is separate from closing a
   terminal or stopping a Brain command.
@@ -65,7 +64,11 @@ are simulated. The requirements below govern production behavior.
 - Embed only validated services that meet the isolated-origin policy in the
   initial release. Do not embed a service on the dashboard's own origin in
   the persistent shell. Preserve upstream frame protections and existing
-  access rules. Do not treat the iframe load event as proof of compatibility.
+  access rules. A same-origin wrapper pins the inner frame to the validated
+  HTTPS origin and does not permit top-level navigation. Do not treat the
+  iframe load event as proof of compatibility. Browsers do not report every
+  cross-origin framing failure to the dashboard, so the app bar always offers
+  a new-tab action when it has a valid destination.
 - If a service cannot be embedded, explain why when known and offer a
   validated new-tab destination when available. Keep the current app visible
   when the operator opens a service in a new tab. A stopped, removed or
@@ -77,9 +80,10 @@ are simulated. The requirements below govern production behavior.
 - The [server viewer resolver](../../src/lib/server/serviceViewer.ts) validates
   route selection and launch targets against live Docker state and the current
   service policy. A route key identifies the service; it is not authorization.
-  Do not put workspace paths, gateway secrets, or origin credentials in shell
-  URLs. Prefer a URL-safe server-issued reference to the resolved identity;
-  otherwise make container-and-port bookmarks explicitly instance-bound.
+  The shell uses `/apps/<service-ref>/<port>`. The server computes the reference
+  from the service override key and, where present, the Compose replica number.
+  It rejects ambiguous references rather than choosing a matching container.
+  Do not put workspace paths, gateway secrets, or origin credentials in shell URLs.
 - Initial page data and subsequent container polling must agree on service
   identity. On recreation, re-resolve the same identity and use the new target
   only after validation. Never restore a stale iframe URL from browser storage.
@@ -94,6 +98,8 @@ Mobile layout changes, cross-origin app rewrites, changes to Docker publishing,
 Brain authorization, a new terminal protocol, and cross-device dock sync.
 
 ## Verification
+
+The [desktop shell browser checks](../../src/lib/testing/app-dock.e2e.ts) use disposable app fixtures and the compiled custom server.
 
 - In the built custom server, open a permitted service from Home, switch to
   another app, then return. Verify the first app's local state and live
