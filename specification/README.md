@@ -13,6 +13,7 @@ work log or a list of implementation steps.
 - [Compose instances](feature_compose_instances/feature_specification_compose_instances.md)
 - [Git ref menu](feature_git_refs/feature_specification_git_refs.md)
 - [Managed Settings and recreation](feature_settings/feature_specification_settings.md)
+- [Service identity and launch](feature_service_identity/feature_specification_service_identity.md) (proposed)
 - [Terminal engine switcher](feature_terminal_engines/feature_specification_terminal_engines.md)
 
 Use the [project README](../README.md) for operator instructions, the
