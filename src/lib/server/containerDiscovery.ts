@@ -3,14 +3,15 @@ import {
 	resolveServiceIdentity,
 	serviceOverrideKey
 } from './serviceIdentities';
-import { resolveServicePorts } from './serviceGatewayRuntime';
+import { parseServiceProxyPorts, resolveServicePorts } from './serviceGatewayRuntime';
 import { basename } from 'node:path';
 import docker from './docker';
 import { resolveContainerWorkspaceFolder } from './workspaces';
 import { resolveNetworkPresets, resolveRemoteUser } from './devcontainerMetadata';
 import { containerNetworks } from './networkData';
 import { publishedBindings } from './publishedBindings';
-import { isImageTag, parseImageReference, SANDBOX_TAG_LABEL } from '$lib/imageReference';
+import { isImageTag, SANDBOX_TAG_LABEL } from '$lib/imageReference';
+import { isDevcontainer as classifyDevcontainer } from '$lib/devcontainerIdentity';
 import type { ContainerData } from '$lib/types';
 
 function cleanProjectName(rawName: string): string {
@@ -23,12 +24,6 @@ function cleanProjectName(rawName: string): string {
 		.replace(/-[a-f0-9]{64}$/, '');
 }
 
-/** Recognize generated image names when the container has no configuration label. */
-function matchesDevcontainerImage(image: string): boolean {
-	const { repository } = parseImageReference(image);
-	return /^(?:vsc|jb)-.+-uid$/.test(repository.slice(repository.lastIndexOf('/') + 1));
-}
-
 /** Read devcontainers and Docker services from the daemon for initial load and polling. */
 export async function listDashboardContainers(): Promise<ContainerData[]> {
 	const [rawContainers, overrides] = await Promise.all([
@@ -39,8 +34,10 @@ export async function listDashboardContainers(): Promise<ContainerData[]> {
 		})
 	]);
 	let policy: ReturnType<typeof resolveServicePorts> = {};
+	let explicitPolicy: ReturnType<typeof resolveServicePorts> = {};
 	try {
 		policy = resolveServicePorts();
+		explicitPolicy = parseServiceProxyPorts(process.env.SERVICE_PROXY_PORTS);
 	} catch {
 		/* Invalid policy must not hide containers. */
 	}
@@ -103,8 +100,7 @@ export async function listDashboardContainers(): Promise<ContainerData[]> {
 		);
 
 		const devcontainerConfigFile = labels['devcontainer.config_file'];
-		const isDevcontainer =
-			Boolean(devcontainerConfigFile?.trim()) || matchesDevcontainerImage(image);
+		const isDevcontainer = classifyDevcontainer(labels, image);
 		// Host-network services listen directly on the host without Docker port mappings.
 		const usesHostNetwork = c.HostConfig?.NetworkMode === 'host';
 		if (!isDevcontainer && !usesHostNetwork && Object.keys(ports).length === 0 && !composeProject)
@@ -120,10 +116,36 @@ export async function listDashboardContainers(): Promise<ContainerData[]> {
 			portBindings.flatMap(({ containerPort, protocol }) => {
 				const identity =
 					protocol === 'tcp' &&
-					resolveServiceIdentity(overrides, labels, rawName, containerPort, policy[containerPort]);
+					resolveServiceIdentity(
+						overrides,
+						labels,
+						rawName,
+						containerPort,
+						isDevcontainer ? (explicitPolicy[containerPort] ?? 'http') : policy[containerPort]
+					);
 				return identity ? [[containerPort, identity]] : [];
 			})
 		);
+
+		// Explicit policy blocks a port; saved/project settings otherwise precede the HTTP default.
+		const serviceAppProtocols = isDevcontainer
+			? Object.fromEntries(
+					portBindings.flatMap(({ containerPort, protocol }) =>
+						protocol !== 'tcp'
+							? []
+							: [
+									[
+										containerPort,
+										explicitPolicy[containerPort] === 'off'
+											? 'off'
+											: (serviceIdentities[containerPort]?.protocol ??
+												explicitPolicy[containerPort] ??
+												'http')
+									]
+								]
+					)
+				)
+			: undefined;
 
 		// A Compose replica shares service configuration, but opens in its own dock slot.
 		const replica = labels['com.docker.compose.container-number'];
@@ -144,6 +166,7 @@ export async function listDashboardContainers(): Promise<ContainerData[]> {
 			ports,
 			portBindings,
 			serviceDockRefs,
+			...(serviceAppProtocols ? { serviceAppProtocols } : {}),
 			...(Object.keys(serviceIdentities).length ? { serviceIdentities } : {}),
 			image,
 			localWorkspacePath,

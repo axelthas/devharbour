@@ -67,12 +67,15 @@ export function serviceActions(
 	hostname: string,
 	identity = container.serviceIdentities?.[port]
 ) {
-	const protocol = identity?.protocol ?? policy[port];
+	const protocol = container.isDevcontainer
+		? (container.serviceAppProtocols?.[port] ?? identity?.protocol ?? 'http')
+		: (identity?.protocol ?? policy[port]);
 	if (container.state !== 'running' || (protocol !== 'http' && protocol !== 'https')) return {};
 	const rawDirect = directServiceUrl(container, port, hostname, protocol, identity?.path);
 	const eligible =
 		access === 'https'
-			? policy[port] !== 'off' && (Boolean(identity?.allowInViewer) || Boolean(policy[port]))
+			? policy[port] !== 'off' &&
+				(container.isDevcontainer || Boolean(identity?.allowInViewer) || Boolean(policy[port]))
 			: access === 'gateway' &&
 				Boolean(policy[port] && policy[port] !== 'off') &&
 				embedProfile(port).mode === 'prefix';

@@ -1,38 +1,22 @@
 <script lang="ts">
 	import { onDestroy } from 'svelte';
-	import { Loader2, Play } from 'lucide-svelte';
+	import { Loader2 } from 'lucide-svelte';
 	import type { ContainerData } from '$lib/types';
 	import { ContainerActions, TRANSITION_LABELS } from '$lib/containerActions.svelte';
-	import ServiceButton from './ServiceButton.svelte';
-	import SandboxServicesMenu from './SandboxServicesMenu.svelte';
-	import type { ServiceAccess, ServicePortPolicy } from '$lib/types';
-	import OpenWithMenu from './OpenWithMenu.svelte';
-	import ContainerMoreMenu from './ContainerMoreMenu.svelte';
+	import DevcontainerControls from './DevcontainerControls.svelte';
 	import BrainAccessButton from './BrainAccessButton.svelte';
 	import { NetworkActions } from '$lib/networkActions.svelte';
 
 	interface Props {
 		container: ContainerData;
 		vscodeSshHost?: string;
-		serviceProxyEnabled?: boolean;
-		servicePorts?: ServicePortPolicy;
-		serviceAccess?: ServiceAccess;
 		onRefresh: () => Promise<void>;
 		onOpenTerminal?: (id: string, command: string, name: string, cwd: string) => void;
 		/** Open the network drawer for this container */
 		onConnectNetwork?: (container: ContainerData, network?: string, seatIp?: string) => void;
 	}
 
-	let {
-		container,
-		vscodeSshHost,
-		serviceProxyEnabled,
-		servicePorts,
-		serviceAccess,
-		onRefresh,
-		onOpenTerminal,
-		onConnectNetwork
-	}: Props = $props();
+	let { container, vscodeSshHost, onRefresh, onOpenTerminal, onConnectNetwork }: Props = $props();
 
 	// Lifecycle requests and rebuild polling; disposing never cancels a server-side rebuild.
 	const actions = new ContainerActions(() => ({
@@ -49,8 +33,6 @@
 	const transition = $derived(
 		actions.loadingAction ? TRANSITION_LABELS[actions.loadingAction] : ''
 	);
-	const openTerminal = (id: string, command: string, name: string, cwd: string) =>
-		onOpenTerminal?.(id, command, name, cwd);
 </script>
 
 <div
@@ -103,40 +85,14 @@
 						<Loader2 size={12} class="animate-spin" />
 						{transition}…
 					</span>
-				{:else if !isRunning}
-					<button
-						type="button"
-						onclick={() => void actions.run('start')}
-						class="flex items-center gap-1 rounded-lg px-2 py-1 text-xs font-medium whitespace-nowrap text-[#a3be8c] transition-colors hover:bg-[#e5e9f0] dark:hover:bg-[#434c5e]"
-					>
-						<Play size={12} class="fill-current" />
-						Start
-					</button>
 				{/if}
-				{#if !transition}
-					<BrainAccessButton {container} />
-				{/if}
-				<div
-					class="flex items-center rounded-xl border border-[#d8dee9] bg-[#eceff4] p-1 shadow-sm dark:border-[#434c5e] dark:bg-[#2e3440]"
-				>
-					<OpenWithMenu
-						path={container.localWorkspacePath ?? ''}
-						{container}
-						{vscodeSshHost}
-						{serviceProxyEnabled}
-						{servicePorts}
-						{serviceAccess}
-						disabled={Boolean(transition)}
-						onOpenTerminal={openTerminal}
-					/>
-					<div class="mx-0.5 h-4 w-px shrink-0 bg-[#d8dee9] dark:bg-[#434c5e]"></div>
-					<ContainerMoreMenu
-						{container}
-						{actions}
-						onConnectNetwork={onConnectNetwork ? connectThis : undefined}
-						onDisconnectNetwork={(network) => void networkActions.disconnect(network)}
-					/>
-				</div>
+				{#if !transition}<BrainAccessButton {container} />{/if}
+				<DevcontainerControls
+					{container}
+					{actions}
+					{vscodeSshHost}
+					onConnectNetwork={onConnectNetwork ? connectThis : undefined}
+				/>
 			</div>
 			{#if actions.actionError}
 				<p role="alert" class="max-w-64 text-xs text-[#bf616a]">{actions.actionError}</p>
@@ -144,37 +100,6 @@
 			{#if networkActions.failure}
 				<p role="alert" class="max-w-64 text-xs text-[#bf616a]">{networkActions.failure}</p>
 			{/if}
-		</div>
-	</div>
-
-	<!-- Card Services Grid: cards have room, so services stay one click away. -->
-	<div class="flex-grow p-5">
-		{#if Object.keys(container.ports).length}<div class="mb-2">
-				<SandboxServicesMenu
-					{container}
-					{servicePorts}
-					{serviceAccess}
-					onSaved={() => void onRefresh()}
-				/>
-			</div>{/if}
-		<div class="grid grid-cols-2 gap-3">
-			{#each Object.entries(container.ports) as [containerPort, hostPort] (containerPort)}
-				<ServiceButton
-					{containerPort}
-					{hostPort}
-					running={isRunning}
-					variant="card"
-					containerName={container.name}
-					projectName={container.projectName}
-					workspacePath={container.localWorkspacePath}
-					allPorts={container.ports}
-					containerId={container.id}
-					{serviceProxyEnabled}
-					{servicePorts}
-					{serviceAccess}
-					{container}
-				/>
-			{/each}
 		</div>
 	</div>
 </div>

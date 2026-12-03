@@ -12,6 +12,8 @@ export interface ContainerData {
 	/** Stable, server-computed references for TCP services in the desktop dock. */
 	serviceDockRefs?: Record<string, string>;
 	serviceIdentities?: Record<string, ServiceIdentity>;
+	/** Effective upstream protocol of published devcontainer apps. */
+	serviceAppProtocols?: Record<string, 'http' | 'https' | 'off'>;
 	image: string;
 	localWorkspacePath?: string;
 	/** Absolute host path of the devcontainer.json the container was built from */

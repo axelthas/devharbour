@@ -41,16 +41,15 @@ describe('Rebuild and restart', () => {
 	it.each([
 		['grid', DevcontainerCard],
 		['list', DevcontainerRow]
-	] as const)('is available in the %s view container menu', async (_name, Component) => {
+	] as const)('is visible in the %s view container controls', async (_name, Component) => {
 		mounted.push(
 			mount(Component, {
 				target: target(),
 				props: { container, onRefresh: async () => {} }
 			})
 		);
-		await page.getByRole('button', { name: 'Container actions: fixture' }).click();
 		await expect
-			.element(page.getByRole('menuitem', { name: 'Rebuild and restart…' }))
+			.element(page.getByRole('button', { name: 'Rebuild and restart fixture' }))
 			.toBeEnabled();
 	});
 
@@ -194,7 +193,7 @@ describe('Rebuild and restart', () => {
 		await expect.element(page.getByRole('button', { name: 'Rebuild and restart' })).toBeDisabled();
 	});
 
-	it('disables rebuilding in the container menu when the configuration label is absent', async () => {
+	it('disables the visible rebuild control when the configuration label is absent', async () => {
 		mounted.push(
 			mount(DevcontainerRow, {
 				target: target(),
@@ -204,9 +203,8 @@ describe('Rebuild and restart', () => {
 				}
 			})
 		);
-		await page.getByRole('button', { name: 'Container actions: fixture' }).click();
 		await expect
-			.element(page.getByRole('menuitem', { name: 'Rebuild and restart…' }))
+			.element(page.getByRole('button', { name: 'Rebuild and restart fixture' }))
 			.toBeDisabled();
 	});
 

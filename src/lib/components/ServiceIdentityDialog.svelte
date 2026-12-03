@@ -37,7 +37,7 @@
 	onMount(() => {
 		settings = {
 			name: serviceGraphic(port, initial).name,
-			protocol: policy[port] ?? 'http',
+			protocol: container.serviceAppProtocols?.[port] ?? policy[port] ?? 'http',
 			app: 'web',
 			path: '/',
 			launch: 'viewer',
@@ -95,7 +95,9 @@
 		<div class="flex items-center gap-3">
 			<Icon size={24} class={preview.accent} />
 			<div>
-				<h2 id={`${uid}-title`} class="text-lg font-bold">Configure service</h2>
+				<h2 id={`${uid}-title`} class="text-lg font-bold">
+					{container.isDevcontainer ? 'Configure app' : 'Configure service'}
+				</h2>
 				<p class="text-sm">
 					{container.composeService ?? container.projectName} · {port}{container.ports[port]
 						? ` → ${container.ports[port]}`
@@ -140,11 +142,20 @@
 					></select
 				></label
 			>
-			<label class="flex items-start gap-2 text-sm"
-				><input class="mt-0.5 rounded" type="checkbox" bind:checked={settings.allowInViewer} /><span
-					>Allow this service in DevHarbour’s Tailscale viewer. Only enable for an app you trust.</span
-				></label
-			>
+			{#if !container.isDevcontainer}
+				<label class="flex items-start gap-2 text-sm"
+					><input
+						class="mt-0.5 rounded"
+						type="checkbox"
+						bind:checked={settings.allowInViewer}
+					/><span
+						>Allow this service in DevHarbour’s Tailscale viewer. Only enable for an app you trust.</span
+					></label
+				>
+			{:else}<p class="text-xs">
+					Protocol is between DevHarbour and the app. In-app viewing requires an isolated HTTPS
+					service origin.
+				</p>{/if}
 		{/if}
 		<p class="text-xs">
 			Saved on this DevHarbour instance. Container rebuilds keep this setting when the service

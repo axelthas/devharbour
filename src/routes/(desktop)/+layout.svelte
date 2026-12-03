@@ -4,7 +4,6 @@
 		Moon,
 		Box,
 		Cpu,
-		Power,
 		Server,
 		LayoutGrid,
 		List,
@@ -18,7 +17,9 @@
 		ExternalLink,
 		RotateCw,
 		X,
-		Terminal
+		Terminal,
+		Settings2,
+		ChevronRight
 	} from 'lucide-svelte';
 	import { resolve } from '$app/paths';
 	import { goto } from '$app/navigation';
@@ -54,6 +55,10 @@
 	import LocalWorkspaces from '$lib/components/LocalWorkspaces.svelte';
 	import BootstrapModal from '$lib/components/BootstrapModal.svelte';
 	import TerminalManager from '$lib/components/TerminalManager.svelte';
+	import TerminalTab from '$lib/components/TerminalTab.svelte';
+	import ServiceIdentityDialog from '$lib/components/ServiceIdentityDialog.svelte';
+	import { containerShellCommand, containerOpenCodeCommand } from '$lib/containerOpenTargets';
+	import { generateId } from '$lib';
 	import RequestError from '$lib/components/RequestError.svelte';
 	import NetworkDrawer from '$lib/components/NetworkDrawer.svelte';
 	import BrainPane from '$lib/components/BrainPane.svelte';
@@ -102,7 +107,20 @@
 	const dock = new AppDock();
 	const selected = $derived(dockService(page.params.serviceRef, page.params.port));
 	const appRoute = $derived(page.route.id === '/(desktop)/apps/[serviceRef]/[port]');
+	const terminalRoute = $derived(page.route.id === '/(desktop)/containers/[id]/[app]');
+	const inApp = $derived(appRoute || terminalRoute);
+	const terminalContainer = $derived(
+		terminalRoute
+			? containers.find((c) => c.isDevcontainer && c.id === page.params.id && c.state === 'running')
+			: undefined
+	);
+	const terminalKind = $derived(
+		terminalRoute && (page.params.app === 'terminal' || page.params.app === 'opencode')
+			? page.params.app
+			: undefined
+	);
 	const selectedContainer = $derived(selected ? dockContainer(containers, selected) : undefined);
+	const activeContainer = $derived(appRoute ? selectedContainer : terminalContainer);
 	const selectedRevision = $derived(selected ? dockRevision(selectedContainer, selected.port) : '');
 	const selectedFrame = $derived(
 		dock.frames.find((frame) => frame.key === selected?.ref && frame.revision === selectedRevision)
@@ -123,15 +141,14 @@
 	);
 	let reload = $state(0);
 	let previousReload = 0;
-	let appHeaderHeight = $state(48);
-	let dockExpanded = $state(false);
+	let dockExpanded = $state(true);
+	let configureApp = $state(false);
 
 	const appHref = ({ ref, port }: DockService) =>
 		resolve('/(desktop)/apps/[serviceRef]/[port]', { serviceRef: ref, port });
 	const appEndpoint = ({ ref, port }: DockService) =>
 		resolve('/api/services/dock/[serviceRef]/[port]', { serviceRef: ref, port });
-	if (untrack(() => data.serviceAccess) === 'https')
-		provideDockLaunch((service) => void goto(appHref(service), { noScroll: true }));
+	provideDockLaunch((service) => void goto(appHref(service), { noScroll: true }));
 
 	$effect(() => {
 		const service = selected;
@@ -158,9 +175,10 @@
 		return url.startsWith('/service?') ? resolve(url as `/service?${string}`) : url;
 	}
 
-	/** Modifier clicks use the service destination, not a second dashboard shell. */
+	/** Modifier clicks and explicit direct preferences use the service destination. */
 	function dockNewTab(event: MouseEvent, service: DockService, container?: ContainerData) {
-		if (!requestsNewTab(event)) return;
+		if (!requestsNewTab(event) && container?.serviceIdentities?.[service.port]?.launch !== 'direct')
+			return;
 		event.preventDefault();
 		if (!container || dock.expired || data.servicePorts[service.port] === 'off') return;
 		const routes = serviceActions(
@@ -177,16 +195,144 @@
 	const dockGroups = $derived.by(() => {
 		const groups = new SvelteMap<
 			string,
-			{ name: string; entries: { service: DockService; container?: ContainerData }[] }
+			{
+				name: string;
+				entries: { service: DockService; container: ContainerData }[];
+				container?: ContainerData;
+			}
 		>();
+		for (const container of containers.filter((c) => c.isDevcontainer && c.state === 'running')) {
+			const entries = Object.entries(container.serviceDockRefs ?? {})
+				.flatMap(([port, ref]) => {
+					const service = dockService(ref, port);
+					if (
+						!service ||
+						container.serviceAppProtocols?.[port] === 'off' ||
+						container.serviceIdentities?.[port]?.protocol === 'off' ||
+						data.servicePorts[port] === 'off'
+					)
+						return [];
+					return [{ service, container }];
+				})
+				.sort((a, b) => Number(a.service.port) - Number(b.service.port));
+			groups.set(container.id, { name: container.projectName, entries, container });
+		}
+		// Keep explicitly opened non-devcontainer services from the previous dock.
 		for (const service of dock.entries) {
 			const container = dockContainer(containers, service);
-			const key = container?.id ?? 'unavailable';
-			if (!groups.has(key))
-				groups.set(key, { name: container?.projectName ?? 'Unavailable', entries: [] });
-			groups.get(key)?.entries.push({ service, container });
+			if (!container || container.isDevcontainer) continue;
+			if (!groups.has(container.id))
+				groups.set(container.id, { name: container.projectName, entries: [] });
+			groups.get(container.id)?.entries.push({ service, container });
 		}
 		return [...groups.entries()];
+	});
+	const expandedGroups = new SvelteSet<string>();
+	const toolAvailability = new SvelteMap<string, boolean>();
+	const toolRequests = new SvelteSet<string>();
+	const toolChecked = new SvelteMap<string, number>();
+	/** Refresh capabilities at most once per minute, only for live devcontainers. */
+	async function refreshToolAvailability() {
+		for (const container of containers.filter((c) => c.isDevcontainer && c.state === 'running')) {
+			if (toolRequests.has(container.id) || (toolChecked.get(container.id) ?? 0) > Date.now())
+				continue;
+			toolChecked.set(container.id, Date.now() + 60_000);
+			toolRequests.add(container.id);
+			void requestJson<{ opencode: boolean }>(`/api/containers/${container.id}/apps`)
+				.then((result) => toolAvailability.set(container.id, result.opencode))
+				.catch(() => {
+					toolAvailability.set(container.id, false);
+					toolChecked.set(container.id, Date.now() + 10_000);
+				})
+				.finally(() => toolRequests.delete(container.id));
+		}
+	}
+	$effect(() => {
+		const snapshot = containers
+			.filter((c) => c.isDevcontainer && c.state === 'running')
+			.map((c) => c.id)
+			.join(',');
+		untrack(() => {
+			if (snapshot) void refreshToolAvailability();
+		});
+	});
+	$effect(() => {
+		const timer = setInterval(() => void refreshToolAvailability(), 60_000);
+		return () => clearInterval(timer);
+	});
+	$effect(() => {
+		const id = activeContainer?.id;
+		if (id) untrack(() => expandedGroups.add(id));
+	});
+	function toggleGroup(id: string) {
+		if (expandedGroups.has(id)) expandedGroups.delete(id);
+		else expandedGroups.add(id);
+	}
+	function terminalHref(container: ContainerData, app: 'terminal' | 'opencode') {
+		return resolve('/(desktop)/containers/[id]/[app]', { id: container.id, app });
+	}
+	type AppTerminal = {
+		key: string;
+		sessionId: string;
+		name?: string;
+		command?: string;
+		cwd?: string;
+		containerId: string;
+		kind: 'terminal' | 'opencode';
+		exited?: boolean;
+	};
+	let appTerminals = $state<AppTerminal[]>([]);
+	const terminalKey = $derived(
+		terminalContainer && terminalKind ? `${terminalContainer.id}:${terminalKind}` : ''
+	);
+	const activeTerminal = $derived(appTerminals.find((slot) => slot.key === terminalKey));
+	/** Open a slot or restore its existing session without replaying a missing command. */
+	function openTerminalSlot(
+		container: ContainerData,
+		kind: 'terminal' | 'opencode',
+		fresh = false
+	) {
+		const key = `${container.id}:${kind}`;
+		if (!fresh && appTerminals.some((slot) => slot.key === key)) return;
+		const command =
+			kind === 'terminal' ? containerShellCommand(container) : containerOpenCodeCommand(container);
+		if (!command || (kind === 'opencode' && toolAvailability.get(container.id) !== true)) return;
+		const storageKey = `devharbour-app-terminal:${key}`;
+		if (fresh) sessionStorage.removeItem(storageKey);
+		const previous = sessionStorage.getItem(storageKey);
+		const sessionId = previous || generateId();
+		if (!previous) sessionStorage.setItem(storageKey, sessionId);
+		appTerminals = [
+			...appTerminals.filter((slot) => slot.key !== key),
+			{
+				key,
+				sessionId,
+				containerId: container.id,
+				kind,
+				...(previous
+					? {}
+					: {
+							command,
+							name: `${container.projectName} · ${kind === 'terminal' ? 'Terminal' : 'OpenCode TUI'}`,
+							cwd: container.localWorkspacePath ?? data.workspaceRoot
+						})
+			}
+		];
+	}
+	$effect(() => {
+		const container = terminalContainer;
+		const kind = terminalKind;
+		const available = container && kind === 'opencode' ? toolAvailability.get(container.id) : true;
+		if (container && kind && available) untrack(() => openTerminalSlot(container, kind));
+	});
+
+	$effect(() => {
+		const live = new Set(
+			containers.filter((c) => c.isDevcontainer && c.state === 'running').map((c) => c.id)
+		);
+		untrack(() => {
+			appTerminals = appTerminals.filter((slot) => live.has(slot.containerId));
+		});
 	});
 
 	const THEME_KEY = 'devcontainer-dashboard-theme';
@@ -463,8 +609,8 @@
 	let brainWidth = $state(1 / 3);
 	let followApp = $state(true);
 	const followedGrant = $derived(
-		followApp && brainPaneOpen && selectedContainer
-			? brainAccess.grantFor(selectedContainer.id)?.id
+		followApp && brainPaneOpen && activeContainer
+			? brainAccess.grantFor(activeContainer.id)?.id
 			: undefined
 	);
 	$effect(() => {
@@ -594,6 +740,16 @@
 		revision: number
 	) {
 		if (poll !== terminalPoll || revision !== terminalRevision) return;
+		// App terminals own their viewers in the main area, never in the drawer.
+		const appSessionIds = new SvelteSet<string>();
+		for (let i = 0; i < sessionStorage.length; i++) {
+			const key = sessionStorage.key(i);
+			if (key?.startsWith('devharbour-app-terminal:')) {
+				const id = sessionStorage.getItem(key);
+				if (id) appSessionIds.add(id);
+			}
+		}
+		serverSessions = serverSessions.filter((session) => !appSessionIds.has(session.id));
 		const serverIds = new SvelteSet(serverSessions.map((s) => s.id));
 		const localIds = new SvelteSet(terminalSessions.map((s) => s.id));
 
@@ -666,7 +822,7 @@
 					href={resolve('/')}
 					class="dock-control"
 					aria-label="Home"
-					aria-current={!appRoute ? 'page' : undefined}
+					aria-current={!inApp ? 'page' : undefined}
 					title="Home"
 					data-sveltekit-noscroll
 					><House size={19} />{#if dockExpanded}<span>Home</span>{/if}</a
@@ -677,31 +833,64 @@
 							aria-label={group.name}
 							class="space-y-1 border-t border-[#d8dee9] py-2 dark:border-[#434c5e]"
 						>
-							{#if dockExpanded}<p class="truncate px-1 text-xs opacity-70">{group.name}</p>{/if}
-							{#each group.entries as { service, container } (service.ref)}
-								{@const graphic = serviceGraphic(
-									service.port,
-									container?.serviceIdentities?.[service.port]
-								)}
-								{@const loaded = dock.frames.some((frame) => frame.key === service.ref)}
-								<a
-									href={appHref(service)}
-									class="dock-control"
-									data-sveltekit-noscroll
-									aria-current={selected?.ref === service.ref ? 'page' : undefined}
-									aria-label={graphic.name}
-									title={`${graphic.name} · ${container?.projectName ?? 'unavailable'} · ${loaded ? 'loaded' : 'not loaded'}`}
-									onclick={(event) => dockNewTab(event, service, container)}
-									onauxclick={(event) => dockNewTab(event, service, container)}
-								>
-									<graphic.icon size={19} class={graphic.accent} />
-									{#if dockExpanded}<span class="truncate">{graphic.name}</span>{/if}
-									{#if loaded}<span
-											aria-hidden="true"
-											class="absolute right-1 bottom-1 size-1.5 rounded-full bg-[#a3be8c]"
-										></span>{/if}
-								</a>
-							{/each}
+							<button
+								type="button"
+								class="dock-control"
+								aria-expanded={expandedGroups.has(key)}
+								aria-label={`Apps in ${group.name}`}
+								title={group.name}
+								onclick={() => toggleGroup(key)}
+							>
+								<ChevronRight size={17} class={expandedGroups.has(key) ? 'rotate-90' : ''} />
+								{#if dockExpanded}<span class="truncate font-semibold">{group.name}</span>{/if}
+							</button>
+							{#if expandedGroups.has(key)}
+								{#if group.container}
+									<a
+										href={terminalHref(group.container, 'terminal')}
+										class="dock-control"
+										aria-label={`Terminal: ${group.name}`}
+										title={`Terminal · ${group.name}`}
+										aria-current={terminalKey === `${key}:terminal` ? 'page' : undefined}
+										data-sveltekit-noscroll
+										><Terminal size={17} />{#if dockExpanded}<span>Terminal</span>{/if}</a
+									>
+									{#if toolAvailability.get(key)}<a
+											href={terminalHref(group.container, 'opencode')}
+											class="dock-control"
+											aria-label={`OpenCode TUI: ${group.name}`}
+											title={`OpenCode TUI · ${group.name}`}
+											aria-current={terminalKey === `${key}:opencode` ? 'page' : undefined}
+											data-sveltekit-noscroll
+											><Terminal size={17} />{#if dockExpanded}<span>OpenCode TUI</span>{/if}</a
+										>{/if}
+								{/if}
+								{#each group.entries as { service, container } (service.ref)}
+									{@const graphic = serviceGraphic(
+										service.port,
+										container.serviceIdentities?.[service.port]
+									)}
+									{@const loaded = dock.frames.some((frame) => frame.key === service.ref)}
+									<a
+										href={appHref(service)}
+										class="dock-control"
+										data-sveltekit-noscroll
+										aria-current={selected?.ref === service.ref ? 'page' : undefined}
+										aria-label={`${graphic.name}: ${group.name}`}
+										title={`${graphic.name} · ${group.name} · ${service.port} · ${loaded ? 'loaded' : 'not loaded'}`}
+										onclick={(event) => dockNewTab(event, service, container)}
+										onauxclick={(event) => dockNewTab(event, service, container)}
+									>
+										<graphic.icon size={17} class={graphic.accent} />{#if dockExpanded}<span
+												class="min-w-0 flex-1 truncate">{graphic.name}</span
+											><span class="text-xs opacity-60">{service.port}</span>{/if}
+										{#if loaded}<span
+												aria-hidden="true"
+												class="absolute right-1 bottom-1 size-1.5 rounded-full bg-[#a3be8c]"
+											></span>{/if}
+									</a>
+								{/each}
+							{/if}
 						</section>
 					{/each}
 				</div>
@@ -731,458 +920,481 @@
 					<Terminal size={19} />{#if dockExpanded}<span>Terminals</span>{/if}
 				</button>
 			</nav>
-			<div class="relative flex min-w-0 flex-1">
-				<div class="relative min-w-0 flex-1">
-					<div
-						class="absolute inset-0 overflow-auto {appRoute ? 'pointer-events-none invisible' : ''}"
-						inert={appRoute}
-					>
-						<!-- Header -->
-						<header
-							class="sticky top-0 z-10 border-b border-[#d8dee9] bg-[#e5e9f0] transition-colors duration-300 dark:border-[#434c5e] dark:bg-[#3b4252]"
+			<div class="flex min-w-0 flex-1 flex-col">
+				<header
+					aria-label="App header"
+					class="flex h-14 shrink-0 items-center gap-1 overflow-hidden border-b border-[#d8dee9] bg-[#e5e9f0] px-3 dark:border-[#434c5e] dark:bg-[#3b4252]"
+				>
+					{#if appRoute && selected}
+						{@const graphic = serviceGraphic(
+							selected.port,
+							selectedContainer?.serviceIdentities?.[selected.port]
+						)}
+						<graphic.icon size={19} class={graphic.accent} />
+						<div class="min-w-0">
+							<h1 class="truncate font-semibold">{graphic.name}</h1>
+							<p class="truncate text-xs opacity-70">
+								{selectedContainer?.projectName ?? 'Unavailable'} · {selected.port}
+							</p>
+						</div>
+					{:else if terminalRoute}
+						<Terminal size={19} />
+						<div class="min-w-0">
+							<h1 class="truncate font-semibold">
+								{terminalKind === 'opencode' ? 'OpenCode TUI' : 'Terminal'}
+							</h1>
+							<p class="truncate text-xs opacity-70">
+								{terminalContainer?.projectName ?? 'Unavailable'}
+							</p>
+						</div>
+					{:else}
+						<House size={19} />
+						<div class="min-w-0">
+							<h1 class="font-semibold">Home</h1>
+							<p class="text-xs opacity-70">All development environments</p>
+						</div>
+						<span class="hidden rounded-full bg-[#a3be8c]/20 px-2 py-1 text-xs xl:inline"
+							>{runningCount} Running</span
+						><span class="hidden rounded-full bg-[#bf616a]/20 px-2 py-1 text-xs xl:inline"
+							>{stoppedCount} Stopped</span
 						>
-							<div class="dashboard-header-grid">
-								<!-- Logo & Title -->
-								<div class="flex items-center gap-3">
-									<img
-										src={brandIcon}
-										alt=""
-										aria-hidden="true"
-										width="48"
-										height="48"
-										class="shrink-0"
-									/>
-									<div>
-										<h1 class="text-xl leading-tight font-bold text-[#2e3440] dark:text-[#eceff4]">
-											<span>Dev</span><span class="text-[#5e81ac] dark:text-[#88c0d0]">Harbour</span
-											>
-										</h1>
-										<p class="text-xs font-medium text-[#4c566a] dark:text-[#d8dee9]/70">
-											Your development environments, together.
-										</p>
-									</div>
-								</div>
-
-								<div class="dashboard-header-pills">
-									<!-- Quick stats -->
-									<div class="flex gap-3 text-sm font-medium">
-										<div
-											class="flex items-center gap-1.5 rounded-full border border-[#a3be8c]/20 bg-[#a3be8c]/10 px-3 py-1.5 text-[#a3be8c]"
-										>
-											<Power size={16} />
-											<span>{runningCount} Running</span>
-										</div>
-										<div
-											class="flex items-center gap-1.5 rounded-full border border-[#bf616a]/20 bg-[#bf616a]/10 px-3 py-1.5 text-[#bf616a]"
-										>
-											<Power size={16} />
-											<span>{stoppedCount} Stopped</span>
-										</div>
-									</div>
-
-									<!-- Brain split view toggle: shown once Brain status is known -->
-									{#if brainAccess.status}
-										{@const grants = brainAccess.status.grants.length}
-										<button
-											type="button"
-											aria-pressed={brainPaneOpen}
-											onclick={() => (brainPaneOpen = !brainPaneOpen)}
-											title={brainPaneOpen ? 'Hide the Brain pane' : 'Show what Brain does'}
-											class="flex items-center gap-1.5 rounded-full border px-3 py-1.5 text-sm font-medium transition-colors {brainPaneOpen
-												? 'border-[#b48ead] bg-[#b48ead] text-[#2e3440]'
-												: 'border-[#b48ead]/40 bg-[#b48ead]/10 text-[#b48ead] hover:bg-[#b48ead]/20'}"
-										>
-											<BrainCircuit size={16} />
-											<span
-												>{brainAccess.status.enabled
-													? `Brain · ${grants} ${grants === 1 ? 'grant' : 'grants'}`
-													: 'Brain disabled'}</span
-											>
-										</button>
-									{/if}
-								</div>
-								<div class="dashboard-header-controls">
-									<!-- SSH host for VS Code remote connections -->
-									<div
-										class="flex items-center gap-1.5 rounded-lg border border-[#d8dee9] bg-[#eceff4] px-3 py-1.5 dark:border-[#434c5e] dark:bg-[#2e3440]"
-										title="SSH host for VS Code remote connections"
-									>
-										<Server size={14} class="shrink-0 text-[#4c566a] dark:text-[#d8dee9]/50" />
-										<input
-											type="text"
-											placeholder="SSH host"
-											bind:value={vscodeSshHost}
-											class="w-36 border-none bg-transparent text-xs text-[#4c566a] placeholder-[#4c566a]/50 outline-none dark:text-[#d8dee9]/70 dark:placeholder-[#d8dee9]/30"
-										/>
-									</div>
-
-									<!-- Theme toggle -->
-									<button
-										onclick={() => (dark = !dark)}
-										class="rounded-full border border-[#d8dee9] bg-[#eceff4] p-2 text-[#4c566a] transition-opacity hover:opacity-80 dark:border-[#434c5e] dark:bg-[#2e3440] dark:text-[#ebcb8b]"
-										title="Toggle theme"
-									>
-										{#if dark}
-											<Sun size={20} />
-										{:else}
-											<Moon size={20} />
-										{/if}
-									</button>
-
-									<!-- Phones open the mobile interface by default; this returns there after a switch. -->
-									<!-- eslint-disable svelte/no-navigation-without-resolve -- the href is already resolved -->
-									<a
-										href={`${resolve('/interface')}?use=mobile`}
-										class="rounded-full border border-[#d8dee9] bg-[#eceff4] p-2 text-[#4c566a] transition-opacity hover:opacity-80 dark:border-[#434c5e] dark:bg-[#2e3440] dark:text-[#d8dee9]"
-										title="Phone layout"
-										aria-label="Phone layout"
-									>
-										<Smartphone size={20} />
-									</a>
-									<!-- eslint-enable svelte/no-navigation-without-resolve -->
-
-									<a
-										href={resolve('/settings')}
-										aria-label="Settings"
-										title="Settings"
-										class="rounded-full border border-[#d8dee9] bg-[#eceff4] p-2 text-[#4c566a] transition-opacity hover:opacity-80 dark:border-[#434c5e] dark:bg-[#2e3440] dark:text-[#d8dee9]"
-										><Settings size={20} /></a
-									>
-
-									<form method="POST" action="/logout">
-										<button
-											type="submit"
-											class="rounded-full border border-[#d8dee9] bg-[#eceff4] p-2 text-[#4c566a] transition-opacity hover:opacity-80 dark:border-[#434c5e] dark:bg-[#2e3440] dark:text-[#d8dee9]"
-											title="Sign out"
-											aria-label="Sign out"
-										>
-											<LogOut size={20} />
-										</button>
-									</form>
-								</div>
-							</div>
-						</header>
-
-						<SettingsBanner />
-						<main
-							class="mx-auto mt-8 max-w-7xl min-w-0 space-y-12 px-6 pb-8"
-							aria-label="Home dashboard"
-						>
-							{#if containerError || workspaceError || terminalError || networkError}
-								<div>
-									<RequestError
-										message={containerError}
-										onRetry={() => void refreshContainers().catch(() => {})}
-									/>
-									<RequestError
-										message={workspaceError}
-										onRetry={() => void refreshWorkspaces().catch(() => {})}
-									/>
-									<RequestError
-										message={terminalError}
-										onRetry={() => void refreshTerminalSessions()}
-									/>
-									<RequestError message={networkError} onRetry={() => void refreshNetworks()} />
-								</div>
-							{/if}
-							<RequestError
-								message={brainAccess.error}
-								onRetry={() => void brainAccess.refresh()}
-							/>
-							<!-- Section 1: Active Devcontainers -->
-							<section>
-								<div
-									class="mb-6 flex items-center gap-2 border-b border-[#d8dee9] pb-2 dark:border-[#4c566a]"
-								>
-									<Box size={20} class="text-[#5e81ac] dark:text-[#81a1c1]" />
-									<h2 class="text-xl font-extrabold text-[#2e3440] dark:text-[#eceff4]">
-										Active Devcontainers
-									</h2>
-									<div class="ml-auto flex items-center gap-2">
-										{#if stoppedDevcontainerCount > 0}
-											<button
-												onclick={() => (showStopped = !showStopped)}
-												class="flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs font-medium transition-colors {showStopped
-													? 'border-[#5e81ac] bg-[#eceff4] text-[#5e81ac] dark:border-[#81a1c1] dark:bg-[#2e3440] dark:text-[#81a1c1]'
-													: 'border-[#d8dee9] bg-[#eceff4] text-[#4c566a] hover:text-[#2e3440] dark:border-[#434c5e] dark:bg-[#2e3440] dark:text-[#d8dee9]/60 dark:hover:text-[#eceff4]'}"
-												title={showStopped ? 'Hide stopped containers' : 'Show stopped containers'}
-											>
-												{#if showStopped}
-													<EyeOff size={14} />
-												{:else}
-													<Eye size={14} />
-												{/if}
-												<span>{stoppedDevcontainerCount} stopped</span>
-											</button>
-										{/if}
-										<div
-											class="flex items-center gap-1 rounded-lg border border-[#d8dee9] bg-[#eceff4] p-0.5 dark:border-[#434c5e] dark:bg-[#2e3440]"
-										>
-											<button
-												onclick={() => (devcontainerView = 'grid')}
-												class="rounded-md p-1.5 transition-colors {devcontainerView === 'grid'
-													? 'bg-white text-[#5e81ac] shadow-sm dark:bg-[#3b4252] dark:text-[#81a1c1]'
-													: 'text-[#4c566a] hover:text-[#2e3440] dark:text-[#d8dee9]/60 dark:hover:text-[#eceff4]'}"
-												title="Grid view"
-											>
-												<LayoutGrid size={16} />
-											</button>
-											<button
-												onclick={() => (devcontainerView = 'list')}
-												class="rounded-md p-1.5 transition-colors {devcontainerView === 'list'
-													? 'bg-white text-[#5e81ac] shadow-sm dark:bg-[#3b4252] dark:text-[#81a1c1]'
-													: 'text-[#4c566a] hover:text-[#2e3440] dark:text-[#d8dee9]/60 dark:hover:text-[#eceff4]'}"
-												title="List view"
-											>
-												<List size={16} />
-											</button>
-										</div>
-									</div>
-								</div>
-
-								{#if devcontainers.length === 0}
-									<p class="text-[#4c566a] italic dark:text-[#d8dee9]/60">
-										No devcontainers found.
-									</p>
-								{:else if devcontainerView === 'grid'}
-									<div class="grid grid-cols-1 gap-6 md:grid-cols-2 xl:grid-cols-3">
-										{#each visibleDevcontainers as container (container.id)}
-											<DevcontainerCard
-												{container}
-												{vscodeSshHost}
-												serviceProxyEnabled={data.serviceProxyEnabled}
-												servicePorts={data.servicePorts}
-												serviceAccess={data.serviceAccess}
-												onRefresh={refreshContainersAndNetworks}
-												onOpenTerminal={handleOpenTerminal}
-												onConnectNetwork={openNetworkDrawer}
-											/>
-										{/each}
-									</div>
-								{:else}
-									<div
-										class="overflow-hidden rounded-xl border border-[#d8dee9] bg-white shadow-sm dark:border-[#4c566a] dark:bg-[#3b4252]"
-									>
-										<div class="divide-y divide-[#d8dee9] dark:divide-[#4c566a]">
-											{#each visibleDevcontainers as container (container.id)}
-												<DevcontainerRow
-													{container}
-													{vscodeSshHost}
-													serviceProxyEnabled={data.serviceProxyEnabled}
-													servicePorts={data.servicePorts}
-													serviceAccess={data.serviceAccess}
-													onRefresh={refreshContainersAndNetworks}
-													onOpenTerminal={handleOpenTerminal}
-													onConnectNetwork={openNetworkDrawer}
-												/>
-											{/each}
-										</div>
-									</div>
-								{/if}
-								{#if !showStopped && stoppedDevcontainerCount > 0}
-									<p class="mt-3 text-center text-xs text-[#4c566a]/70 dark:text-[#d8dee9]/40">
-										{stoppedDevcontainerCount}
-										{stoppedDevcontainerCount === 1 ? 'stopped container' : 'stopped containers'} hidden
-										—
-										<button
-											onclick={() => (showStopped = true)}
-											class="underline hover:text-[#4c566a] dark:hover:text-[#d8dee9]/70"
-											>show</button
-										>
-									</p>
-								{/if}
-							</section>
-
-							<!-- Section 2: Local Workspaces -->
-							<LocalWorkspaces
-								workspaceRoot={WORKSPACE_ROOT}
-								{workspaces}
-								{containers}
-								{vscodeSshHost}
-								serviceProxyEnabled={data.serviceProxyEnabled}
-								servicePorts={data.servicePorts}
-								serviceAccess={data.serviceAccess}
-								onOpenTerminal={handleOpenTerminal}
-								onRefreshWorkspaces={refreshWorkspaces}
-								onBootstrap={() => (bootstrapModalOpen = true)}
-								onScrollToContainer={scrollToContainer}
-								onRefreshContainers={refreshContainers}
-							/>
-
-							<!-- Section 3: Docker Services -->
-							<section>
-								<div
-									class="mb-6 flex items-center gap-2 border-b border-[#d8dee9] pb-2 dark:border-[#4c566a]"
-								>
-									<Cpu size={20} class="text-[#4c566a] dark:text-[#d8dee9]/70" />
-									<h2 class="text-xl font-extrabold text-[#2e3440] dark:text-[#eceff4]">
-										Docker Services
-									</h2>
-									<span class="ml-2 text-sm font-medium text-[#4c566a] dark:text-[#d8dee9]/60"
-										>(Compose stacks, databases, and other containers)</span
-									>
-								</div>
-
-								{#if composeGroups.length === 0 && standaloneSandboxes.length === 0}
-									<div
-										class="overflow-hidden rounded-xl border border-[#d8dee9] bg-white shadow-sm dark:border-[#4c566a] dark:bg-[#3b4252]"
-									>
-										<div class="p-8 text-center text-[#4c566a] italic dark:text-[#d8dee9]/60">
-											No Docker services found.
-										</div>
-									</div>
-								{:else}
-									<div
-										class="overflow-hidden rounded-xl border border-[#d8dee9] bg-white shadow-sm dark:border-[#4c566a] dark:bg-[#3b4252]"
-									>
-										<div class="divide-y divide-[#d8dee9]/60 dark:divide-[#4c566a]/60">
-											{#each composeGroups as group (group.projectName)}
-												<ComposeGroupRow
-													projectName={group.projectName}
-													containers={group.containers}
-													{vscodeSshHost}
-													servicePorts={data.servicePorts}
-													serviceAccess={data.serviceAccess}
-													onRefresh={refreshContainersAndNetworks}
-													onOpenTerminal={handleOpenTerminal}
-													networks={projectNetworks(group.projectName)}
-													{devcontainers}
-													onConnectNetwork={openNetworkDrawer}
-												/>
-											{/each}
-											{#each standaloneSandboxes as container (container.id)}
-												<SandboxRow
-													{container}
-													{vscodeSshHost}
-													servicePorts={data.servicePorts}
-													serviceAccess={data.serviceAccess}
-													standalone
-													onRefresh={refreshContainers}
-													onOpenTerminal={handleOpenTerminal}
-												/>
-											{/each}
-										</div>
-									</div>
-								{/if}
-							</section>
-						</main>
-					</div>
-					{#if appRoute}
-						{@const graphic = selected
-							? serviceGraphic(selected.port, selectedContainer?.serviceIdentities?.[selected.port])
-							: null}
-						<header
-							bind:offsetHeight={appHeaderHeight}
-							class="relative z-10 flex min-h-12 flex-wrap items-center gap-2 border-b border-[#d8dee9] bg-[#e5e9f0] px-3 py-2 dark:border-[#434c5e] dark:bg-[#3b4252]"
-						>
-							{#if graphic}<graphic.icon size={18} class={graphic.accent} />{/if}
-							<h1 class="font-semibold">{graphic?.name ?? 'Service'}</h1>
-							{#if selectedContainer}<span class="min-w-0 flex-1 truncate text-sm opacity-80"
-									>{selectedContainer.projectName} · {selected?.port}</span
-								>{/if}
-							{#if selectedContainer}<BrainAccessButton container={selectedContainer} />{/if}
-							{#if newTab}
-								<!-- eslint-disable svelte/no-navigation-without-resolve -- external URLs stay absolute; dashboard links are resolved by externalHref -->
-								<a
-									class="dock-action"
-									href={externalHref(newTab)}
-									target="_blank"
-									rel="noopener noreferrer"><ExternalLink size={15} /> Open in new tab</a
-								>
-								<!-- eslint-enable svelte/no-navigation-without-resolve -->
-							{/if}
-							{#if selected}<button
-									class="dock-action"
-									type="button"
-									aria-label="Reload service"
-									onclick={() => reload++}><RotateCw size={16} /></button
-								>{/if}
-							{#if selected}<button
-									class="dock-action"
-									type="button"
-									aria-label="Close service"
-									onclick={() => closeService(selected!)}><X size={18} /></button
-								>{/if}
-						</header>
 					{/if}
-					<div class="pointer-events-none absolute inset-0 flex flex-col" aria-hidden={!appRoute}>
-						<div class="shrink-0" style:height={`${appHeaderHeight}px`}></div>
-						<div class="relative min-h-0 flex-1">
-							<!-- Keep DOM order stable: moving an iframe node can reload it. -->
-							{#each dock.frames.toSorted((a, b) => a.instance - b.instance) as frame (frame.instance)}
-								{@const visible = appRoute && selectedFrame?.instance === frame.instance}
-								<iframe
-									src={frame.target}
-									title={visible
-										? `${selectedContainer?.projectName ?? 'DevHarbour'} service`
-										: 'Background service'}
-									allow="fullscreen; clipboard-read; clipboard-write"
-									referrerpolicy="no-referrer"
-									inert={!visible}
-									class="absolute inset-0 size-full border-0 {visible
-										? 'pointer-events-auto'
-										: 'invisible'}"
-								></iframe>
-							{/each}
-							{#if appRoute && !selectedFrame}
-								<div class="pointer-events-auto grid h-full place-items-center p-6">
-									<div class="max-w-md space-y-3 text-center" role="status">
-										{#if dock.loading}<p>Opening service…</p>
-										{:else if dock.expired}<p>Your dashboard session expired.</p>
-											<a class="underline" href={resolve('/login')}>Sign in</a>
-										{:else}<p>{dock.reason || 'This service link is unavailable.'}</p>
-											{#if newTab}<p class="text-sm opacity-80">
-													Use Open in new tab in the toolbar.
-												</p>{:else}<a class="underline" href={resolve('/')}>Return Home</a
-												>{/if}{/if}
+					{#if !inApp && brainAccess.status}
+						<button
+							type="button"
+							class="dock-action"
+							aria-pressed={brainPaneOpen}
+							onclick={() => (brainPaneOpen = !brainPaneOpen)}
+							><BrainCircuit size={16} /> Brain · {brainAccess.status.grants.length}
+							{brainAccess.status.grants.length === 1 ? 'grant' : 'grants'}</button
+						>
+					{/if}
+					<div class="min-w-2 flex-1"></div>
+					{#if activeContainer}<BrainAccessButton container={activeContainer} />{/if}
+					{#if terminalContainer && terminalKind && activeTerminal?.exited}<button
+							type="button"
+							class="dock-action"
+							onclick={() => openTerminalSlot(terminalContainer!, terminalKind!, true)}
+							>Start new session</button
+						>{/if}
+					{#if appRoute && selected && selectedContainer}
+						<button
+							type="button"
+							class="dock-action"
+							aria-label="Configure"
+							title="Configure app"
+							onclick={() => (configureApp = true)}
+							><Settings2 size={16} /><span class="hidden xl:inline">Configure</span></button
+						>
+						<button
+							type="button"
+							class="dock-action"
+							aria-label="Reload service"
+							onclick={() => reload++}><RotateCw size={16} /></button
+						>
+						{#if newTab}<!-- eslint-disable svelte/no-navigation-without-resolve -- External app URLs and resolved internal viewer URLs. --><a
+								class="dock-action"
+								aria-label="Open in new tab"
+								title="Open in new tab"
+								href={externalHref(newTab)}
+								target="_blank"
+								rel="noopener noreferrer"
+								><ExternalLink size={15} /><span class="hidden xl:inline">Open in new tab</span></a
+							><!-- eslint-enable svelte/no-navigation-without-resolve -->{/if}
+						<button
+							type="button"
+							class="dock-action"
+							aria-label="Close service"
+							onclick={() => closeService(selected!)}><X size={18} /></button
+						>
+					{/if}
+					<div class="ml-auto flex shrink-0 items-center gap-1">
+						<label
+							class="flex shrink-0 items-center gap-1.5 rounded-lg border border-[#d8dee9] bg-[#eceff4] px-2 py-1 dark:border-[#434c5e] dark:bg-[#2e3440]"
+							title="SSH host for VS Code remote connections"
+							><Server size={14} /><input
+								type="text"
+								placeholder="SSH host"
+								aria-label="SSH host"
+								bind:value={vscodeSshHost}
+								class="w-20 border-none bg-transparent text-xs outline-none xl:w-32"
+							/></label
+						>
+						<button
+							type="button"
+							onclick={() => (dark = !dark)}
+							class="dock-action"
+							aria-label="Toggle theme"
+							title="Toggle theme"
+							>{#if dark}<Sun size={18} />{:else}<Moon size={18} />{/if}</button
+						>
+						<!-- eslint-disable svelte/no-navigation-without-resolve -- the href is already resolved --><a
+							href={`${resolve('/interface')}?use=mobile`}
+							class="dock-action"
+							aria-label="Phone layout"
+							title="Phone layout"><Smartphone size={18} /></a
+						><!-- eslint-enable svelte/no-navigation-without-resolve -->
+						<a
+							href={resolve('/settings')}
+							class="dock-action"
+							aria-label="Settings"
+							title="Settings"><Settings size={18} /></a
+						>
+						<form method="POST" action="/logout">
+							<button type="submit" class="dock-action" aria-label="Sign out" title="Sign out"
+								><LogOut size={18} /></button
+							>
+						</form>
+					</div>
+				</header>
+				<div class="relative flex min-h-0 flex-1">
+					<div class="relative min-w-0 flex-1">
+						<div
+							class="absolute inset-0 overflow-auto {inApp ? 'pointer-events-none invisible' : ''}"
+							inert={inApp}
+						>
+							<SettingsBanner />
+							<main
+								class="mx-auto mt-8 max-w-7xl min-w-0 space-y-12 px-6 pb-8"
+								aria-label="Home dashboard"
+							>
+								{#if containerError || workspaceError || terminalError || networkError}
+									<div>
+										<RequestError
+											message={containerError}
+											onRetry={() => void refreshContainers().catch(() => {})}
+										/>
+										<RequestError
+											message={workspaceError}
+											onRetry={() => void refreshWorkspaces().catch(() => {})}
+										/>
+										<RequestError
+											message={terminalError}
+											onRetry={() => void refreshTerminalSessions()}
+										/>
+										<RequestError message={networkError} onRetry={() => void refreshNetworks()} />
 									</div>
-								</div>
-							{/if}
+								{/if}
+								<RequestError
+									message={brainAccess.error}
+									onRetry={() => void brainAccess.refresh()}
+								/>
+								<!-- Section 1: Active Devcontainers -->
+								<section>
+									<div
+										class="mb-6 flex items-center gap-2 border-b border-[#d8dee9] pb-2 dark:border-[#4c566a]"
+									>
+										<Box size={20} class="text-[#5e81ac] dark:text-[#81a1c1]" />
+										<h2 class="text-xl font-extrabold text-[#2e3440] dark:text-[#eceff4]">
+											Active Devcontainers
+										</h2>
+										<div class="ml-auto flex items-center gap-2">
+											{#if stoppedDevcontainerCount > 0}
+												<button
+													onclick={() => (showStopped = !showStopped)}
+													class="flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs font-medium transition-colors {showStopped
+														? 'border-[#5e81ac] bg-[#eceff4] text-[#5e81ac] dark:border-[#81a1c1] dark:bg-[#2e3440] dark:text-[#81a1c1]'
+														: 'border-[#d8dee9] bg-[#eceff4] text-[#4c566a] hover:text-[#2e3440] dark:border-[#434c5e] dark:bg-[#2e3440] dark:text-[#d8dee9]/60 dark:hover:text-[#eceff4]'}"
+													title={showStopped
+														? 'Hide stopped containers'
+														: 'Show stopped containers'}
+												>
+													{#if showStopped}
+														<EyeOff size={14} />
+													{:else}
+														<Eye size={14} />
+													{/if}
+													<span>{stoppedDevcontainerCount} stopped</span>
+												</button>
+											{/if}
+											<div
+												class="flex items-center gap-1 rounded-lg border border-[#d8dee9] bg-[#eceff4] p-0.5 dark:border-[#434c5e] dark:bg-[#2e3440]"
+											>
+												<button
+													onclick={() => (devcontainerView = 'grid')}
+													class="rounded-md p-1.5 transition-colors {devcontainerView === 'grid'
+														? 'bg-white text-[#5e81ac] shadow-sm dark:bg-[#3b4252] dark:text-[#81a1c1]'
+														: 'text-[#4c566a] hover:text-[#2e3440] dark:text-[#d8dee9]/60 dark:hover:text-[#eceff4]'}"
+													title="Grid view"
+												>
+													<LayoutGrid size={16} />
+												</button>
+												<button
+													onclick={() => (devcontainerView = 'list')}
+													class="rounded-md p-1.5 transition-colors {devcontainerView === 'list'
+														? 'bg-white text-[#5e81ac] shadow-sm dark:bg-[#3b4252] dark:text-[#81a1c1]'
+														: 'text-[#4c566a] hover:text-[#2e3440] dark:text-[#d8dee9]/60 dark:hover:text-[#eceff4]'}"
+													title="List view"
+												>
+													<List size={16} />
+												</button>
+											</div>
+										</div>
+									</div>
+
+									{#if devcontainers.length === 0}
+										<p class="text-[#4c566a] italic dark:text-[#d8dee9]/60">
+											No devcontainers found.
+										</p>
+									{:else if devcontainerView === 'grid'}
+										<div class="grid grid-cols-1 gap-6 md:grid-cols-2 xl:grid-cols-3">
+											{#each visibleDevcontainers as container (container.id)}
+												<DevcontainerCard
+													{container}
+													{vscodeSshHost}
+													onRefresh={refreshContainersAndNetworks}
+													onOpenTerminal={handleOpenTerminal}
+													onConnectNetwork={openNetworkDrawer}
+												/>
+											{/each}
+										</div>
+									{:else}
+										<div
+											class="overflow-hidden rounded-xl border border-[#d8dee9] bg-white shadow-sm dark:border-[#4c566a] dark:bg-[#3b4252]"
+										>
+											<div class="divide-y divide-[#d8dee9] dark:divide-[#4c566a]">
+												{#each visibleDevcontainers as container (container.id)}
+													<DevcontainerRow
+														{container}
+														{vscodeSshHost}
+														servicePorts={data.servicePorts}
+														onRefresh={refreshContainersAndNetworks}
+														onOpenTerminal={handleOpenTerminal}
+														onConnectNetwork={openNetworkDrawer}
+													/>
+												{/each}
+											</div>
+										</div>
+									{/if}
+									{#if !showStopped && stoppedDevcontainerCount > 0}
+										<p class="mt-3 text-center text-xs text-[#4c566a]/70 dark:text-[#d8dee9]/40">
+											{stoppedDevcontainerCount}
+											{stoppedDevcontainerCount === 1 ? 'stopped container' : 'stopped containers'} hidden
+											—
+											<button
+												onclick={() => (showStopped = true)}
+												class="underline hover:text-[#4c566a] dark:hover:text-[#d8dee9]/70"
+												>show</button
+											>
+										</p>
+									{/if}
+								</section>
+
+								<!-- Section 2: Local Workspaces -->
+								<LocalWorkspaces
+									workspaceRoot={WORKSPACE_ROOT}
+									{workspaces}
+									{containers}
+									{vscodeSshHost}
+									serviceProxyEnabled={data.serviceProxyEnabled}
+									servicePorts={data.servicePorts}
+									serviceAccess={data.serviceAccess}
+									onOpenTerminal={handleOpenTerminal}
+									onRefreshWorkspaces={refreshWorkspaces}
+									onBootstrap={() => (bootstrapModalOpen = true)}
+									onScrollToContainer={scrollToContainer}
+									onRefreshContainers={refreshContainers}
+								/>
+
+								<!-- Section 3: Docker Services -->
+								<section>
+									<div
+										class="mb-6 flex items-center gap-2 border-b border-[#d8dee9] pb-2 dark:border-[#4c566a]"
+									>
+										<Cpu size={20} class="text-[#4c566a] dark:text-[#d8dee9]/70" />
+										<h2 class="text-xl font-extrabold text-[#2e3440] dark:text-[#eceff4]">
+											Docker Services
+										</h2>
+										<span class="ml-2 text-sm font-medium text-[#4c566a] dark:text-[#d8dee9]/60"
+											>(Compose stacks, databases, and other containers)</span
+										>
+									</div>
+
+									{#if composeGroups.length === 0 && standaloneSandboxes.length === 0}
+										<div
+											class="overflow-hidden rounded-xl border border-[#d8dee9] bg-white shadow-sm dark:border-[#4c566a] dark:bg-[#3b4252]"
+										>
+											<div class="p-8 text-center text-[#4c566a] italic dark:text-[#d8dee9]/60">
+												No Docker services found.
+											</div>
+										</div>
+									{:else}
+										<div
+											class="overflow-hidden rounded-xl border border-[#d8dee9] bg-white shadow-sm dark:border-[#4c566a] dark:bg-[#3b4252]"
+										>
+											<div class="divide-y divide-[#d8dee9]/60 dark:divide-[#4c566a]/60">
+												{#each composeGroups as group (group.projectName)}
+													<ComposeGroupRow
+														projectName={group.projectName}
+														containers={group.containers}
+														{vscodeSshHost}
+														servicePorts={data.servicePorts}
+														serviceAccess={data.serviceAccess}
+														onRefresh={refreshContainersAndNetworks}
+														onOpenTerminal={handleOpenTerminal}
+														networks={projectNetworks(group.projectName)}
+														{devcontainers}
+														onConnectNetwork={openNetworkDrawer}
+													/>
+												{/each}
+												{#each standaloneSandboxes as container (container.id)}
+													<SandboxRow
+														{container}
+														{vscodeSshHost}
+														servicePorts={data.servicePorts}
+														serviceAccess={data.serviceAccess}
+														standalone
+														onRefresh={refreshContainers}
+														onOpenTerminal={handleOpenTerminal}
+													/>
+												{/each}
+											</div>
+										</div>
+									{/if}
+								</section>
+							</main>
+						</div>
+
+						<div class="pointer-events-none absolute inset-0 flex flex-col" aria-hidden={!inApp}>
+							<div class="relative min-h-0 flex-1">
+								<!-- Keep DOM order stable: moving an iframe node can reload it. -->
+								{#each dock.frames.toSorted((a, b) => a.instance - b.instance) as frame (frame.instance)}
+									{@const visible = appRoute && selectedFrame?.instance === frame.instance}
+									<iframe
+										src={frame.target}
+										title={visible
+											? `${selectedContainer?.projectName ?? 'DevHarbour'} service`
+											: 'Background service'}
+										allow="fullscreen; clipboard-read; clipboard-write"
+										referrerpolicy="no-referrer"
+										inert={!visible}
+										class="absolute inset-0 size-full border-0 {visible
+											? 'pointer-events-auto'
+											: 'invisible'}"
+									></iframe>
+								{/each}
+								{#if !dock.expired}
+									{#each appTerminals as slot (slot.sessionId)}
+										{@const visible = terminalRoute && terminalKey === slot.key && !dock.expired}
+										<div
+											class="pointer-events-auto absolute inset-0 {visible ? '' : 'invisible'}"
+											inert={!visible}
+											aria-hidden={!visible}
+										>
+											<TerminalTab
+												sessionId={slot.sessionId}
+												name={slot.name}
+												command={slot.command}
+												cwd={slot.cwd}
+												engine="wterm"
+												active={visible}
+												{visible}
+												focusOnActivate={true}
+												onExit={() => {
+													appTerminals = appTerminals.map((entry) =>
+														entry.sessionId === slot.sessionId ? { ...entry, exited: true } : entry
+													);
+												}}
+											/>
+										</div>
+									{/each}
+								{/if}
+								{#if terminalRoute && (!activeTerminal || dock.expired)}
+									<div class="pointer-events-auto grid h-full place-items-center p-6">
+										<div role="status" class="space-y-3 text-center">
+											{#if dock.expired}Your dashboard session expired. <a
+													class="underline"
+													href={resolve('/login')}>Sign in</a
+												>
+											{:else if !terminalContainer || !terminalKind}This container or app is
+												unavailable.
+											{:else if terminalKind === 'opencode' && toolAvailability.get(terminalContainer.id) === undefined}Checking
+												OpenCode…
+											{:else if terminalKind === 'opencode' && !toolAvailability.get(terminalContainer.id)}OpenCode
+												is not installed or could not be checked.
+											{:else}This terminal is unavailable. Check the container user and workspace
+												settings.{/if}
+										</div>
+									</div>
+								{/if}
+
+								{#if appRoute && !selectedFrame}
+									<div class="pointer-events-auto grid h-full place-items-center p-6">
+										<div class="max-w-md space-y-3 text-center" role="status">
+											{#if dock.loading}<p>Opening service…</p>
+											{:else if dock.expired}<p>Your dashboard session expired.</p>
+												<a class="underline" href={resolve('/login')}>Sign in</a>
+											{:else}<p>{dock.reason || 'This service link is unavailable.'}</p>
+												{#if selectedContainer}<button
+														type="button"
+														class="dock-action"
+														onclick={() => (configureApp = true)}>Configure app</button
+													>{/if}
+												{#if newTab}<p class="text-sm opacity-80">
+														Use Open in new tab in the toolbar.
+													</p>{:else}<a class="underline" href={resolve('/')}>Return Home</a
+													>{/if}{/if}
+										</div>
+									</div>
+								{/if}
+							</div>
 						</div>
 					</div>
-				</div>
-				{#if brainPaneOpen}
-					<!-- The WAI-ARIA window splitter is a focusable separator controlled by arrows and Home. -->
-					<!-- svelte-ignore a11y_no_noninteractive_tabindex, a11y_no_noninteractive_element_interactions -->
-					<div
-						role="separator"
-						aria-orientation="vertical"
-						aria-label="Resize the Brain pane"
-						aria-controls="brain-split-pane"
-						aria-valuemin={25}
-						aria-valuemax={75}
-						aria-valuenow={Math.round(brainWidth * 100)}
-						tabindex="0"
-						onpointerdown={startBrainResize}
-						ondblclick={() => (brainWidth = 0.5)}
-						onkeydown={resizeBrainWithKeys}
-						class="group hidden h-full w-1.5 shrink-0 cursor-col-resize items-center justify-center bg-[#d8dee9] transition-colors outline-none hover:bg-[#b48ead]/60 focus-visible:bg-[#b48ead] lg:flex dark:bg-[#434c5e]"
+					{#if brainPaneOpen}
+						<!-- The WAI-ARIA window splitter is a focusable separator controlled by arrows and Home. -->
+						<!-- svelte-ignore a11y_no_noninteractive_tabindex, a11y_no_noninteractive_element_interactions -->
+						<div
+							role="separator"
+							aria-orientation="vertical"
+							aria-label="Resize the Brain pane"
+							aria-controls="brain-split-pane"
+							aria-valuemin={25}
+							aria-valuemax={75}
+							aria-valuenow={Math.round(brainWidth * 100)}
+							tabindex="0"
+							onpointerdown={startBrainResize}
+							ondblclick={() => (brainWidth = 0.5)}
+							onkeydown={resizeBrainWithKeys}
+							class="group hidden h-full w-1.5 shrink-0 cursor-col-resize items-center justify-center bg-[#d8dee9] transition-colors outline-none hover:bg-[#b48ead]/60 focus-visible:bg-[#b48ead] lg:flex dark:bg-[#434c5e]"
+						>
+							<span
+								class="h-10 w-1 rounded-full bg-[#4c566a]/40 group-hover:bg-[#b48ead] dark:bg-[#d8dee9]/30"
+							></span>
+						</div>
+					{/if}
+					<aside
+						hidden={!brainPaneOpen}
+						id="brain-split-pane"
+						aria-label="Brain"
+						class="absolute inset-y-0 right-0 z-30 w-full sm:w-96 lg:relative lg:z-0 lg:h-full lg:w-[var(--brain-width)] lg:shrink-0"
+						style:--brain-width={`${brainWidth * 100}%`}
 					>
-						<span
-							class="h-10 w-1 rounded-full bg-[#4c566a]/40 group-hover:bg-[#b48ead] dark:bg-[#d8dee9]/30"
-						></span>
-					</div>
-				{/if}
-				<aside
-					hidden={!brainPaneOpen}
-					id="brain-split-pane"
-					aria-label="Brain"
-					class="absolute inset-y-0 right-0 z-30 w-full sm:w-96 lg:relative lg:z-0 lg:h-full lg:w-[var(--brain-width)] lg:shrink-0"
-					style:--brain-width={`${brainWidth * 100}%`}
-				>
-					<BrainPane
-						access={brainAccess}
-						width={brainWidth}
-						{followApp}
-						onFollowApp={(value) => (followApp = value)}
-						onResize={(value) => (brainWidth = clampBrainWidth(value))}
-						onClose={() => (brainPaneOpen = false)}
-						onOpenTerminal={(id) => brainAccess.reveal(id)}
-						onHoverGrant={(id) => (hoveredContainerId = id)}
-					/>
-				</aside>
+						<BrainPane
+							access={brainAccess}
+							width={brainWidth}
+							{followApp}
+							onFollowApp={(value) => (followApp = value)}
+							onResize={(value) => (brainWidth = clampBrainWidth(value))}
+							onClose={() => (brainPaneOpen = false)}
+							onOpenTerminal={(id) => brainAccess.reveal(id)}
+							onHoverGrant={(id) => (hoveredContainerId = id)}
+						/>
+					</aside>
+				</div>
 			</div>
 		</div>
+
+		{#if configureApp && selected && selectedContainer}
+			<ServiceIdentityDialog
+				container={selectedContainer}
+				port={selected.port}
+				policy={data.servicePorts}
+				onClose={() => (configureApp = false)}
+				onSaved={() => {
+					void refreshContainers().then(() => reload++);
+				}}
+			/>
+		{/if}
 
 		<!-- Bootstrap Modal -->
 		{#if bootstrapModalOpen}
@@ -1246,78 +1458,5 @@
 		border-radius: 0.4rem;
 		padding: 0.35rem 0.5rem;
 		font-size: 0.85rem;
-	}
-
-	.dashboard-header-grid {
-		display: grid;
-		grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
-		align-items: center;
-		gap: 1rem;
-		width: 100%;
-		padding: 1rem 1.5rem;
-	}
-	.dashboard-header-pills {
-		display: flex;
-		align-items: center;
-		justify-content: center;
-		gap: 0.75rem;
-	}
-	.dashboard-header-controls {
-		display: flex;
-		justify-self: end;
-		align-items: center;
-		justify-content: flex-end;
-		gap: 0.75rem;
-	}
-	.dashboard-header-controls > a,
-	.dashboard-header-controls > button,
-	.dashboard-header-controls form button {
-		display: inline-flex;
-		align-items: center;
-		justify-content: center;
-		width: 2.5rem;
-		height: 2.5rem;
-		flex-shrink: 0;
-	}
-	@media (max-width: 1399px) {
-		.dashboard-header-grid {
-			grid-template-columns: 1fr auto;
-		}
-		.dashboard-header-pills {
-			grid-column: 1 / -1;
-			grid-row: 2;
-		}
-		.dashboard-header-controls {
-			grid-column: 2;
-			grid-row: 1;
-		}
-	}
-	@media (max-width: 900px) {
-		.dashboard-header-grid {
-			grid-template-columns: minmax(0, 1fr);
-		}
-		.dashboard-header-controls {
-			grid-column: 1;
-			grid-row: 2;
-			justify-self: stretch;
-		}
-		.dashboard-header-pills {
-			grid-column: 1;
-			grid-row: 3;
-		}
-		.dashboard-header-grid {
-			padding: 0.75rem 1rem;
-			gap: 0.75rem;
-		}
-		.dashboard-header-controls {
-			flex-wrap: wrap;
-			gap: 0.5rem;
-		}
-		.dashboard-header-controls input {
-			width: 7rem;
-		}
-		.dashboard-header-pills {
-			flex-wrap: wrap;
-		}
 	}
 </style>
