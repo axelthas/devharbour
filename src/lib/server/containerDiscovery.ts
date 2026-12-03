@@ -1,3 +1,5 @@
+import { readServiceOverrides, resolveServiceIdentity } from './serviceIdentities';
+import { resolveServicePorts } from './serviceGatewayRuntime';
 import { basename } from 'node:path';
 import docker from './docker';
 import { resolveContainerWorkspaceFolder } from './workspaces';
@@ -25,7 +27,20 @@ function matchesDevcontainerImage(image: string): boolean {
 
 /** Read devcontainers and Docker services from the daemon for initial load and polling. */
 export async function listDashboardContainers(): Promise<ContainerData[]> {
-	const rawContainers = await docker.listContainers({ all: true });
+	const [rawContainers, overrides] = await Promise.all([
+		docker.listContainers({ all: true }),
+		readServiceOverrides().catch(() => {
+			console.error('[services] Cannot read service overrides');
+			return {};
+		})
+	]);
+	let policy: ReturnType<typeof resolveServicePorts> = {};
+	try {
+		policy = resolveServicePorts();
+	} catch {
+		/* Invalid policy must not hide containers. */
+	}
+	if (process.env.TAILSCALE_SOCKET && policy['3000'] === undefined) policy['3000'] = 'http';
 
 	// For stopped containers, listContainers returns an empty Ports array.
 	// Fetch HostConfig.PortBindings via inspect to get the configured port bindings.
@@ -96,6 +111,16 @@ export async function listDashboardContainers(): Promise<ContainerData[]> {
 			? basename(localWorkspacePath)
 			: cleanProjectName(rawName);
 
+		const portBindings = publishedBindings(c.Ports, inspectMap.get(c.Id)?.HostConfig?.PortBindings);
+		const serviceIdentities = Object.fromEntries(
+			portBindings.flatMap(({ containerPort, protocol }) => {
+				const identity =
+					protocol === 'tcp' &&
+					resolveServiceIdentity(overrides, labels, rawName, containerPort, policy[containerPort]);
+				return identity ? [[containerPort, identity]] : [];
+			})
+		);
+
 		containers.push({
 			id: c.Id.substring(0, 12),
 			name: rawName,
@@ -103,7 +128,8 @@ export async function listDashboardContainers(): Promise<ContainerData[]> {
 			state: c.State ?? 'unknown',
 			isDevcontainer,
 			ports,
-			portBindings: publishedBindings(c.Ports, inspectMap.get(c.Id)?.HostConfig?.PortBindings),
+			portBindings,
+			...(Object.keys(serviceIdentities).length ? { serviceIdentities } : {}),
 			image,
 			localWorkspacePath,
 			devcontainerConfigFile,

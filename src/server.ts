@@ -7,6 +7,7 @@ import {
 	createRuntimeServiceGateway,
 	resolveServicePorts
 } from './lib/server/serviceGatewayRuntime.js';
+import { readServiceOverrides, serviceOverrideKey } from './lib/server/serviceIdentities.js';
 import docker from './lib/server/docker.js';
 import { allocateServePort, createServeConfigClient } from './lib/server/tailscaleServe.js';
 import { startTailscaleServices, tailscaleSettings } from './lib/server/tailscaleServiceRuntime.js';
@@ -46,7 +47,15 @@ const tailscaleRuntime =
 					return local ? Promise.resolve(local) : docker.getContainer(id).inspect();
 				},
 				authenticated: isCookieHeaderAuthenticated,
-				ports: resolveServicePorts()
+				ports: resolveServicePorts(),
+				resolveProtocol: async (info, port, policy) => {
+					if (!info.Name || policy === 'off') return policy;
+					const override = (await readServiceOverrides())[
+						serviceOverrideKey(info.Config?.Labels ?? {}, info.Name, port)
+					];
+					if (override?.protocol === 'off') return 'off';
+					return override?.allowInViewer ? override.protocol : policy;
+				}
 			})
 		: null;
 const ai = startAi();

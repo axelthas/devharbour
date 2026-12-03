@@ -30,7 +30,7 @@
 		projectName: string;
 		containers: ContainerData[];
 		vscodeSshHost: string;
-		serviceProxyEnabled?: boolean;
+
 		/** Which container ports are web services, and how the dashboard opens them */
 		servicePorts?: ServicePortPolicy;
 		serviceAccess?: ServiceAccess;
@@ -48,7 +48,7 @@
 		projectName,
 		containers,
 		vscodeSshHost,
-		serviceProxyEnabled,
+
 		servicePorts = {},
 		serviceAccess = 'direct',
 		onRefresh,
@@ -170,7 +170,6 @@
 		<SandboxRow
 			{container}
 			{vscodeSshHost}
-			{serviceProxyEnabled}
 			{servicePorts}
 			{serviceAccess}
 			{onRefresh}

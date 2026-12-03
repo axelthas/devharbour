@@ -25,6 +25,8 @@
 	import BootstrapStatus from './BootstrapStatus.svelte';
 	import LogViewer from './LogViewer.svelte';
 	import ServiceButton from './ServiceButton.svelte';
+	import SandboxServicesMenu from './SandboxServicesMenu.svelte';
+	import type { ServiceAccess, ServicePortPolicy } from '$lib/types';
 	import OpenWithMenu from './OpenWithMenu.svelte';
 	import WorkspaceMoreMenu from './WorkspaceMoreMenu.svelte';
 	import ComposeSandboxPanel from './ComposeSandboxPanel.svelte';
@@ -39,6 +41,8 @@
 		containers: ContainerData[];
 		vscodeSshHost: string;
 		serviceProxyEnabled?: boolean;
+		servicePorts?: ServicePortPolicy;
+		serviceAccess?: ServiceAccess;
 		onOpenTerminal: (id: string, command: string, name: string, cwd: string) => void;
 		onRefreshWorkspaces: () => Promise<void>;
 		onBootstrap?: () => void;
@@ -52,6 +56,8 @@
 		containers,
 		vscodeSshHost,
 		serviceProxyEnabled,
+		servicePorts,
+		serviceAccess,
 		onOpenTerminal,
 		onRefreshWorkspaces,
 		onBootstrap,
@@ -632,6 +638,11 @@
 									<!-- Service buttons (when container exists) -->
 									{#if matchedContainer && Object.keys(matchedContainer.ports).length > 0}
 										<div class="mx-3 flex flex-wrap gap-1.5">
+											<SandboxServicesMenu
+												container={matchedContainer}
+												{servicePorts}
+												{serviceAccess}
+											/>
 											{#each Object.entries(matchedContainer.ports) as [containerPort, hostPort] (containerPort)}
 												<ServiceButton
 													{containerPort}
@@ -644,6 +655,9 @@
 													allPorts={matchedContainer.ports}
 													containerId={matchedContainer.id}
 													{serviceProxyEnabled}
+													{servicePorts}
+													{serviceAccess}
+													container={matchedContainer}
 												/>
 											{/each}
 										</div>

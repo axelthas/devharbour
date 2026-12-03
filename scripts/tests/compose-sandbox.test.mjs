@@ -157,6 +157,11 @@ export default {
 			'./composeInstances.js': './instance-store.mjs'
 		}
 	);
+	await sourceModule('src/lib/serviceIdentity.ts', 'serviceIdentity.js');
+	await sourceModule('src/lib/server/requestPolicy.ts', 'requestPolicy.js');
+	await sourceModule('src/lib/server/serviceIdentities.ts', 'serviceIdentities.js', {
+		'../serviceIdentity.js': './serviceIdentity.js'
+	});
 	instanceOverride = await sourceModule(
 		'src/lib/server/composeInstanceOverride.ts',
 		'instance-override.mjs'

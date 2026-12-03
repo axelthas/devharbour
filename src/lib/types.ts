@@ -1,3 +1,4 @@
+import type { ServiceIdentity } from './serviceIdentity.js';
 import type { KindDescriptor } from './stackKinds/types.js';
 export interface ContainerData {
 	id: string;
@@ -8,6 +9,7 @@ export interface ContainerData {
 	ports: Record<string, string>;
 	/** Published addresses for display; service authorization always re-inspects Docker. */
 	portBindings?: PublishedPortBinding[];
+	serviceIdentities?: Record<string, ServiceIdentity>;
 	image: string;
 	localWorkspacePath?: string;
 	/** Absolute host path of the devcontainer.json the container was built from */

@@ -16,7 +16,6 @@
 	interface Props {
 		container: ContainerData;
 		vscodeSshHost: string;
-		serviceProxyEnabled?: boolean;
 		/** Which container ports are web services, and how the dashboard opens them */
 		servicePorts?: ServicePortPolicy;
 		serviceAccess?: ServiceAccess;
@@ -29,7 +28,6 @@
 	let {
 		container,
 		vscodeSshHost,
-		serviceProxyEnabled,
 		servicePorts = {},
 		serviceAccess = 'direct',
 		standalone = false,
@@ -168,7 +166,7 @@
 				{#if portCount > 0}
 					<SandboxServicesMenu
 						{container}
-						{serviceProxyEnabled}
+						onSaved={() => void onRefresh()}
 						{servicePorts}
 						{serviceAccess}
 						onCopied={showStatus}
