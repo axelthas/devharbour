@@ -49,14 +49,17 @@ test('desktop and mobile share the dashboard loader and both row types show bind
 		assert.match(source, /import \{ loadDashboardData \} from '\$lib\/server\/dashboardData';/);
 		assert.match(source, /\bloadDashboardData\(\)/);
 	}
-	for (const [name, component] of [
-		['SandboxRow', 'PublishedPorts'],
-		['DevcontainerRow', 'PublishedPorts']
-	]) {
+	// Both row types show ports through the shared port list, which reads the binding metadata.
+	for (const name of ['SandboxRow', 'DevcontainerRow']) {
 		const source = await readFile(
 			new URL(`../../src/lib/components/${name}.svelte`, import.meta.url),
 			'utf8'
 		);
-		assert.match(source, new RegExp(`<${component}\\s+bindings=\\{container\\.portBindings\\}`));
+		assert.match(source, /<PortList\s+\{container\}/);
 	}
+	const list = await readFile(
+		new URL('../../src/lib/components/PortList.svelte', import.meta.url),
+		'utf8'
+	);
+	assert.match(list, /portDetails\(container\.ports, container\.portBindings\)/);
 });

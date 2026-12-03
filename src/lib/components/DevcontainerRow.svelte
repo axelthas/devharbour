@@ -1,11 +1,10 @@
 <script lang="ts">
 	import { containerSolution } from '$lib/devcontainerIdentity';
-	import PublishedPorts from './PublishedPorts.svelte';
+	import PortList from './PortList.svelte';
 	import { onDestroy } from 'svelte';
 	import { Check, ChevronRight, Copy, FolderGit2, Loader2, Plus } from 'lucide-svelte';
 	import type { ContainerData } from '$lib/types';
 	import { ContainerActions, TRANSITION_LABELS } from '$lib/containerActions.svelte';
-	import { getPortLabel } from '$lib/portConfig';
 	import {
 		containerOpenCodeBlocker,
 		containerOpenCodeCommand,
@@ -79,15 +78,6 @@
 		).filter((entry): entry is [string, string] => Boolean(entry[1]))
 	);
 	/** Published ports, sorted by container port: container port → host port. */
-	const portMappings = $derived(
-		Object.entries(container.ports)
-			.map(([containerPort, hostPort]) => ({
-				containerPort,
-				hostPort,
-				label: getPortLabel(containerPort)
-			}))
-			.sort((a, b) => Number(a.containerPort) - Number(b.containerPort))
-	);
 	/** The exact commands that Open with runs in the terminal drawer, or why it cannot. */
 	const commands = $derived([
 		{
@@ -250,28 +240,11 @@
 
 				<dt class="text-[#4c566a] dark:text-[#d8dee9]/60">Ports</dt>
 				<dd class="min-w-0">
-					{#if portMappings.length > 0}
-						<ul aria-label="Port mapping" class="grid gap-0.5">
-							{#each portMappings as port (port.containerPort)}
-								<li class="flex gap-2">
-									<span class="w-24 shrink-0 truncate text-[#4c566a] dark:text-[#d8dee9]/60"
-										>{port.label}</span
-									>
-									<span class="font-mono text-[#2e3440] dark:text-[#d8dee9]"
-										>{port.containerPort} → host {port.hostPort}</span
-									>
-									{#if container.serviceDockRefs?.[port.containerPort]}<button
-											type="button"
-											class="underline"
-											onclick={() => (configuredPort = port.containerPort)}>Configure app</button
-										>{/if}
-								</li>
-							{/each}
-						</ul>
-					{:else}
-						<span class="text-[#4c566a] dark:text-[#d8dee9]/60">No published ports</span>
-					{/if}
-					<PublishedPorts bindings={container.portBindings} />
+					<PortList
+						{container}
+						policy={servicePorts}
+						onConfigure={(port) => (configuredPort = port)}
+					/>
 				</dd>
 
 				<dt class="text-[#4c566a] dark:text-[#d8dee9]/60">Networks</dt>

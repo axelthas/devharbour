@@ -85,9 +85,9 @@ describe('Devcontainer row', () => {
 		row(running);
 		await page.getByRole('button', { name: 'Details: fixture' }).click();
 		await expect.element(page.getByText('vscode', { exact: true })).toBeVisible();
-		const ports = page.getByRole('list', { name: 'Port mapping' });
-		await expect.element(ports).toHaveTextContent('3000 → host 43000');
-		await expect.element(ports).toHaveTextContent('6904 → host 46904');
+		const ports = page.getByRole('list', { name: 'Ports' });
+		await expect.element(ports).toHaveTextContent('3000 → 43000');
+		await expect.element(ports).toHaveTextContent('6904 → 46904');
 		await expect.element(page.getByText(`${EXEC_PREFIX} zsh -l`)).toBeVisible();
 		await expect
 			.element(page.getByRole('button', { name: 'Copy OpenCode TUI command' }))
@@ -97,7 +97,7 @@ describe('Devcontainer row', () => {
 	it('configures an app from its port in the details', async () => {
 		row({ ...running, serviceDockRefs: { '3000': 'ref-3000' } });
 		await page.getByRole('button', { name: 'Details: fixture' }).click();
-		await expect.element(page.getByRole('button', { name: 'Configure app' })).toBeVisible();
+		await expect.element(page.getByRole('button', { name: /^Configure / }).first()).toBeVisible();
 	});
 
 	it('copies the terminal command from the details', async () => {

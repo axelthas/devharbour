@@ -1326,7 +1326,6 @@
 														containers={group.containers}
 														{vscodeSshHost}
 														servicePorts={data.servicePorts}
-														serviceAccess={data.serviceAccess}
 														onRefresh={refreshContainersAndNetworks}
 														networks={projectNetworks(group.projectName)}
 														{devcontainers}
@@ -1338,7 +1337,6 @@
 														{container}
 														{vscodeSshHost}
 														servicePorts={data.servicePorts}
-														serviceAccess={data.serviceAccess}
 														standalone
 														onRefresh={refreshContainers}
 														onConnectNetwork={openNetworkDrawer}

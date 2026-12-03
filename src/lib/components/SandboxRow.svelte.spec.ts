@@ -42,7 +42,6 @@ function row(container: ContainerData, extra: Record<string, unknown> = {}) {
 				container,
 				vscodeSshHost: '',
 				servicePorts,
-				serviceAccess: 'https',
 				onRefresh,
 				...extra
 			}
@@ -80,17 +79,20 @@ describe('Docker Services row', () => {
 		expect(document.body.textContent).not.toContain('registry.tern.is/polaris/fdp:qkt-4.2');
 	});
 
-	it('lists ports in the details and opens a web port of a container outside the dock in a new tab', async () => {
+	it('lists each port on one line with local http and https links', async () => {
 		row(sandbox);
-		expect(document.querySelector('[aria-label="Port mapping"]')).toBeNull();
+		expect(document.querySelector('[aria-label="Ports"]')).toBeNull();
 		await page.getByRole('button', { name: 'Details: polaris-qkt-fdp-b' }).click();
-		const ports = page.getByRole('list', { name: 'Port mapping' });
+		const ports = page.getByRole('list', { name: 'Ports' });
 		await expect.element(ports).toBeVisible();
-		// The IPv4 and IPv6 bindings of one port fold into one line.
+		// The IPv4 and IPv6 bindings of one port fold into one line; there is no second list.
 		expect(ports.element().querySelectorAll('li')).toHaveLength(2);
-		const open = page.getByRole('link', { name: 'Open NoVNC in a new tab' });
-		await expect.element(open).toHaveAttribute('target', '_blank');
-		expect(document.querySelectorAll('a[target="_blank"]')).toHaveLength(1);
+		expect(document.querySelector('[aria-label="Published bindings"]')).toBeNull();
+		const http = page.getByRole('link', { name: 'Open NoVNC over HTTP on this host' });
+		await expect.element(http).toHaveAttribute('target', '_blank');
+		expect(http.element().getAttribute('href')).toMatch(/^http:\/\/127\.0\.0\.1:\d+\//);
+		const https = page.getByRole('link', { name: 'Open NoVNC over HTTPS on this host' });
+		expect(https.element().getAttribute('href')).toMatch(/^https:\/\/127\.0\.0\.1:\d+\//);
 		await expect.element(page.getByText('registry.tern.is/polaris/fdp:qkt-4.2')).toBeVisible();
 	});
 
@@ -114,9 +116,7 @@ describe('Docker Services row', () => {
 		vi.stubGlobal('fetch', fetch);
 		row({ ...sandbox, isPromoted: true, serviceDockRefs: { '6904': 'a'.repeat(64) } });
 		await page.getByRole('button', { name: 'Details: polaris-qkt-fdp-b' }).click();
-		// Inside the dock a port opens in DevHarbour, so the row offers no new tab.
-		expect(document.querySelectorAll('a[target="_blank"]')).toHaveLength(0);
-		await expect.element(page.getByRole('button', { name: 'Configure app' })).toBeVisible();
+		await expect.element(page.getByRole('button', { name: /^Configure / })).toBeVisible();
 		const toggle = page.getByRole('button', { name: 'In dock' });
 		await expect.element(toggle).toHaveAttribute('aria-pressed', 'true');
 		await toggle.click();

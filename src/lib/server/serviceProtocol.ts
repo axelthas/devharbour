@@ -31,5 +31,6 @@ export function serviceProtocol(
 		const identity = resolveServiceIdentity({}, labels, info.Name, port, explicit ?? 'http');
 		return override?.protocol ?? identity?.protocol ?? explicit ?? 'http';
 	}
-	return override?.allowInViewer ? override.protocol : policy;
+	// Outside the dock only the port policy applies; the dock is the switch for in-app viewing.
+	return policy;
 }

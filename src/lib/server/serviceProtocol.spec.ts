@@ -50,3 +50,14 @@ describe('Docker container in the dock', () => {
 		expect(serviceProtocol(plain, '5012', undefined, undefined, off, promotions)).toBe('off');
 	});
 });
+
+it('ignores the retired viewer setting outside the dock', () => {
+	const allowed = {
+		[serviceOverrideKey({}, '/service', '5012')]: {
+			...setting,
+			protocol: 'https' as const,
+			allowInViewer: true
+		}
+	};
+	expect(serviceProtocol(plain, '5012', undefined, undefined, allowed)).toBeUndefined();
+});

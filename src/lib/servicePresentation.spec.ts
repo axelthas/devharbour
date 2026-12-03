@@ -23,17 +23,24 @@ const container: ContainerData = {
 	portBindings: [{ containerPort: '5000', hostPort: '13000', hostIp: '127.0.0.1', protocol: 'tcp' }]
 };
 
-it('prefers the viewer and offers a direct link through the approved dedicated origin', () => {
-	const routes = serviceActions(container, '5000', {}, 'https', 'dashboard.example', identity);
+it('prefers the viewer and offers a direct link for a container in the dock', () => {
+	const docked = { ...container, isPromoted: true };
+	const routes = serviceActions(docked, '5000', {}, 'https', 'dashboard.example', identity);
 	expect(routes.viewer).toContain('/service?cid=123456789abc&port=5000');
 	expect(routes.primary).toBe(routes.viewer);
 	expect(routes.direct).toBe(`${routes.viewer}&destination=direct`);
 	expect(
-		serviceActions(container, '5000', {}, 'https', 'dashboard.example', {
+		serviceActions(docked, '5000', {}, 'https', 'dashboard.example', {
 			...identity,
 			launch: 'direct'
 		}).primary
 	).toBe(routes.direct);
+});
+
+it('gives no viewer route from the retired viewer setting alone', () => {
+	expect(
+		serviceActions(container, '5000', {}, 'https', 'dashboard.example', identity).viewer
+	).toBeUndefined();
 });
 
 it('does not grant a viewer route from a project declaration or override a global block', () => {

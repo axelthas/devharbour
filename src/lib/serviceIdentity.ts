@@ -17,6 +17,7 @@ export type ServiceOverride = {
 	app: ServiceApp;
 	path: string;
 	launch: 'viewer' | 'direct';
+	/** No longer used: adding the container to the dock replaced it. Kept so older settings still load. */
 	allowInViewer: boolean;
 };
 export type ServiceIdentity = ServiceOverride & { source: 'yours' | 'project' };

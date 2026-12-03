@@ -75,8 +75,7 @@ export function serviceActions(
 	const rawDirect = directServiceUrl(container, port, hostname, protocol, identity?.path);
 	const eligible =
 		access === 'https'
-			? policy[port] !== 'off' &&
-				(isAppContainer(container) || Boolean(identity?.allowInViewer) || Boolean(policy[port]))
+			? policy[port] !== 'off' && (isAppContainer(container) || Boolean(policy[port]))
 			: access === 'gateway' &&
 				Boolean(policy[port] && policy[port] !== 'off') &&
 				embedProfile(port).mode === 'prefix';

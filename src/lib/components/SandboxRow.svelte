@@ -1,17 +1,15 @@
 <script lang="ts">
 	import { onDestroy } from 'svelte';
-	import { Check, ChevronRight, Copy, ExternalLink, Globe, Loader2, Pin } from 'lucide-svelte';
-	import { page } from '$app/state';
-	import type { ContainerData, ServiceAccess, ServicePortPolicy } from '$lib/types';
+	import { Check, ChevronRight, Copy, Globe, Loader2, Pin } from 'lucide-svelte';
+	import type { ContainerData, ServicePortPolicy } from '$lib/types';
 	import { ContainerActions, TRANSITION_LABELS } from '$lib/containerActions.svelte';
 	import { containerExposure } from '$lib/publishedPorts';
 	import { DEFAULT_NETWORKS } from '$lib/networkRules';
 	import { serviceShellCommand } from '$lib/containerOpenTargets';
-	import { serviceActions, serviceGraphic } from '$lib/servicePresentation';
 	import { setDockPromotion } from '$lib/dockPromotion';
 	import BrainAccessButton from './BrainAccessButton.svelte';
 	import DevcontainerControls from './DevcontainerControls.svelte';
-	import PublishedPorts from './PublishedPorts.svelte';
+	import PortList from './PortList.svelte';
 	import ServiceIdentityDialog from './ServiceIdentityDialog.svelte';
 
 	interface Props {
@@ -19,7 +17,6 @@
 		vscodeSshHost: string;
 		/** Which container ports are web services, and how the dashboard opens them */
 		servicePorts?: ServicePortPolicy;
-		serviceAccess?: ServiceAccess;
 		/** Outside a Compose group there is no group header, so the row labels its own exposure. */
 		standalone?: boolean;
 		onRefresh: () => Promise<void>;
@@ -30,7 +27,6 @@
 		container,
 		vscodeSshHost,
 		servicePorts = {},
-		serviceAccess = 'direct',
 		standalone = false,
 		onRefresh,
 		onConnectNetwork
@@ -51,31 +47,6 @@
 		actions.loadingAction ? TRANSITION_LABELS[actions.loadingAction] : ''
 	);
 	const containerName = $derived(container.name.replace(/^\//, ''));
-	/** Published TCP ports, each with its app name and the address to open in a new tab. */
-	const portRows = $derived(
-		(container.portBindings ?? [])
-			.filter((binding) => binding.protocol === 'tcp')
-			.filter(
-				(binding, index, all) =>
-					all.findIndex((other) => other.containerPort === binding.containerPort) === index
-			)
-			.map((binding) => {
-				const port = binding.containerPort;
-				const routes = serviceActions(
-					container,
-					port,
-					servicePorts,
-					serviceAccess,
-					page.url.hostname
-				);
-				return {
-					port,
-					hostPort: binding.hostPort,
-					label: serviceGraphic(port, container.serviceIdentities?.[port]).name,
-					open: routes.direct ?? routes.viewer
-				};
-			})
-	);
 	let configuredPort = $state<string | null>(null);
 	let saving = $state(false);
 
@@ -240,41 +211,11 @@
 
 				<dt class="text-[#4c566a] dark:text-[#d8dee9]/60">Ports</dt>
 				<dd class="min-w-0">
-					{#if portRows.length > 0}
-						<ul aria-label="Port mapping" class="grid gap-0.5">
-							{#each portRows as row (row.port)}
-								<li class="flex flex-wrap items-center gap-x-2">
-									<span class="w-24 shrink-0 truncate text-[#4c566a] dark:text-[#d8dee9]/60"
-										>{row.label}</span
-									>
-									<span class="font-mono text-[#2e3440] dark:text-[#d8dee9]"
-										>{row.port} → host {row.hostPort}</span
-									>
-									{#if row.open && !container.isPromoted}
-										<!-- eslint-disable svelte/no-navigation-without-resolve -- service addresses leave DevHarbour -->
-										<a
-											href={row.open}
-											target="_blank"
-											rel="noopener noreferrer external"
-											class="inline-flex items-center gap-1 underline"
-											aria-label={`Open ${row.label} in a new tab`}
-											>Open <ExternalLink size={11} /></a
-										>
-										<!-- eslint-enable svelte/no-navigation-without-resolve -->
-									{/if}
-									{#if container.serviceDockRefs?.[row.port]}<button
-											type="button"
-											class="underline"
-											onclick={() => (configuredPort = row.port)}
-											>{container.isPromoted ? 'Configure app' : 'Configure service'}</button
-										>{/if}
-								</li>
-							{/each}
-						</ul>
-					{:else}
-						<span class="text-[#4c566a] dark:text-[#d8dee9]/60">No published ports</span>
-					{/if}
-					<PublishedPorts bindings={container.portBindings} />
+					<PortList
+						{container}
+						policy={servicePorts}
+						onConfigure={(port) => (configuredPort = port)}
+					/>
 				</dd>
 
 				<dt class="text-[#4c566a] dark:text-[#d8dee9]/60">Networks</dt>

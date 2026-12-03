@@ -13,7 +13,7 @@
 	} from 'lucide-svelte';
 	import { errorMessage, latestRequest, requestJson } from '$lib/requests';
 	import RequestError from './RequestError.svelte';
-	import type { ContainerData, NetworkData, ServiceAccess, ServicePortPolicy } from '$lib/types';
+	import type { ContainerData, NetworkData, ServicePortPolicy } from '$lib/types';
 	import { containerExposure } from '$lib/publishedPorts';
 	import SandboxRow from './SandboxRow.svelte';
 	import ComposeNetworks from './ComposeNetworks.svelte';
@@ -33,7 +33,6 @@
 
 		/** Which container ports are web services, and how the dashboard opens them */
 		servicePorts?: ServicePortPolicy;
-		serviceAccess?: ServiceAccess;
 		onRefresh: () => Promise<void>;
 		/** Networks that the project created or has containers on */
 		networks?: NetworkData[];
@@ -49,7 +48,6 @@
 		vscodeSshHost,
 
 		servicePorts = {},
-		serviceAccess = 'direct',
 		onRefresh,
 		networks = [],
 		devcontainers = [],
@@ -165,14 +163,7 @@
 
 {#snippet containerRow(container: ContainerData)}
 	<div>
-		<SandboxRow
-			{container}
-			{vscodeSshHost}
-			{servicePorts}
-			{serviceAccess}
-			{onRefresh}
-			{onConnectNetwork}
-		/>
+		<SandboxRow {container} {vscodeSshHost} {servicePorts} {onRefresh} {onConnectNetwork} />
 		{#if presenter.Row && view}
 			{@const Row = presenter.Row}
 			<Row {view} {container} />

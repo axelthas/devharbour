@@ -143,20 +143,11 @@
 					></select
 				></label
 			>
-			{#if !isAppContainer(container)}
-				<label class="flex items-start gap-2 text-sm"
-					><input
-						class="mt-0.5 rounded"
-						type="checkbox"
-						bind:checked={settings.allowInViewer}
-					/><span
-						>Allow this service in DevHarbour’s Tailscale viewer. Only enable for an app you trust.</span
-					></label
-				>
-			{:else}<p class="text-xs">
-					Protocol is between DevHarbour and the app. In-app viewing requires an isolated HTTPS
-					service origin.
-				</p>{/if}
+			<p class="text-xs">
+				{isAppContainer(container)
+					? 'This container is in the dock, so this app opens inside DevHarbour. Protocol is between DevHarbour and the app. In-app viewing requires an isolated HTTPS service origin.'
+					: 'Add this container to the dock to open its ports inside DevHarbour.'}
+			</p>
 		{/if}
 		<p class="text-xs">
 			Saved on this DevHarbour instance. Container rebuilds keep this setting when the service
