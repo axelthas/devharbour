@@ -1,4 +1,4 @@
-/** Browser regressions for the Docker Services row: one row, Services menu, and details. */
+/** Browser regressions for the Docker Services row: one line, Add to dock, and details. */
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { page } from 'vitest/browser';
 import { mount, unmount } from 'svelte';
@@ -34,7 +34,6 @@ function row(container: ContainerData, extra: Record<string, unknown> = {}) {
 	const target = document.createElement('div');
 	document.body.append(target);
 	targets.push(target);
-	const onOpenTerminal = vi.fn();
 	const onRefresh = vi.fn(async () => {});
 	mounted.push(
 		mount(SandboxRow, {
@@ -45,12 +44,11 @@ function row(container: ContainerData, extra: Record<string, unknown> = {}) {
 				servicePorts,
 				serviceAccess: 'https',
 				onRefresh,
-				onOpenTerminal,
 				...extra
 			}
 		})
 	);
-	return { onOpenTerminal, onRefresh };
+	return { onRefresh };
 }
 
 /** Tear down timers without issuing container actions. */
@@ -62,50 +60,68 @@ afterEach(async () => {
 });
 
 describe('Docker Services row', () => {
-	it('keeps the published ports out of the row until the details open', async () => {
+	it('shows the container controls in the line, without menus or rebuild', async () => {
+		const onConnectNetwork = vi.fn();
+		row(sandbox, { onConnectNetwork });
+		await expect
+			.element(page.getByRole('link', { name: 'Open polaris-qkt-fdp-b in VS Code' }))
+			.toHaveAttribute(
+				'href',
+				expect.stringMatching(/^vscode:\/\/vscode-remote\/attached-container\+/)
+			);
+		await expect.element(page.getByRole('button', { name: /Restart/ })).toBeVisible();
+		await expect.element(page.getByRole('button', { name: /Stop/ })).toBeVisible();
+		await page.getByRole('button', { name: /network/i }).click();
+		expect(onConnectNetwork).toHaveBeenCalledWith(sandbox);
+		expect(document.body.textContent).not.toContain('Rebuild');
+		for (const name of ['Services: polaris-qkt-fdp-b', 'Open with: polaris-qkt-fdp-b'])
+			expect(document.querySelector(`[aria-label="${name}"]`)).toBeNull();
+		// The image moves to the details and the name tooltip.
+		expect(document.body.textContent).not.toContain('registry.tern.is/polaris/fdp:qkt-4.2');
+	});
+
+	it('lists ports in the details and opens a web port of a container outside the dock in a new tab', async () => {
 		row(sandbox);
-		expect(document.querySelector('[aria-label="Published ports"]')).toBeNull();
+		expect(document.querySelector('[aria-label="Port mapping"]')).toBeNull();
 		await page.getByRole('button', { name: 'Details: polaris-qkt-fdp-b' }).click();
-		const ports = page.getByRole('list', { name: 'Published ports' });
+		const ports = page.getByRole('list', { name: 'Port mapping' });
 		await expect.element(ports).toBeVisible();
 		// The IPv4 and IPv6 bindings of one port fold into one line.
 		expect(ports.element().querySelectorAll('li')).toHaveLength(2);
-		await expect.element(ports).toHaveTextContent('HTTPS in dashboard');
-		await expect.element(ports).toHaveTextContent('TCP · copy address');
+		const open = page.getByRole('link', { name: 'Open NoVNC in a new tab' });
+		await expect.element(open).toHaveAttribute('target', '_blank');
+		expect(document.querySelectorAll('a[target="_blank"]')).toHaveLength(1);
+		await expect.element(page.getByText('registry.tern.is/polaris/fdp:qkt-4.2')).toBeVisible();
 	});
 
-	it('opens a web port in the dashboard and copies the address of a TCP-only port', async () => {
-		const open = vi.spyOn(window, 'open').mockReturnValue(null);
-		const writeText = vi.spyOn(navigator.clipboard, 'writeText').mockResolvedValue(undefined);
-		row(sandbox);
-		await page.getByRole('button', { name: 'Services: polaris-qkt-fdp-b' }).click();
-		await page.getByRole('menuitem', { name: /NoVNC/ }).click();
-		expect(open).toHaveBeenCalledOnce();
-		expect(new URL(String(open.mock.calls[0][0]), window.location.origin).pathname).toBe(
-			'/service'
-		);
-
-		await page.getByRole('button', { name: 'Services: polaris-qkt-fdp-b' }).click();
-		await page.getByRole('menuitem', { name: /Port 5904/ }).click();
-		expect(writeText).toHaveBeenCalledWith(`${window.location.hostname}:32000`);
-		await expect
-			.element(page.getByRole('status'))
-			.toHaveTextContent(`Copied ${window.location.hostname}:32000`);
+	it('adds the container to the dock and refreshes', async () => {
+		const fetch = vi.fn(async () => Response.json({ promoted: true }));
+		vi.stubGlobal('fetch', fetch);
+		const { onRefresh } = row(sandbox);
+		const toggle = page.getByRole('button', { name: 'Add to dock' });
+		await expect.element(toggle).toHaveAttribute('aria-pressed', 'false');
+		await toggle.click();
+		expect(fetch).toHaveBeenCalledWith('/api/containers/cccccccccccc/dock', {
+			method: 'PUT',
+			headers: { 'Content-Type': 'application/json' },
+			body: JSON.stringify({ promoted: true })
+		});
+		await expect.poll(() => onRefresh.mock.calls.length).toBe(1);
 	});
 
-	it('opens a shell from Open with and offers no rebuild', async () => {
-		const { onOpenTerminal } = row(sandbox);
-		await page.getByRole('button', { name: 'Open with: polaris-qkt-fdp-b' }).click();
-		await page.getByRole('menuitem', { name: 'Terminal', exact: true }).click();
-		expect(onOpenTerminal).toHaveBeenCalledWith(
-			expect.any(String),
-			'docker exec -it polaris-qkt-fdp-b bash || docker exec -it polaris-qkt-fdp-b sh',
-			'polaris-qkt-fdp-b',
-			''
-		);
-		await page.getByRole('button', { name: 'Container actions: polaris-qkt-fdp-b' }).click();
-		await expect.element(page.getByRole('menuitem', { name: /Restart/ })).toBeVisible();
-		expect(document.body.textContent).not.toContain('Rebuild and restart');
+	it('removes a container from the dock and shows its ports as apps', async () => {
+		const fetch = vi.fn(async (...args: unknown[]) => Response.json({ promoted: false, args }));
+		vi.stubGlobal('fetch', fetch);
+		row({ ...sandbox, isPromoted: true, serviceDockRefs: { '6904': 'a'.repeat(64) } });
+		await page.getByRole('button', { name: 'Details: polaris-qkt-fdp-b' }).click();
+		// Inside the dock a port opens in DevHarbour, so the row offers no new tab.
+		expect(document.querySelectorAll('a[target="_blank"]')).toHaveLength(0);
+		await expect.element(page.getByRole('button', { name: 'Configure app' })).toBeVisible();
+		const toggle = page.getByRole('button', { name: 'In dock' });
+		await expect.element(toggle).toHaveAttribute('aria-pressed', 'true');
+		await toggle.click();
+		const init = fetch.mock.calls[0][1] as RequestInit;
+		expect(JSON.parse(String(init.body))).toEqual({ promoted: false });
 	});
 
 	it('labels all-interface exposure on a standalone row', async () => {
@@ -113,9 +129,9 @@ describe('Docker Services row', () => {
 		await expect.element(page.getByText('All interfaces', { exact: true })).toBeVisible();
 	});
 
-	it('offers Start instead of Services when the container is stopped', async () => {
+	it('offers Start when the container is stopped', async () => {
 		row({ ...sandbox, state: 'exited' });
-		await expect.element(page.getByRole('button', { name: 'Start' })).toBeVisible();
-		expect(document.querySelector('[aria-label="Services: polaris-qkt-fdp-b"]')).toBeNull();
+		await expect.element(page.getByRole('button', { name: /Start/ })).toBeVisible();
+		await expect.element(page.getByRole('button', { name: 'Add to dock' })).toBeVisible();
 	});
 });

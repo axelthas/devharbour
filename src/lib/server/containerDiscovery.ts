@@ -1,3 +1,4 @@
+import { dockPromotionKey, readDockPromotions } from './dockPromotions.js';
 import {
 	readServiceOverrides,
 	resolveServiceIdentity,
@@ -26,11 +27,15 @@ function cleanProjectName(rawName: string): string {
 
 /** Read devcontainers and Docker services from the daemon for initial load and polling. */
 export async function listDashboardContainers(): Promise<ContainerData[]> {
-	const [rawContainers, overrides] = await Promise.all([
+	const [rawContainers, overrides, promotions] = await Promise.all([
 		docker.listContainers({ all: true }),
 		readServiceOverrides().catch(() => {
 			console.error('[services] Cannot read service overrides');
 			return {};
+		}),
+		readDockPromotions().catch(() => {
+			console.error('[dock] Cannot read dock promotions');
+			return new Set<string>();
 		})
 	]);
 	let policy: ReturnType<typeof resolveServicePorts> = {};
@@ -106,6 +111,9 @@ export async function listDashboardContainers(): Promise<ContainerData[]> {
 		if (!isDevcontainer && !usesHostNetwork && Object.keys(ports).length === 0 && !composeProject)
 			continue;
 
+		// A container in the dock follows the devcontainer app rules.
+		const isPromoted = !isDevcontainer && promotions.has(dockPromotionKey(labels, rawName));
+		const appRules = isDevcontainer || isPromoted;
 		const localWorkspacePath = labels['devcontainer.local_folder'] ?? undefined;
 		const projectName = localWorkspacePath
 			? basename(localWorkspacePath)
@@ -121,14 +129,14 @@ export async function listDashboardContainers(): Promise<ContainerData[]> {
 						labels,
 						rawName,
 						containerPort,
-						isDevcontainer ? (explicitPolicy[containerPort] ?? 'http') : policy[containerPort]
+						appRules ? (explicitPolicy[containerPort] ?? 'http') : policy[containerPort]
 					);
 				return identity ? [[containerPort, identity]] : [];
 			})
 		);
 
 		// Explicit policy blocks a port; saved/project settings otherwise precede the HTTP default.
-		const serviceAppProtocols = isDevcontainer
+		const serviceAppProtocols = appRules
 			? Object.fromEntries(
 					portBindings.flatMap(({ containerPort, protocol }) =>
 						protocol !== 'tcp'
@@ -163,6 +171,7 @@ export async function listDashboardContainers(): Promise<ContainerData[]> {
 			projectName,
 			state: c.State ?? 'unknown',
 			isDevcontainer,
+			...(isPromoted ? { isPromoted } : {}),
 			ports,
 			portBindings,
 			serviceDockRefs,

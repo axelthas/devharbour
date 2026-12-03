@@ -9,8 +9,16 @@
 		actions: ContainerActions;
 		vscodeSshHost?: string;
 		onConnectNetwork?: () => void;
+		/** Plain Docker containers have no rebuild. */
+		rebuild?: boolean;
 	}
-	let { container, actions, vscodeSshHost = '', onConnectNetwork }: Props = $props();
+	let {
+		container,
+		actions,
+		vscodeSshHost = '',
+		onConnectNetwork,
+		rebuild = true
+	}: Props = $props();
 	const running = $derived(container.state === 'running');
 	// The same link as Open with > VS Code: the project inside the running devcontainer,
 	// or the host folder while the container is stopped.
@@ -29,9 +37,11 @@
 			href={vscodeHref}
 			rel="external"
 			aria-label={`Open ${container.projectName} in VS Code`}
-			title={running
-				? 'Open the project inside this devcontainer'
-				: 'Container stopped: open the host folder'}
+			title={!running
+				? 'Container stopped: open the host folder'
+				: container.isDevcontainer
+					? 'Open the project inside this devcontainer'
+					: 'Attach VS Code to this container'}
 			class="control"><Code size={14} /><span>VS Code</span></a
 		>
 		<!-- eslint-enable svelte/no-navigation-without-resolve -->
@@ -68,16 +78,18 @@
 			class="control"><Play size={14} /><span>Start</span></button
 		>
 	{/if}
-	<button
-		type="button"
-		disabled={actions.busy || !actions.canRebuild}
-		onclick={() => void actions.rebuild()}
-		title={actions.canRebuild
-			? 'Rebuild and restart'
-			: 'Rebuild unavailable: workspace or exact configuration is missing'}
-		aria-label={`Rebuild and restart ${container.projectName}`}
-		class="control"><Hammer size={14} /><span>Rebuild</span></button
-	>
+	{#if rebuild}
+		<button
+			type="button"
+			disabled={actions.busy || !actions.canRebuild}
+			onclick={() => void actions.rebuild()}
+			title={actions.canRebuild
+				? 'Rebuild and restart'
+				: 'Rebuild unavailable: workspace or exact configuration is missing'}
+			aria-label={`Rebuild and restart ${container.projectName}`}
+			class="control"><Hammer size={14} /><span>Rebuild</span></button
+		>
+	{/if}
 	{#if onConnectNetwork}<button
 			type="button"
 			disabled={actions.busy || !running}

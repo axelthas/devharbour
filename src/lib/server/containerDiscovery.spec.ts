@@ -131,3 +131,30 @@ it('lists portless host-network services without adding port bindings', async ()
 		{ name: '/container-4', isDevcontainer: true, state: 'running', ports: {}, portBindings: [] }
 	]);
 });
+
+it('marks a Docker container in the dock and gives its published ports the HTTP app rule', async () => {
+	const { mkdtemp, rm } = await import('node:fs/promises');
+	const { tmpdir } = await import('node:os');
+	const { join } = await import('node:path');
+	const { dockPromotionKey, saveDockPromotion } = await import('./dockPromotions');
+	const directory = await mkdtemp(join(tmpdir(), 'discovery-dock-'));
+	process.env.DOCK_PROMOTIONS_FILE = join(directory, 'dock-promotions.json');
+	try {
+		await saveDockPromotion(dockPromotionKey({}, '/grafana'), true);
+		const published = (port: number) => ({
+			Ports: [{ PrivatePort: port, PublicPort: port + 40000, Type: 'tcp', IP: '127.0.0.1' }]
+		});
+		listContainers.mockResolvedValue([
+			container(5, 'grafana/grafana', { Names: ['/grafana'], ...published(3333) }),
+			container(6, 'registry:2', { Names: ['/registry'], ...published(5000) })
+		]);
+		inspect.mockResolvedValue({ HostConfig: { PortBindings: {} } });
+		const [grafana, registry] = (await loadDashboardData()).containers;
+		expect(grafana).toMatchObject({ isPromoted: true, serviceAppProtocols: { '3333': 'http' } });
+		expect(registry.isPromoted).toBeUndefined();
+		expect(registry.serviceAppProtocols).toBeUndefined();
+	} finally {
+		delete process.env.DOCK_PROMOTIONS_FILE;
+		await rm(directory, { recursive: true, force: true });
+	}
+});

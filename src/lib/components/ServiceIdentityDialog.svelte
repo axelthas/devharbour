@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { isAppContainer } from '$lib/devcontainerIdentity';
 	import { onMount } from 'svelte';
 	import { resolve } from '$app/paths';
 	import { SERVICE_APPS, type ServiceOverride } from '$lib/serviceIdentity';
@@ -96,7 +97,7 @@
 			<Icon size={24} class={preview.accent} />
 			<div>
 				<h2 id={`${uid}-title`} class="text-lg font-bold">
-					{container.isDevcontainer ? 'Configure app' : 'Configure service'}
+					{isAppContainer(container) ? 'Configure app' : 'Configure service'}
 				</h2>
 				<p class="text-sm">
 					{container.composeService ?? container.projectName} · {port}{container.ports[port]
@@ -142,7 +143,7 @@
 					></select
 				></label
 			>
-			{#if !container.isDevcontainer}
+			{#if !isAppContainer(container)}
 				<label class="flex items-start gap-2 text-sm"
 					><input
 						class="mt-0.5 rounded"

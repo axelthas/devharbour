@@ -154,9 +154,12 @@ test('keeps a real wterm session across app switches without replaying its comma
 		await expect(page.getByText('SHELL_FIXTURE_READY')).toBeVisible();
 		expect(postCount()).toBe(1);
 	} finally {
-		for (const session of sessions)
+		// Leave the app first: an open Terminal app restarts every shell that the cleanup ends.
+		const origin = new URL(page.url()).origin;
+		await page.goto('about:blank');
+		for (const session of [...sessions])
 			await page.request.delete('/api/terminal/sessions', {
-				headers: { Origin: new URL(page.url()).origin },
+				headers: { Origin: origin },
 				data: { id: session }
 			});
 	}
@@ -273,4 +276,87 @@ test('resizes the dock and shows the solution and the design selection', async (
 		.poll(() => terminal.evaluate((element) => getComputedStyle(element).boxShadow))
 		.toMatch(/0px 0px 0px 1px inset/);
 	await page.screenshot({ path: 'test-results/app-shell-dock.png' });
+});
+
+test('adds a Docker container to the dock with a Terminal app and removes it again', async ({
+	page
+}) => {
+	const { sessions } = await setup(page);
+	const grafanaId = 'ccddeeff0011';
+	let promoted = false;
+	const commands: string[] = [];
+	/** A standalone Docker container; the dock setting decides how it is shown. */
+	const grafana = (): ContainerData => ({
+		id: grafanaId,
+		name: '/grafana',
+		projectName: 'grafana',
+		state: 'running',
+		isDevcontainer: false,
+		...(promoted ? { isPromoted: true, serviceAppProtocols: { '3333': 'http' as const } } : {}),
+		image: 'grafana/grafana:11.3.0',
+		ports: { '3333': '43000' },
+		portBindings: [
+			{ containerPort: '3333', hostPort: '43000', hostIp: '127.0.0.1', protocol: 'tcp' }
+		],
+		serviceDockRefs: { '3333': 'c'.repeat(64) }
+	});
+	// Later routes run first: serve both containers and record the Docker shell command.
+	await page.route('**/api/containers', (route) => route.fulfill({ json: [fixture(), grafana()] }));
+	await page.route(`**/api/containers/${grafanaId}/dock`, async (route) => {
+		promoted = route.request().postDataJSON().promoted;
+		await route.fulfill({ json: { promoted } });
+	});
+	await page.route('**/api/terminal/sessions', async (route) => {
+		if (route.request().method() === 'POST') commands.push(route.request().postDataJSON().command);
+		await route.fallback();
+	});
+	try {
+		await page.getByRole('link', { name: 'Home' }).click();
+		await page.getByRole('button', { name: 'Add to dock' }).click();
+		await expect(page.getByText('Docker containers', { exact: true })).toBeVisible();
+		const group = page.getByRole('button', { name: 'Apps in grafana' });
+		await expect(group.locator('[data-container-icon]')).toBeVisible();
+		await expect(group).toHaveAttribute(
+			'title',
+			/Standalone container\nImage: grafana\/grafana:11\.3\.0/
+		);
+		await expect(page.getByRole('button', { name: 'In dock' })).toHaveAttribute(
+			'aria-pressed',
+			'true'
+		);
+
+		// Same rules as a devcontainer: a Terminal app and an app per published port, no OpenCode TUI.
+		await group.click();
+		await expect(page.getByRole('link', { name: 'Port 3333: grafana' })).toBeVisible();
+		await expect(page.getByRole('link', { name: 'OpenCode TUI: grafana' })).toHaveCount(0);
+		await page.getByRole('link', { name: 'Terminal: grafana' }).click();
+		await expect(
+			page.getByRole('tabpanel', { name: 'Terminal 1' }).getByText('SHELL_FIXTURE_READY')
+		).toBeVisible({
+			timeout: 15000
+		});
+		expect(commands).toEqual(['docker exec -it grafana bash || docker exec -it grafana sh']);
+		const session = sessions.at(-1)!;
+
+		// Removing it closes the app and ends its shell; the container keeps running.
+		await page.getByRole('region', { name: 'grafana' }).hover();
+		await page.getByRole('button', { name: 'Remove grafana from the dock' }).click();
+		await expect(page).toHaveURL(/\/$/);
+		await expect(group).toHaveCount(0);
+		await expect(page.getByRole('button', { name: 'Add to dock' })).toBeVisible();
+		await expect
+			.poll(async () => {
+				const response = await page.request.get(`/api/terminal/sessions?id=${session}`);
+				return response.ok() ? (await response.json()).status : 'gone';
+			})
+			.not.toBe('running');
+	} finally {
+		const origin = new URL(page.url()).origin;
+		await page.goto('about:blank');
+		for (const id of [...sessions])
+			await page.request.delete('/api/terminal/sessions', {
+				headers: { Origin: origin },
+				data: { id }
+			});
+	}
 });

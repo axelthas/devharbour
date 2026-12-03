@@ -13,7 +13,12 @@ until the operator starts the tab again.
 	import { Plus, X } from 'lucide-svelte';
 	import TerminalTab from './TerminalTab.svelte';
 	import type { ContainerData } from '$lib/types';
-	import { containerOpenCodeCommand, containerShellCommand } from '$lib/containerOpenTargets';
+	import {
+		containerOpenCodeCommand,
+		containerShellCommand,
+		serviceShellCommand
+	} from '$lib/containerOpenTargets';
+	import { isAppContainer } from '$lib/devcontainerIdentity';
 	import { generateId } from '$lib';
 	import {
 		readAppTerminal,
@@ -71,8 +76,12 @@ until the operator starts the tab again.
 		return app.kind === 'opencode' ? 'OpenCode TUI' : `Terminal ${index + 1}`;
 	}
 
-	/** The command of an app in a container, or null when it cannot run there. */
+	/**
+	 * The command of an app in a container, or null when it cannot run there. A Docker container
+	 * in the dock gets the plain Docker shell (bash, else sh, as the image user) and no OpenCode TUI.
+	 */
 	function commandFor(target: ContainerData, appKind: Kind): string | null {
+		if (!target.isDevcontainer) return appKind === 'terminal' ? serviceShellCommand(target) : null;
 		if (appKind === 'opencode' && openCode.get(target.id) !== true) return null;
 		return appKind === 'terminal'
 			? containerShellCommand(target)
@@ -223,16 +232,36 @@ until the operator starts the tab again.
 		if (target && appKind && available) untrack(() => void openApp(target, appKind));
 	});
 
-	// A stopped or removed container takes its apps with it.
+	/** End every session of an app and forget its tabs. */
+	function endApp(app: App) {
+		for (const tab of app.tabs) {
+			retireAppTerminalSession(sessionStorage, tab.sessionId);
+			void fetch('/api/terminal/sessions', {
+				method: 'DELETE',
+				headers: { 'Content-Type': 'application/json' },
+				body: JSON.stringify({ id: tab.sessionId })
+			}).catch(() => {});
+		}
+		writeAppTerminal(sessionStorage, app.key, { tabs: [], active: '' });
+	}
+
+	// A stopped or removed container takes its apps with it. A running container that left the
+	// dock also ends its Terminal sessions, because nothing else shows them.
 	$effect(() => {
 		const live = new Set(
 			containers
-				.filter((entry) => entry.isDevcontainer && entry.state === 'running')
+				.filter((entry) => isAppContainer(entry) && entry.state === 'running')
+				.map((entry) => entry.id)
+		);
+		const removed = new Set(
+			containers
+				.filter((entry) => !isAppContainer(entry) && entry.state === 'running')
 				.map((entry) => entry.id)
 		);
 		untrack(() => {
-			if (apps.some((app) => !live.has(app.containerId)))
-				apps = apps.filter((app) => live.has(app.containerId));
+			if (!apps.some((app) => !live.has(app.containerId))) return;
+			for (const app of apps) if (removed.has(app.containerId)) endApp(app);
+			apps = apps.filter((app) => live.has(app.containerId));
 		});
 	});
 </script>

@@ -35,7 +35,6 @@
 		servicePorts?: ServicePortPolicy;
 		serviceAccess?: ServiceAccess;
 		onRefresh: () => Promise<void>;
-		onOpenTerminal?: (id: string, command: string, name: string, cwd: string) => void;
 		/** Networks that the project created or has containers on */
 		networks?: NetworkData[];
 		/** Devcontainers that can join those networks */
@@ -52,7 +51,6 @@
 		servicePorts = {},
 		serviceAccess = 'direct',
 		onRefresh,
-		onOpenTerminal,
 		networks = [],
 		devcontainers = [],
 		onConnectNetwork
@@ -173,7 +171,7 @@
 			{servicePorts}
 			{serviceAccess}
 			{onRefresh}
-			{onOpenTerminal}
+			{onConnectNetwork}
 		/>
 		{#if presenter.Row && view}
 			{@const Row = presenter.Row}

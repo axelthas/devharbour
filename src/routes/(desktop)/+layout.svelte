@@ -19,7 +19,9 @@
 		X,
 		Terminal,
 		Settings2,
-		ChevronRight
+		ChevronRight,
+		Container,
+		PinOff
 	} from 'lucide-svelte';
 	import { resolve } from '$app/paths';
 	import { goto } from '$app/navigation';
@@ -58,7 +60,8 @@
 	import AppTerminals from '$lib/components/AppTerminals.svelte';
 	import { appTerminalSessionIds } from '$lib/appTerminalStore';
 	import ServiceIdentityDialog from '$lib/components/ServiceIdentityDialog.svelte';
-	import { containerSolution } from '$lib/devcontainerIdentity';
+	import { containerSolution, isAppContainer } from '$lib/devcontainerIdentity';
+	import { setDockPromotion } from '$lib/dockPromotion';
 	import {
 		clampDockWidth,
 		DOCK_DEFAULT_WIDTH,
@@ -119,7 +122,9 @@
 	const inApp = $derived(appRoute || terminalRoute);
 	const terminalContainer = $derived(
 		terminalRoute
-			? containers.find((c) => c.isDevcontainer && c.id === page.params.id && c.state === 'running')
+			? containers.find(
+					(c) => isAppContainer(c) && c.id === page.params.id && c.state === 'running'
+				)
 			: undefined
 	);
 	const terminalKind = $derived(
@@ -198,6 +203,15 @@
 	/** Hover text of a devcontainer in the dock: project, solution and container. */
 	function dockGroupTitle(name: string, container?: ContainerData): string {
 		if (!container) return name;
+		if (!container.isDevcontainer)
+			return [
+				name,
+				`Container: ${container.name.replace(/^\//, '')}`,
+				container.composeProject
+					? `Compose project: ${container.composeProject}`
+					: 'Standalone container',
+				`Image: ${container.image}`
+			].join('\n');
 		const solution = containerSolution(container.localWorkspacePath);
 		return [
 			name,
@@ -264,9 +278,15 @@
 				name: string;
 				entries: { service: DockService; container: ContainerData }[];
 				container?: ContainerData;
+				promoted: boolean;
 			}
 		>();
-		for (const container of containers.filter((c) => c.isDevcontainer && c.state === 'running')) {
+		// Devcontainers first, then the Docker containers that the operator added to the dock.
+		const running = containers.filter((c) => isAppContainer(c) && c.state === 'running');
+		for (const container of [
+			...running.filter((c) => c.isDevcontainer),
+			...running.filter((c) => !c.isDevcontainer)
+		]) {
 			const entries = Object.entries(container.serviceDockRefs ?? {})
 				.flatMap(([port, ref]) => {
 					const service = dockService(ref, port);
@@ -280,18 +300,33 @@
 					return [{ service, container }];
 				})
 				.sort((a, b) => Number(a.service.port) - Number(b.service.port));
-			groups.set(container.id, { name: container.projectName, entries, container });
-		}
-		// Keep explicitly opened non-devcontainer services from the previous dock.
-		for (const service of dock.entries) {
-			const container = dockContainer(containers, service);
-			if (!container || container.isDevcontainer) continue;
-			if (!groups.has(container.id))
-				groups.set(container.id, { name: container.projectName, entries: [] });
-			groups.get(container.id)?.entries.push({ service, container });
+			groups.set(container.id, {
+				name: container.composeService ?? container.projectName,
+				entries,
+				container,
+				promoted: !container.isDevcontainer
+			});
 		}
 		return [...groups.entries()];
 	});
+	const firstPromotedKey = $derived(dockGroups.find(([, group]) => group.promoted)?.[0]);
+
+	/** Remove a Docker container from the dock. Its app views close and its Terminal sessions end. */
+	async function demote(container: ContainerData) {
+		try {
+			await setDockPromotion(container.id, false);
+		} catch (cause) {
+			window.alert(cause instanceof Error ? cause.message : 'Could not remove the container');
+			return;
+		}
+		if (
+			terminalContainer?.id === container.id ||
+			(selectedContainer && selectedContainer.id === container.id)
+		)
+			await goto(resolve('/'));
+		await refreshContainersAndNetworks();
+	}
+
 	// A project that occurs more than once in the dock shows its solution below its name.
 	const repeatedProjects = $derived.by(() => {
 		const seen = new SvelteMap<string, number>();
@@ -835,13 +870,27 @@
 				>
 				<div class="min-h-0 flex-1 overflow-auto">
 					{#each dockGroups as [key, group] (key)}
+						{#if group.promoted && key === firstPromotedKey && dockExpanded}<p
+								class="dock-section-label"
+							>
+								Docker containers
+							</p>{/if}
 						<section
 							aria-label={group.name}
-							class="space-y-1 border-t border-[#d8dee9] py-2 dark:border-[#434c5e]"
+							class="dock-group relative space-y-1 border-t border-[#d8dee9] py-2 dark:border-[#434c5e]"
 						>
+							{#if group.promoted && group.container && dockExpanded}<button
+									type="button"
+									class="dock-unpin"
+									aria-label={`Remove ${group.name} from the dock`}
+									title="Remove from the dock. The container keeps running."
+									onclick={() => group.container && void demote(group.container)}
+									><PinOff size={14} /></button
+								>{/if}
 							<button
 								type="button"
 								class="dock-control"
+								class:pr-9={group.promoted && dockExpanded}
 								aria-expanded={expandedGroups.has(key)}
 								aria-label={`Apps in ${group.name}`}
 								title={dockGroupTitle(group.name, group.container)}
@@ -853,8 +902,15 @@
 											? 'rotate-90'
 											: ''}"
 									/>{/if}
-								<span class="relative shrink-0" data-devcontainer-icon>
-									<Box size={17} class="text-[#5e81ac] dark:text-[#81a1c1]" />
+								<span
+									class="relative shrink-0"
+									data-devcontainer-icon={group.promoted ? undefined : ''}
+									data-container-icon={group.promoted ? '' : undefined}
+								>
+									{#if group.promoted}<Container
+											size={17}
+											class="text-[#8fbcbb] dark:text-[#8fbcbb]"
+										/>{:else}<Box size={17} class="text-[#5e81ac] dark:text-[#81a1c1]" />{/if}
 									{#if group.container?.state === 'running'}<span
 											aria-hidden="true"
 											class="absolute -right-0.5 -bottom-0.5 size-2 rounded-full bg-[#a3be8c] ring-2 ring-[#e5e9f0] dark:ring-[#292f3b]"
@@ -1272,7 +1328,6 @@
 														servicePorts={data.servicePorts}
 														serviceAccess={data.serviceAccess}
 														onRefresh={refreshContainersAndNetworks}
-														onOpenTerminal={handleOpenTerminal}
 														networks={projectNetworks(group.projectName)}
 														{devcontainers}
 														onConnectNetwork={openNetworkDrawer}
@@ -1286,7 +1341,7 @@
 														serviceAccess={data.serviceAccess}
 														standalone
 														onRefresh={refreshContainers}
-														onOpenTerminal={handleOpenTerminal}
+														onConnectNetwork={openNetworkDrawer}
 													/>
 												{/each}
 											</div>
@@ -1449,6 +1504,41 @@
 		font-size: 0.875rem;
 	}
 	/* The selection pill of the design: a frost tint with a fine frost outline. */
+	.dock-section-label {
+		margin: 0.5rem 0 0.25rem;
+		padding: 0 0.55rem;
+		font-size: 0.75rem;
+		font-weight: 600;
+		letter-spacing: 0.04em;
+		text-transform: uppercase;
+		opacity: 0.6;
+	}
+	.dock-unpin {
+		position: absolute;
+		top: 0.8rem;
+		right: 0.4rem;
+		z-index: 1;
+		display: grid;
+		place-items: center;
+		width: 1.6rem;
+		height: 1.6rem;
+		border-radius: 0.4rem;
+		opacity: 0;
+		transition:
+			opacity 120ms ease,
+			background-color 120ms ease;
+	}
+	.dock-group:hover .dock-unpin,
+	.dock-unpin:focus-visible {
+		opacity: 0.8;
+	}
+	.dock-unpin:hover {
+		opacity: 1;
+		background: #88c0d02e;
+	}
+	.dock-unpin:active {
+		transform: scale(0.92);
+	}
 	.dock-control[aria-current='page'] {
 		background: #88c0d02e;
 		box-shadow: inset 0 0 0 1px #88c0d059;

@@ -6,6 +6,8 @@ export interface ContainerData {
 	projectName: string;
 	state: 'running' | 'exited' | 'created' | string;
 	isDevcontainer: boolean;
+	/** The operator added this Docker container to the dock; it follows the devcontainer app rules. */
+	isPromoted?: boolean;
 	ports: Record<string, string>;
 	/** Published addresses for display; service authorization always re-inspects Docker. */
 	portBindings?: PublishedPortBinding[];

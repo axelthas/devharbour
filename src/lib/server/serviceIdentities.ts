@@ -52,8 +52,11 @@ export function parseServiceOverride(value: unknown): ServiceOverride | undefine
 	};
 }
 
-/** Use Docker's stable identity and TCP container port, never its ID or host port. */
-export function serviceOverrideKey(labels: Labels, name: string, port: string): string {
+/**
+ * Docker's stable identity of a container, never its ID: the devcontainer folder and
+ * configuration, the Compose project and service, or the container name.
+ */
+export function containerScope(labels: Labels, name: string): string[] {
 	const config = labels['devcontainer.config_file'];
 	const compose = labels['com.docker.compose.project'];
 	const service = labels['com.docker.compose.service'];
@@ -61,26 +64,30 @@ export function serviceOverrideKey(labels: Labels, name: string, port: string): 
 		compose && labels['devcontainer-dashboard.instance'] === compose
 			? (labels['devcontainer-dashboard.volume-identity'] ?? '')
 			: '';
-	const scope = config
-		? [
-				'devcontainer',
-				labels['devcontainer.local_folder'] ?? '',
-				config,
-				compose ?? '',
-				service ?? '',
-				generation
-			]
-		: compose && service
-			? [
-					'compose',
-					labels['com.docker.compose.project.working_dir'] ?? '',
-					compose,
-					service,
-					generation
-				]
-			: ['container', name.replace(/^\//, '')];
+	if (config)
+		return [
+			'devcontainer',
+			labels['devcontainer.local_folder'] ?? '',
+			config,
+			compose ?? '',
+			service ?? '',
+			generation
+		];
+	if (compose && service)
+		return [
+			'compose',
+			labels['com.docker.compose.project.working_dir'] ?? '',
+			compose,
+			service,
+			generation
+		];
+	return ['container', name.replace(/^\//, '')];
+}
+
+/** Use Docker's stable identity and TCP container port, never its ID or host port. */
+export function serviceOverrideKey(labels: Labels, name: string, port: string): string {
 	return createHash('sha256')
-		.update(JSON.stringify([...scope, port, 'tcp']))
+		.update(JSON.stringify([...containerScope(labels, name), port, 'tcp']))
 		.digest('hex');
 }
 

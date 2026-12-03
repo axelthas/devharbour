@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { serviceProtocol } from './serviceProtocol';
 import { serviceOverrideKey } from './serviceIdentities';
+import { dockPromotionKey } from './dockPromotions';
 import type { ServiceOverride } from '../serviceIdentity';
 
 const labels = {
@@ -31,5 +32,21 @@ describe('devcontainer app protocol', () => {
 	});
 	it('honors HTTPS when configured for an unknown port', () => {
 		expect(serviceProtocol(dev, '5012', undefined, 'https', {})).toBe('https');
+	});
+});
+
+describe('Docker container in the dock', () => {
+	const promotions = new Set([dockPromotionKey({}, '/service')]);
+	it('follows the devcontainer HTTP default only while it is in the dock', () => {
+		expect(serviceProtocol(plain, '5012', undefined, undefined, {}, promotions)).toBe('http');
+		expect(serviceProtocol(plain, '443', 'https', undefined, {}, promotions)).toBe('http');
+		expect(serviceProtocol(plain, '5012', undefined, undefined, {}, new Set())).toBeUndefined();
+	});
+	it('keeps explicit off and a saved off setting', () => {
+		expect(serviceProtocol(plain, '5012', undefined, 'off', {}, promotions)).toBe('off');
+		const off = {
+			[serviceOverrideKey({}, '/service', '5012')]: { ...setting, protocol: 'off' as const }
+		};
+		expect(serviceProtocol(plain, '5012', undefined, undefined, off, promotions)).toBe('off');
 	});
 });

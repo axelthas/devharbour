@@ -9,6 +9,7 @@ import {
 	parseServiceProxyPorts
 } from './lib/server/serviceGatewayRuntime.js';
 import { readServiceOverrides } from './lib/server/serviceIdentities.js';
+import { readDockPromotions } from './lib/server/dockPromotions.js';
 import { serviceProtocol } from './lib/server/serviceProtocol.js';
 import docker from './lib/server/docker.js';
 import { allocateServePort, createServeConfigClient } from './lib/server/tailscaleServe.js';
@@ -56,7 +57,8 @@ const tailscaleRuntime =
 						port,
 						policy,
 						parseServiceProxyPorts(process.env.SERVICE_PROXY_PORTS)[port],
-						await readServiceOverrides()
+						await readServiceOverrides(),
+						await readDockPromotions().catch(() => new Set<string>())
 					)
 			})
 		: null;

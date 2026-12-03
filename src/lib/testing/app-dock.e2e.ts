@@ -19,6 +19,8 @@ function service(ref: string, name: string, id: string): ContainerData {
 		projectName: name,
 		state: 'running',
 		isDevcontainer: false,
+		// Only Docker containers that the operator added to the dock have dock apps.
+		isPromoted: true,
 		image: 'fixture',
 		ports: { '8080': '45994' },
 		serviceDockRefs: { '8080': ref },

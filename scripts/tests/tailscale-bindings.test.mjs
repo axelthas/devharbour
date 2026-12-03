@@ -50,7 +50,7 @@ test('desktop and mobile share the dashboard loader and both row types show bind
 		assert.match(source, /\bloadDashboardData\(\)/);
 	}
 	for (const [name, component] of [
-		['SandboxRow', 'PortLedger'],
+		['SandboxRow', 'PublishedPorts'],
 		['DevcontainerRow', 'PublishedPorts']
 	]) {
 		const source = await readFile(

@@ -14,3 +14,11 @@ export function isDevcontainer(
 export function containerSolution(localWorkspacePath: string | undefined): string | undefined {
 	return localWorkspacePath?.split('/').filter(Boolean).at(-2);
 }
+
+/** Devcontainers, and Docker containers that the operator added, have apps in the dock. */
+export function isAppContainer(container: {
+	isDevcontainer: boolean;
+	isPromoted?: boolean;
+}): boolean {
+	return container.isDevcontainer || Boolean(container.isPromoted);
+}
