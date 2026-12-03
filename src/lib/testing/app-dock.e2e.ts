@@ -140,7 +140,7 @@ test('keeps documents, Brain pane and a real terminal alive across app history',
 		);
 		await page.goForward();
 		await expect(app(page, second).getByRole('textbox', { name: 'App draft' })).toBeVisible();
-		await page.getByRole('link', { name: 'First app', exact: true }).click();
+		await page.getByRole('link', { name: 'First app: First app', exact: true }).click();
 		await expect(app(page, first).getByRole('textbox', { name: 'App draft' })).toHaveValue(
 			'retain me'
 		);
