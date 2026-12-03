@@ -63,7 +63,8 @@ export async function loadServiceViewer(url: URL) {
 				await readServiceOverrides().catch(() => ({})),
 				info.Config?.Labels ?? {},
 				info.Name,
-				containerPort
+				containerPort,
+				'http'
 			);
 			if (identity) {
 				base.label = identity.name;

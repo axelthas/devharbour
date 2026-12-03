@@ -1,3 +1,4 @@
+import { isAppContainer } from './devcontainerIdentity';
 /** Shared labels, icons and launch actions for a published service. */
 import { BookOpen, Globe, LayoutDashboard, Map, Network, Server } from 'lucide-svelte';
 import { getPortLabel, PORT_MAP } from './portConfig';
@@ -67,12 +68,14 @@ export function serviceActions(
 	hostname: string,
 	identity = container.serviceIdentities?.[port]
 ) {
-	const protocol = identity?.protocol ?? policy[port];
+	const protocol = isAppContainer(container)
+		? (container.serviceAppProtocols?.[port] ?? identity?.protocol ?? 'http')
+		: (identity?.protocol ?? policy[port]);
 	if (container.state !== 'running' || (protocol !== 'http' && protocol !== 'https')) return {};
 	const rawDirect = directServiceUrl(container, port, hostname, protocol, identity?.path);
 	const eligible =
 		access === 'https'
-			? policy[port] !== 'off' && (Boolean(identity?.allowInViewer) || Boolean(policy[port]))
+			? policy[port] !== 'off' && (isAppContainer(container) || Boolean(policy[port]))
 			: access === 'gateway' &&
 				Boolean(policy[port] && policy[port] !== 'off') &&
 				embedProfile(port).mode === 'prefix';

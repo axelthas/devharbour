@@ -131,7 +131,7 @@ Neither project metadata nor the launch preference grants authorization.
   authenticated session.
 - **Container data**: `ContainerData` gains a resolved identity per published
   port, computed once on the server. The initial load in
-  [`src/routes/+page.server.ts`](../../src/routes/+page.server.ts) and
+  [`src/routes/(desktop)/+layout.server.ts`](<../../src/routes/(desktop)/+layout.server.ts>) and
   [`/api/containers`](../../src/routes/api/containers/+server.ts) must return
   the same shape. Client components render the identity; they must not
   resolve it again.

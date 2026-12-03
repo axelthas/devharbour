@@ -18,7 +18,7 @@ import type { ServeConfig } from './tailscaleServe.js';
 type Inspection = {
 	Id: string;
 	Name?: string;
-	Config?: { Labels?: Record<string, string> };
+	Config?: { Labels?: Record<string, string>; Image?: string };
 	State: { Running: boolean };
 	NetworkSettings: { Ports?: Record<string, { HostIp: string; HostPort: string }[] | null> };
 };

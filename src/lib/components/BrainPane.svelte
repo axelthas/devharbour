@@ -15,13 +15,24 @@
 		access: BrainAccess;
 		/** Brain share of the page width, when the split shows */
 		width: number;
+		followApp?: boolean;
+		onFollowApp?: (follow: boolean) => void;
 		onResize: (width: number) => void;
 		onClose: () => void;
 		onOpenTerminal: (executionId: string) => void;
 		onHoverGrant?: (containerId: string | null) => void;
 	}
 
-	let { access, width, onResize, onClose, onOpenTerminal, onHoverGrant }: Props = $props();
+	let {
+		access,
+		width,
+		followApp = false,
+		onFollowApp,
+		onResize,
+		onClose,
+		onOpenTerminal,
+		onHoverGrant
+	}: Props = $props();
 
 	const uid = $props.id();
 	const TOOLS = [
@@ -214,6 +225,17 @@
 				</p>
 			</section>
 		{:else}
+			{#if onFollowApp}
+				<label class="mb-3 flex w-fit items-center gap-2 text-sm">
+					<input
+						type="checkbox"
+						checked={followApp}
+						onchange={(event) => onFollowApp?.(event.currentTarget.checked)}
+						class="rounded border-[#7b8292] text-[#805a83]"
+					/>
+					Follow app
+				</label>
+			{/if}
 			<BrainActivity {access} {onOpenTerminal} {onHoverGrant} />
 		{/if}
 	</div>

@@ -93,27 +93,28 @@ test('dashboard branding preserves saved preferences in both themes', async ({ p
 	});
 	await loginTerminalTest(page);
 	await expect(page).toHaveTitle('DevHarbour');
-	await expect(
-		page.getByRole('heading', { level: 1, name: 'DevHarbour', exact: true })
-	).toBeVisible();
-	await expect(page.locator('header img')).toHaveJSProperty('naturalWidth', 244);
-	await expect(page.locator('header')).toContainText('Your development environments, together.');
+	// The shell shows the brand in the dock. The App header names the open app, here Home.
+	const dock = page.getByRole('navigation', { name: 'DevHarbour app dock' });
+	const header = page.locator('header[aria-label="App header"]');
+	const darkShell = page.locator('div.dark').filter({ has: dock });
+	await expect(dock.getByRole('button', { name: 'Collapse dock' })).toContainText('DevHarbour');
+	await expect(dock.locator('img').first()).toHaveJSProperty('naturalWidth', 244);
+	await expect(page.getByRole('heading', { level: 1, name: 'Home', exact: true })).toBeVisible();
+	await expect(header).toContainText('All development environments');
 	await expect(page.getByPlaceholder('SSH host')).toHaveValue('branding-test-host');
-	await expect(page.locator('header').locator('xpath=../..')).not.toHaveClass('dark');
+	await expect(darkShell).toHaveCount(0);
 	await page.getByTitle('Toggle theme').click();
 	await expect
 		.poll(() => page.evaluate(() => localStorage.getItem('devcontainer-dashboard-theme')))
 		.toBe('dark');
-	await expect(page.locator('header').locator('xpath=../..')).toHaveClass('dark');
+	await expect(darkShell).toHaveCount(1);
 	const saved = await page.evaluate(() => ({
 		view: localStorage.getItem('devcontainer-dashboard-view'),
 		host: localStorage.getItem('devcontainer-dashboard-vscode-ssh-host'),
 		stopped: localStorage.getItem('devcontainer-dashboard-show-stopped')
 	}));
 	expect(saved).toEqual({ view: 'list', host: 'branding-test-host', stopped: 'true' });
-	await expect(
-		page.getByRole('heading', { level: 1, name: 'DevHarbour', exact: true })
-	).toBeVisible();
+	await expect(dock.getByRole('button', { name: 'Collapse dock' })).toContainText('DevHarbour');
 });
 
 /** Native iOS install behaviour still requires a physical-phone check. */

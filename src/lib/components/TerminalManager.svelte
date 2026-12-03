@@ -34,6 +34,7 @@
 		cwd?: string;
 	}
 	interface Props {
+		inline?: boolean;
 		open: boolean;
 		sessions: TerminalSessionState[];
 		activeId: string | null;
@@ -44,6 +45,7 @@
 		onSetActive: (id: string) => void;
 	}
 	let {
+		inline = false,
 		open,
 		sessions,
 		activeId,
@@ -244,7 +246,9 @@
 </script>
 
 <div
-	class="fixed right-0 bottom-0 left-0 z-40 flex flex-col border-t border-[#4c566a] bg-[#2e3440] {dragging
+	class="{inline && !maximized
+		? 'relative shrink-0'
+		: 'fixed right-0 bottom-0 left-0'} z-40 flex flex-col border-t border-[#4c566a] bg-[#2e3440] {dragging
 		? ''
 		: 'transition-all duration-300'}"
 	style:height={open ? (maximized ? '100vh' : `${height}px`) : '2.5rem'}

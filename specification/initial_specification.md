@@ -31,7 +31,7 @@ service from the dashboard.
 
 ## Interfaces and constraints
 
-- Initial dashboard data: [page server loader](../src/routes/+page.server.ts).
+- Initial dashboard data: [page server loader](<../src/routes/(desktop)/+layout.server.ts>).
 - Container refresh and actions: [container API routes](../src/routes/api/containers/).
 - Shared response types: [shared types](../src/lib/types.ts).
 - Production HTTP and terminal WebSocket: [custom server](../src/server.ts) and

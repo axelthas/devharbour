@@ -5,9 +5,12 @@ import { attachBrainTerminalServer } from './lib/server/brainTerminal.js';
 import { assertAuthConfigured, isCookieHeaderAuthenticated } from './lib/server/auth.js';
 import {
 	createRuntimeServiceGateway,
-	resolveServicePorts
+	resolveServicePorts,
+	parseServiceProxyPorts
 } from './lib/server/serviceGatewayRuntime.js';
-import { readServiceOverrides, serviceOverrideKey } from './lib/server/serviceIdentities.js';
+import { readServiceOverrides } from './lib/server/serviceIdentities.js';
+import { readDockPromotions } from './lib/server/dockPromotions.js';
+import { serviceProtocol } from './lib/server/serviceProtocol.js';
 import docker from './lib/server/docker.js';
 import { allocateServePort, createServeConfigClient } from './lib/server/tailscaleServe.js';
 import { startTailscaleServices, tailscaleSettings } from './lib/server/tailscaleServiceRuntime.js';
@@ -48,14 +51,15 @@ const tailscaleRuntime =
 				},
 				authenticated: isCookieHeaderAuthenticated,
 				ports: resolveServicePorts(),
-				resolveProtocol: async (info, port, policy) => {
-					if (!info.Name || policy === 'off') return policy;
-					const override = (await readServiceOverrides())[
-						serviceOverrideKey(info.Config?.Labels ?? {}, info.Name, port)
-					];
-					if (override?.protocol === 'off') return 'off';
-					return override?.allowInViewer ? override.protocol : policy;
-				}
+				resolveProtocol: async (info, port, policy) =>
+					serviceProtocol(
+						info,
+						port,
+						policy,
+						parseServiceProxyPorts(process.env.SERVICE_PROXY_PORTS)[port],
+						await readServiceOverrides(),
+						await readDockPromotions().catch(() => new Set<string>())
+					)
 			})
 		: null;
 const ai = startAi();

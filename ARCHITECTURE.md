@@ -57,7 +57,7 @@ MCP server identifier remain compatible.
 
 Key source areas:
 
-- [src/routes/+page.server.ts](src/routes/+page.server.ts) loads the dashboard state for SSR.
+- [src/routes/(desktop)/+layout.server.ts](<src/routes/(desktop)/+layout.server.ts>) loads the dashboard state for SSR.
 - [src/server.ts](src/server.ts) is the production Node entry point and attaches the terminal WebSocket server.
 - [src/lib/server/](src/lib/server) contains Docker, git, workspace, bootstrap, and session-tracking helpers.
 - [src/routes/api/](src/routes/api) contains the HTTP surface used by the dashboard and polling client.

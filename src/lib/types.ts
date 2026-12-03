@@ -6,10 +6,16 @@ export interface ContainerData {
 	projectName: string;
 	state: 'running' | 'exited' | 'created' | string;
 	isDevcontainer: boolean;
+	/** The operator added this Docker container to the dock; it follows the devcontainer app rules. */
+	isPromoted?: boolean;
 	ports: Record<string, string>;
 	/** Published addresses for display; service authorization always re-inspects Docker. */
 	portBindings?: PublishedPortBinding[];
+	/** Stable, server-computed references for TCP services in the desktop dock. */
+	serviceDockRefs?: Record<string, string>;
 	serviceIdentities?: Record<string, ServiceIdentity>;
+	/** Effective upstream protocol of published devcontainer apps. */
+	serviceAppProtocols?: Record<string, 'http' | 'https' | 'off'>;
 	image: string;
 	localWorkspacePath?: string;
 	/** Absolute host path of the devcontainer.json the container was built from */

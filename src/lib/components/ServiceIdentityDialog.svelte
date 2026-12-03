@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { isAppContainer } from '$lib/devcontainerIdentity';
 	import { onMount } from 'svelte';
 	import { resolve } from '$app/paths';
 	import { SERVICE_APPS, type ServiceOverride } from '$lib/serviceIdentity';
@@ -37,7 +38,7 @@
 	onMount(() => {
 		settings = {
 			name: serviceGraphic(port, initial).name,
-			protocol: policy[port] ?? 'http',
+			protocol: container.serviceAppProtocols?.[port] ?? policy[port] ?? 'http',
 			app: 'web',
 			path: '/',
 			launch: 'viewer',
@@ -95,7 +96,9 @@
 		<div class="flex items-center gap-3">
 			<Icon size={24} class={preview.accent} />
 			<div>
-				<h2 id={`${uid}-title`} class="text-lg font-bold">Configure service</h2>
+				<h2 id={`${uid}-title`} class="text-lg font-bold">
+					{isAppContainer(container) ? 'Configure app' : 'Configure service'}
+				</h2>
 				<p class="text-sm">
 					{container.composeService ?? container.projectName} · {port}{container.ports[port]
 						? ` → ${container.ports[port]}`
@@ -140,11 +143,11 @@
 					></select
 				></label
 			>
-			<label class="flex items-start gap-2 text-sm"
-				><input class="mt-0.5 rounded" type="checkbox" bind:checked={settings.allowInViewer} /><span
-					>Allow this service in DevHarbour’s Tailscale viewer. Only enable for an app you trust.</span
-				></label
-			>
+			<p class="text-xs">
+				{isAppContainer(container)
+					? 'This container is in the dock, so this app opens inside DevHarbour. Protocol is between DevHarbour and the app. In-app viewing requires an isolated HTTPS service origin.'
+					: 'Add this container to the dock to open its ports inside DevHarbour.'}
+			</p>
 		{/if}
 		<p class="text-xs">
 			Saved on this DevHarbour instance. Container rebuilds keep this setting when the service

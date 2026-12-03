@@ -1,9 +1,9 @@
 <script lang="ts">
 	import { ChevronDown, Copy, ExternalLink, Settings2 } from 'lucide-svelte';
-	import { resolve } from '$app/paths';
 	import { page } from '$app/state';
 	import { invalidateAll } from '$app/navigation';
 	import { portEntries, tcpAddress, type PortEntry } from '$lib/mobile/ports';
+	import { launchServiceChoice, useDockLaunch } from '$lib/dockLaunch';
 	import { serviceActions, serviceGraphic } from '$lib/servicePresentation';
 	import type { ContainerData, ServiceAccess, ServicePortPolicy } from '$lib/types';
 	import RowMenu from './RowMenu.svelte';
@@ -27,9 +27,18 @@
 	let editing = $state<string | undefined>();
 	const ports = $derived(portEntries(container, servicePorts));
 
-	/** Apply the dashboard base path to internal destinations only. */
-	function href(url: string) {
-		return url.startsWith('/service?') ? resolve(url as `/service?${string}`) : url;
+	const dock = useDockLaunch();
+
+	function open(
+		close: () => void,
+		port: string,
+		routes: { viewer?: string; direct?: string },
+		choice: string,
+		event: MouseEvent
+	) {
+		if (event.type === 'auxclick' && event.button !== 1) return;
+		close();
+		launchServiceChoice(dock, container, port, routes, choice, event);
 	}
 
 	/** Copy the address even when no browser route is available. */
@@ -96,10 +105,8 @@
 					type="button"
 					role="menuitem"
 					tabindex="-1"
-					onclick={() => {
-						close();
-						window.open(href(routes.primary!), '_blank', 'noopener,noreferrer');
-					}}
+					onclick={(event) => open(close, entry.containerPort, routes, routes.primary!, event)}
+					onauxclick={(event) => open(close, entry.containerPort, routes, routes.primary!, event)}
 					><graphic.icon size={15} class={graphic.accent} /><span class="menu-text"
 						>{routes.primary === routes.viewer
 							? 'Open in DevHarbour'
@@ -111,14 +118,22 @@
 						type="button"
 						role="menuitem"
 						tabindex="-1"
-						onclick={() => {
-							close();
-							window.open(
-								href((routes.primary === routes.viewer ? routes.direct : routes.viewer)!),
-								'_blank',
-								'noopener,noreferrer'
-							);
-						}}
+						onclick={(event) =>
+							open(
+								close,
+								entry.containerPort,
+								routes,
+								(routes.primary === routes.viewer ? routes.direct : routes.viewer)!,
+								event
+							)}
+						onauxclick={(event) =>
+							open(
+								close,
+								entry.containerPort,
+								routes,
+								(routes.primary === routes.viewer ? routes.direct : routes.viewer)!,
+								event
+							)}
 						><ExternalLink size={13} /><span class="menu-text"
 							>{routes.primary === routes.viewer
 								? 'Open directly in new tab'
