@@ -55,10 +55,18 @@
 	import LocalWorkspaces from '$lib/components/LocalWorkspaces.svelte';
 	import BootstrapModal from '$lib/components/BootstrapModal.svelte';
 	import TerminalManager from '$lib/components/TerminalManager.svelte';
-	import TerminalTab from '$lib/components/TerminalTab.svelte';
+	import AppTerminals from '$lib/components/AppTerminals.svelte';
+	import { appTerminalSessionIds } from '$lib/appTerminalStore';
 	import ServiceIdentityDialog from '$lib/components/ServiceIdentityDialog.svelte';
-	import { containerShellCommand, containerOpenCodeCommand } from '$lib/containerOpenTargets';
-	import { generateId } from '$lib';
+	import { containerSolution } from '$lib/devcontainerIdentity';
+	import {
+		clampDockWidth,
+		DOCK_DEFAULT_WIDTH,
+		DOCK_MAX_WIDTH,
+		DOCK_MIN_WIDTH,
+		DOCK_WIDTH_KEY,
+		readDockWidth
+	} from '$lib/dockWidth';
 	import RequestError from '$lib/components/RequestError.svelte';
 	import NetworkDrawer from '$lib/components/NetworkDrawer.svelte';
 	import BrainPane from '$lib/components/BrainPane.svelte';
@@ -142,6 +150,63 @@
 	let reload = $state(0);
 	let previousReload = 0;
 	let dockExpanded = $state(true);
+	let dockWidth = $state(DOCK_DEFAULT_WIDTH);
+	let dockWidthLoaded = false;
+	// Restore the saved dock width once, then save every change.
+	$effect(() => {
+		const width = dockWidth;
+		if (!dockWidthLoaded) {
+			dockWidthLoaded = true;
+			dockWidth = readDockWidth(localStorage);
+			return;
+		}
+		localStorage.setItem(DOCK_WIDTH_KEY, String(width));
+	});
+
+	/**
+	 * Drag the dock edge. Pointer capture keeps the drag on the handle while the pointer
+	 * crosses an app frame, which would otherwise receive the events.
+	 */
+	function startDockResize(event: PointerEvent) {
+		if (event.button !== 0) return;
+		event.preventDefault();
+		const handle = event.currentTarget as HTMLElement;
+		const left = handle.parentElement?.getBoundingClientRect().left ?? 0;
+		const move = (next: PointerEvent) => (dockWidth = clampDockWidth(next.clientX - left));
+		const stop = () => {
+			handle.removeEventListener('pointermove', move);
+			handle.removeEventListener('pointerup', stop);
+			handle.removeEventListener('pointercancel', stop);
+			document.body.style.userSelect = '';
+		};
+		handle.setPointerCapture(event.pointerId);
+		document.body.style.userSelect = 'none';
+		handle.addEventListener('pointermove', move);
+		handle.addEventListener('pointerup', stop);
+		handle.addEventListener('pointercancel', stop);
+	}
+
+	/** Arrow keys move the dock edge in steps of 16 px; Home restores the default width. */
+	function resizeDockWithKeys(event: KeyboardEvent) {
+		const step = event.key === 'ArrowLeft' ? -16 : event.key === 'ArrowRight' ? 16 : 0;
+		if (step) dockWidth = clampDockWidth(dockWidth + step);
+		else if (event.key === 'Home') dockWidth = DOCK_DEFAULT_WIDTH;
+		else return;
+		event.preventDefault();
+	}
+
+	/** Hover text of a devcontainer in the dock: project, solution and container. */
+	function dockGroupTitle(name: string, container?: ContainerData): string {
+		if (!container) return name;
+		const solution = containerSolution(container.localWorkspacePath);
+		return [
+			name,
+			solution ? `Solution: ${solution}` : '',
+			`Container: ${container.name.replace(/^\//, '')}`
+		]
+			.filter(Boolean)
+			.join('\n');
+	}
 	let configureApp = $state(false);
 
 	const appHref = ({ ref, port }: DockService) =>
@@ -227,6 +292,12 @@
 		}
 		return [...groups.entries()];
 	});
+	// A project that occurs more than once in the dock shows its solution below its name.
+	const repeatedProjects = $derived.by(() => {
+		const seen = new SvelteMap<string, number>();
+		for (const [, group] of dockGroups) seen.set(group.name, (seen.get(group.name) ?? 0) + 1);
+		return new SvelteSet([...seen].filter(([, count]) => count > 1).map(([name]) => name));
+	});
 	const expandedGroups = new SvelteSet<string>();
 	const toolAvailability = new SvelteMap<string, boolean>();
 	const toolRequests = new SvelteSet<string>();
@@ -271,69 +342,9 @@
 	function terminalHref(container: ContainerData, app: 'terminal' | 'opencode') {
 		return resolve('/(desktop)/containers/[id]/[app]', { id: container.id, app });
 	}
-	type AppTerminal = {
-		key: string;
-		sessionId: string;
-		name?: string;
-		command?: string;
-		cwd?: string;
-		containerId: string;
-		kind: 'terminal' | 'opencode';
-		exited?: boolean;
-	};
-	let appTerminals = $state<AppTerminal[]>([]);
 	const terminalKey = $derived(
 		terminalContainer && terminalKind ? `${terminalContainer.id}:${terminalKind}` : ''
 	);
-	const activeTerminal = $derived(appTerminals.find((slot) => slot.key === terminalKey));
-	/** Open a slot or restore its existing session without replaying a missing command. */
-	function openTerminalSlot(
-		container: ContainerData,
-		kind: 'terminal' | 'opencode',
-		fresh = false
-	) {
-		const key = `${container.id}:${kind}`;
-		if (!fresh && appTerminals.some((slot) => slot.key === key)) return;
-		const command =
-			kind === 'terminal' ? containerShellCommand(container) : containerOpenCodeCommand(container);
-		if (!command || (kind === 'opencode' && toolAvailability.get(container.id) !== true)) return;
-		const storageKey = `devharbour-app-terminal:${key}`;
-		if (fresh) sessionStorage.removeItem(storageKey);
-		const previous = sessionStorage.getItem(storageKey);
-		const sessionId = previous || generateId();
-		if (!previous) sessionStorage.setItem(storageKey, sessionId);
-		appTerminals = [
-			...appTerminals.filter((slot) => slot.key !== key),
-			{
-				key,
-				sessionId,
-				containerId: container.id,
-				kind,
-				...(previous
-					? {}
-					: {
-							command,
-							name: `${container.projectName} · ${kind === 'terminal' ? 'Terminal' : 'OpenCode TUI'}`,
-							cwd: container.localWorkspacePath ?? data.workspaceRoot
-						})
-			}
-		];
-	}
-	$effect(() => {
-		const container = terminalContainer;
-		const kind = terminalKind;
-		const available = container && kind === 'opencode' ? toolAvailability.get(container.id) : true;
-		if (container && kind && available) untrack(() => openTerminalSlot(container, kind));
-	});
-
-	$effect(() => {
-		const live = new Set(
-			containers.filter((c) => c.isDevcontainer && c.state === 'running').map((c) => c.id)
-		);
-		untrack(() => {
-			appTerminals = appTerminals.filter((slot) => live.has(slot.containerId));
-		});
-	});
 
 	const THEME_KEY = 'devcontainer-dashboard-theme';
 
@@ -741,14 +752,7 @@
 	) {
 		if (poll !== terminalPoll || revision !== terminalRevision) return;
 		// App terminals own their viewers in the main area, never in the drawer.
-		const appSessionIds = new SvelteSet<string>();
-		for (let i = 0; i < sessionStorage.length; i++) {
-			const key = sessionStorage.key(i);
-			if (key?.startsWith('devharbour-app-terminal:')) {
-				const id = sessionStorage.getItem(key);
-				if (id) appSessionIds.add(id);
-			}
-		}
+		const appSessionIds = appTerminalSessionIds(sessionStorage);
 		serverSessions = serverSessions.filter((session) => !appSessionIds.has(session.id));
 		const serverIds = new SvelteSet(serverSessions.map((s) => s.id));
 		const localIds = new SvelteSet(terminalSessions.map((s) => s.id));
@@ -803,10 +807,12 @@
 	>
 		<div class="flex min-h-0 flex-1">
 			<nav
+				id="devharbour-app-dock"
 				aria-label="DevHarbour app dock"
-				class="flex shrink-0 flex-col gap-2 border-r border-[#d8dee9] bg-[#e5e9f0] p-2 dark:border-[#434c5e] dark:bg-[#292f3b] {dockExpanded
-					? 'w-52'
+				class="relative flex shrink-0 flex-col gap-2 border-r border-[#d8dee9] bg-[#e5e9f0] p-2 dark:border-[#434c5e] dark:bg-[#292f3b] {dockExpanded
+					? ''
 					: 'w-14'}"
+				style:width={dockExpanded ? `${dockWidth}px` : undefined}
 			>
 				<button
 					type="button"
@@ -838,17 +844,37 @@
 								class="dock-control"
 								aria-expanded={expandedGroups.has(key)}
 								aria-label={`Apps in ${group.name}`}
-								title={group.name}
+								title={dockGroupTitle(group.name, group.container)}
 								onclick={() => toggleGroup(key)}
 							>
-								<ChevronRight size={17} class={expandedGroups.has(key) ? 'rotate-90' : ''} />
-								{#if dockExpanded}<span class="truncate font-semibold">{group.name}</span>{/if}
+								{#if dockExpanded}<ChevronRight
+										size={15}
+										class="shrink-0 opacity-60 transition-transform {expandedGroups.has(key)
+											? 'rotate-90'
+											: ''}"
+									/>{/if}
+								<span class="relative shrink-0" data-devcontainer-icon>
+									<Box size={17} class="text-[#5e81ac] dark:text-[#81a1c1]" />
+									{#if group.container?.state === 'running'}<span
+											aria-hidden="true"
+											class="absolute -right-0.5 -bottom-0.5 size-2 rounded-full bg-[#a3be8c] ring-2 ring-[#e5e9f0] dark:ring-[#292f3b]"
+										></span>{/if}
+								</span>
+								{#if dockExpanded}{@const solution = containerSolution(
+										group.container?.localWorkspacePath
+									)}<span class="min-w-0 flex-1 text-left"
+										><span class="block truncate font-semibold">{group.name}</span
+										>{#if repeatedProjects.has(group.name) && solution}<span
+												class="block truncate text-xs opacity-70">{solution}</span
+											>{/if}</span
+									>{/if}
 							</button>
 							{#if expandedGroups.has(key)}
 								{#if group.container}
 									<a
 										href={terminalHref(group.container, 'terminal')}
 										class="dock-control"
+										class:dock-app={dockExpanded}
 										aria-label={`Terminal: ${group.name}`}
 										title={`Terminal · ${group.name}`}
 										aria-current={terminalKey === `${key}:terminal` ? 'page' : undefined}
@@ -858,6 +884,7 @@
 									{#if toolAvailability.get(key)}<a
 											href={terminalHref(group.container, 'opencode')}
 											class="dock-control"
+											class:dock-app={dockExpanded}
 											aria-label={`OpenCode TUI: ${group.name}`}
 											title={`OpenCode TUI · ${group.name}`}
 											aria-current={terminalKey === `${key}:opencode` ? 'page' : undefined}
@@ -874,6 +901,7 @@
 									<a
 										href={appHref(service)}
 										class="dock-control"
+										class:dock-app={dockExpanded}
 										data-sveltekit-noscroll
 										aria-current={selected?.ref === service.ref ? 'page' : undefined}
 										aria-label={`${graphic.name}: ${group.name}`}
@@ -919,6 +947,25 @@
 				>
 					<Terminal size={19} />{#if dockExpanded}<span>Terminals</span>{/if}
 				</button>
+				{#if dockExpanded}
+					<!-- A WAI-ARIA window splitter: drag it, or focus it and use the arrows and Home. -->
+					<!-- svelte-ignore a11y_no_noninteractive_tabindex, a11y_no_noninteractive_element_interactions -->
+					<div
+						role="separator"
+						aria-orientation="vertical"
+						aria-label="Resize the dock"
+						aria-controls="devharbour-app-dock"
+						aria-valuemin={DOCK_MIN_WIDTH}
+						aria-valuemax={DOCK_MAX_WIDTH}
+						aria-valuenow={dockWidth}
+						tabindex="0"
+						title="Drag to resize. Double-click to restore the default width."
+						onpointerdown={startDockResize}
+						ondblclick={() => (dockWidth = DOCK_DEFAULT_WIDTH)}
+						onkeydown={resizeDockWithKeys}
+						class="dock-resize"
+					></div>
+				{/if}
 			</nav>
 			<div class="flex min-w-0 flex-1 flex-col">
 				<header
@@ -971,12 +1018,6 @@
 					{/if}
 					<div class="min-w-2 flex-1"></div>
 					{#if activeContainer}<BrainAccessButton container={activeContainer} />{/if}
-					{#if terminalContainer && terminalKind && activeTerminal?.exited}<button
-							type="button"
-							class="dock-action"
-							onclick={() => openTerminalSlot(terminalContainer!, terminalKind!, true)}
-							>Start new session</button
-						>{/if}
 					{#if appRoute && selected && selectedContainer}
 						<button
 							type="button"
@@ -1273,50 +1314,15 @@
 											: 'invisible'}"
 									></iframe>
 								{/each}
-								{#if !dock.expired}
-									{#each appTerminals as slot (slot.sessionId)}
-										{@const visible = terminalRoute && terminalKey === slot.key && !dock.expired}
-										<div
-											class="pointer-events-auto absolute inset-0 {visible ? '' : 'invisible'}"
-											inert={!visible}
-											aria-hidden={!visible}
-										>
-											<TerminalTab
-												sessionId={slot.sessionId}
-												name={slot.name}
-												command={slot.command}
-												cwd={slot.cwd}
-												engine="wterm"
-												active={visible}
-												{visible}
-												focusOnActivate={true}
-												onExit={() => {
-													appTerminals = appTerminals.map((entry) =>
-														entry.sessionId === slot.sessionId ? { ...entry, exited: true } : entry
-													);
-												}}
-											/>
-										</div>
-									{/each}
-								{/if}
-								{#if terminalRoute && (!activeTerminal || dock.expired)}
-									<div class="pointer-events-auto grid h-full place-items-center p-6">
-										<div role="status" class="space-y-3 text-center">
-											{#if dock.expired}Your dashboard session expired. <a
-													class="underline"
-													href={resolve('/login')}>Sign in</a
-												>
-											{:else if !terminalContainer || !terminalKind}This container or app is
-												unavailable.
-											{:else if terminalKind === 'opencode' && toolAvailability.get(terminalContainer.id) === undefined}Checking
-												OpenCode…
-											{:else if terminalKind === 'opencode' && !toolAvailability.get(terminalContainer.id)}OpenCode
-												is not installed or could not be checked.
-											{:else}This terminal is unavailable. Check the container user and workspace
-												settings.{/if}
-										</div>
-									</div>
-								{/if}
+								<AppTerminals
+									{containers}
+									container={terminalContainer}
+									kind={terminalKind}
+									shown={terminalRoute}
+									openCode={toolAvailability}
+									workspaceRoot={data.workspaceRoot}
+									expired={dock.expired}
+								/>
 
 								{#if appRoute && !selectedFrame}
 									<div class="pointer-events-auto grid h-full place-items-center p-6">
@@ -1442,10 +1448,56 @@
 		padding-inline: 0.55rem;
 		font-size: 0.875rem;
 	}
-	.dock-control[aria-current='page'],
+	/* The selection pill of the design: a frost tint with a fine frost outline. */
+	.dock-control[aria-current='page'] {
+		background: #88c0d02e;
+		box-shadow: inset 0 0 0 1px #88c0d059;
+		font-weight: 600;
+	}
+	.dock-control[aria-current='page'] :global(svg) {
+		color: #5e81ac;
+	}
+	:global(.dark) .dock-control[aria-current='page'] :global(svg) {
+		color: #88c0d0;
+	}
 	.dock-control[aria-pressed='true'] {
-		background: #88c0d033;
-		box-shadow: inset 2px 0 #88c0d0;
+		background: #88c0d026;
+	}
+	.dock-control {
+		transition:
+			background-color 120ms ease,
+			box-shadow 120ms ease,
+			transform 120ms ease;
+	}
+	.dock-control:active {
+		transform: scale(0.98);
+	}
+	.dock-app {
+		padding-left: 1.6rem;
+	}
+	.dock-resize {
+		position: absolute;
+		top: 0;
+		right: -3px;
+		bottom: 0;
+		z-index: 20;
+		width: 6px;
+		cursor: col-resize;
+		outline: none;
+		touch-action: none;
+	}
+	.dock-resize::after {
+		content: '';
+		position: absolute;
+		inset-block: 0;
+		left: 2px;
+		width: 2px;
+		background: transparent;
+		transition: background-color 120ms ease;
+	}
+	.dock-resize:hover::after,
+	.dock-resize:focus-visible::after {
+		background: #88c0d0;
 	}
 	.dock-control:hover,
 	.dock-action:hover {

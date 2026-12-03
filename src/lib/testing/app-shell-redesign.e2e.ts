@@ -18,7 +18,7 @@ function fixture(): ContainerData {
 		state: 'running',
 		isDevcontainer: true,
 		image: 'fixture',
-		localWorkspacePath: '/tmp',
+		localWorkspacePath: '/workspaces/solution-a/fixture-project',
 		containerWorkspaceFolder: '/workspace/fixture',
 		ports: { '5012': '45994', '9999': '45995' },
 		portBindings: [
@@ -105,9 +105,10 @@ test('shows every app, keeps a common header above Brain, and exposes VS Code', 
 	await expect(page.getByRole('link', { name: 'OpenCode TUI: fixture-project' })).toBeVisible();
 	await expect(page.getByRole('link', { name: 'Port 5012: fixture-project' })).toBeVisible();
 	await expect(page.getByRole('link', { name: /9999/ })).toHaveCount(0);
-	await expect(
-		page.getByRole('link', { name: 'Attach VS Code to fixture-project' })
-	).toHaveAttribute('href', /^vscode:\/\//);
+	await expect(page.getByRole('link', { name: 'Open fixture-project in VS Code' })).toHaveAttribute(
+		'href',
+		/^vscode:\/\//
+	);
 	await page.getByRole('button', { name: 'Brain', exact: true }).click();
 	await headerGeometry(page);
 	await page.getByRole('link', { name: 'Port 5012: fixture-project' }).click();
@@ -159,4 +160,117 @@ test('keeps a real wterm session across app switches without replaying its comma
 				data: { id: session }
 			});
 	}
+});
+
+/** The panel of one Terminal tab in the main area. */
+function terminalPanel(page: Page, label: string) {
+	return page.getByRole('tabpanel', { name: label, exact: true });
+}
+
+/** Wait until a panel is attached, then type one command line into it. */
+async function typeLine(page: Page, label: string, line: string) {
+	const panel = terminalPanel(page, label);
+	await expect(panel.getByText('SHELL_FIXTURE_READY')).toBeVisible({ timeout: 15000 });
+	await expect(panel.getByRole('status')).toHaveCount(0);
+	await panel.click();
+	await page.keyboard.type(line);
+	await page.keyboard.press('Enter');
+}
+
+test('restarts an exited terminal, opens more tabs and reattaches after a reload', async ({
+	page
+}) => {
+	await page.setViewportSize({ width: 1440, height: 900 });
+	const { sessions, postCount } = await setup(page);
+	try {
+		await page.getByRole('link', { name: 'Terminal: fixture-project' }).click();
+		await expect.poll(() => postCount()).toBe(1);
+		// Exit the shell: the same tab starts a new session.
+		await typeLine(page, 'Terminal 1', 'exit');
+		await expect.poll(() => postCount()).toBe(2);
+		await expect(page.getByRole('tab')).toHaveCount(1);
+		await expect(terminalPanel(page, 'Terminal 1').getByText('SHELL_FIXTURE_READY')).toBeVisible({
+			timeout: 15000
+		});
+		// Open a second tab, switch between the tabs, then close the second tab.
+		await page.getByRole('button', { name: 'New terminal tab' }).click();
+		await expect.poll(() => postCount()).toBe(3);
+		await expect(page.getByRole('tab', { name: 'Terminal 2' })).toHaveAttribute(
+			'aria-selected',
+			'true'
+		);
+		await typeLine(page, 'Terminal 2', "printf 'SECOND_TAB_OK\\n'");
+		await expect(
+			terminalPanel(page, 'Terminal 2').getByText('SECOND_TAB_OK', { exact: true })
+		).toBeVisible();
+		await page.getByRole('tab', { name: 'Terminal 1' }).click();
+		await expect(terminalPanel(page, 'Terminal 1')).toBeVisible();
+		await expect(terminalPanel(page, 'Terminal 2')).toBeHidden();
+		await page.getByRole('tab', { name: 'Terminal 2' }).click();
+		await page.getByRole('button', { name: 'Close Terminal 2' }).click();
+		await expect(page.getByRole('tab')).toHaveCount(1);
+		await expect(page.getByRole('button', { name: 'Close Terminal 1' })).toHaveCount(0);
+		// A reload attaches to the running session and starts no process.
+		await page.reload();
+		await expect(terminalPanel(page, 'Terminal 1').getByText('SHELL_FIXTURE_READY')).toBeVisible({
+			timeout: 15000
+		});
+		expect(postCount()).toBe(3);
+		// App sessions stay out of the bottom drawer.
+		await page.getByRole('button', { name: 'Toggle terminals' }).click();
+		await expect(page.locator('[data-terminal-tab]')).toHaveCount(0);
+	} finally {
+		// Leave the app first: an open Terminal app restarts every shell that the cleanup ends.
+		const origin = new URL(page.url()).origin;
+		await page.goto('about:blank');
+		for (const session of [...sessions])
+			await page.request.delete('/api/terminal/sessions', {
+				headers: { Origin: origin },
+				data: { id: session }
+			});
+	}
+});
+
+test('resizes the dock and shows the solution and the design selection', async ({ page }) => {
+	await page.setViewportSize({ width: 1440, height: 900 });
+	// Start from the default width once; later reloads must keep the saved width.
+	await page.addInitScript(() => {
+		if (sessionStorage.getItem('dock-width-test')) return;
+		sessionStorage.setItem('dock-width-test', '1');
+		localStorage.removeItem('devharbour-dock-width');
+	});
+	await setup(page);
+	const dock = page.getByRole('navigation', { name: 'DevHarbour app dock' });
+	const group = page.getByRole('button', { name: 'Apps in fixture-project' });
+	await expect(group).toHaveAttribute(
+		'title',
+		'fixture-project\nSolution: solution-a\nContainer: fixture'
+	);
+	await expect(group.locator('[data-devcontainer-icon] svg')).toBeVisible();
+	expect((await dock.boundingBox())!.width).toBe(256);
+	const handle = page.getByRole('separator', { name: 'Resize the dock' });
+	await handle.focus();
+	await page.keyboard.press('ArrowRight');
+	await page.keyboard.press('ArrowRight');
+	await expect.poll(async () => (await dock.boundingBox())!.width).toBe(288);
+	// Drag the edge with the pointer.
+	const box = (await handle.boundingBox())!;
+	await page.mouse.move(box.x + box.width / 2, box.y + 200);
+	await page.mouse.down();
+	await page.mouse.move(box.x + 120, box.y + 200, { steps: 5 });
+	await page.mouse.up();
+	await expect.poll(async () => Math.round((await dock.boundingBox())!.width)).toBeGreaterThan(390);
+	const dragged = Math.round((await dock.boundingBox())!.width);
+	await page.reload();
+	await expect.poll(async () => Math.round((await dock.boundingBox())!.width)).toBe(dragged);
+	// The selected app has the tinted pill with a fine outline, not a bar on the left.
+	await page.getByRole('button', { name: 'Apps in fixture-project' }).click();
+	const terminal = page.getByRole('link', { name: 'Terminal: fixture-project' });
+	await terminal.click();
+	await expect(terminal).toHaveAttribute('aria-current', 'page');
+	// The outline fades in, so read it after the transition.
+	await expect
+		.poll(() => terminal.evaluate((element) => getComputedStyle(element).boxShadow))
+		.toMatch(/0px 0px 0px 1px inset/);
+	await page.screenshot({ path: 'test-results/app-shell-dock.png' });
 });

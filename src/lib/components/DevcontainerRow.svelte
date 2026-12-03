@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { containerSolution } from '$lib/devcontainerIdentity';
 	import PublishedPorts from './PublishedPorts.svelte';
 	import { onDestroy } from 'svelte';
 	import { Check, ChevronRight, Copy, FolderGit2, Loader2, Plus } from 'lucide-svelte';
@@ -65,7 +66,7 @@
 		actions.loadingAction ? TRANSITION_LABELS[actions.loadingAction] : ''
 	);
 	const containerName = $derived(container.name.replace(/^\//, ''));
-	const workspaceName = $derived(container.localWorkspacePath?.split('/').filter(Boolean).at(-2));
+	const workspaceName = $derived(containerSolution(container.localWorkspacePath));
 	/** Paths and labels that the menus act on; unknown values are left out. */
 	const details = $derived(
 		(

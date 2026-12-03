@@ -4,6 +4,7 @@ import { page } from 'vitest/browser';
 import { mount, unmount } from 'svelte';
 import DevcontainerRow from './DevcontainerRow.svelte';
 import type { ContainerData } from '$lib/types';
+import { buildContainerVscodeUri } from '$lib/vscode';
 
 const running: ContainerData = {
 	id: 'bbbbbbbbbbbb',
@@ -61,14 +62,13 @@ afterEach(async () => {
 describe('Devcontainer row', () => {
 	it('shows the container controls as visible buttons, not as menus', async () => {
 		row(running);
-		const attach = page.getByRole('link', { name: 'Attach VS Code to fixture' });
-		await expect.element(attach).toBeVisible();
+		// The same link as Open with > VS Code: the project inside the devcontainer.
+		const vscode = page.getByRole('link', { name: 'Open fixture in VS Code' });
+		await expect.element(vscode).toBeVisible();
+		await expect.element(vscode).toHaveAttribute('href', buildContainerVscodeUri(running, ''));
 		await expect
-			.element(attach)
-			.toHaveAttribute(
-				'href',
-				expect.stringMatching(/^vscode:\/\/vscode-remote\/attached-container\+/)
-			);
+			.element(vscode)
+			.toHaveAttribute('href', expect.stringMatching(/^vscode:\/\/vscode-remote\/dev-container\+/));
 		for (const name of [
 			'Restart',
 			'Stop',
@@ -126,12 +126,12 @@ describe('Devcontainer row', () => {
 		expect(onOpenTerminal).not.toHaveBeenCalled();
 	});
 
-	it('offers Start and disables Attach VS Code when the container is stopped', async () => {
+	it('offers Start and opens the host folder in VS Code when the container is stopped', async () => {
 		row({ ...running, state: 'exited' });
 		await expect.element(page.getByRole('button', { name: 'Start', exact: true })).toBeEnabled();
 		await expect
-			.element(page.getByRole('button', { name: 'Attach VS Code to fixture' }))
-			.toBeDisabled();
+			.element(page.getByRole('link', { name: 'Open fixture in VS Code' }))
+			.toHaveAttribute('href', 'vscode://file/workspaces/task/fixture?windowId=_blank');
 		await expect
 			.element(page.getByRole('button', { name: 'Stop', exact: true }))
 			.not.toBeInTheDocument();

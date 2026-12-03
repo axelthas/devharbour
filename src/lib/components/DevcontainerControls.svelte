@@ -1,6 +1,6 @@
 <script lang="ts">
 	import { Code, Hammer, Network, Play, RotateCw, Square, Trash2 } from 'lucide-svelte';
-	import { buildAttachedContainerUri } from '$lib/vscode';
+	import { buildOpenWithVscodeUri } from '$lib/vscode';
 	import type { ContainerData } from '$lib/types';
 	import type { ContainerActions } from '$lib/containerActions.svelte';
 
@@ -12,22 +12,39 @@
 	}
 	let { container, actions, vscodeSshHost = '', onConnectNetwork }: Props = $props();
 	const running = $derived(container.state === 'running');
-	const attach = $derived(buildAttachedContainerUri(container.name, vscodeSshHost));
+	// The same link as Open with > VS Code: the project inside the running devcontainer,
+	// or the host folder while the container is stopped.
+	const hostPath = $derived(container.localWorkspacePath ?? '');
+	const vscodeHref = $derived(buildOpenWithVscodeUri(hostPath, container, vscodeSshHost));
+	const vscodeAvailable = $derived(running || Boolean(hostPath));
 </script>
 
 <div
 	class="flex flex-wrap items-center gap-1 text-xs"
 	aria-label={`Controls for ${container.projectName}`}
 >
-	{#if running}
+	{#if vscodeAvailable}
 		<!-- eslint-disable svelte/no-navigation-without-resolve -- vscode is an external application protocol -->
 		<a
-			href={attach}
-			aria-label={`Attach VS Code to ${container.projectName}`}
-			title="Attach VS Code to this running container"
-			class="control"><Code size={14} /><span>Attach VS Code</span></a
+			href={vscodeHref}
+			rel="external"
+			aria-label={`Open ${container.projectName} in VS Code`}
+			title={running
+				? 'Open the project inside this devcontainer'
+				: 'Container stopped: open the host folder'}
+			class="control"><Code size={14} /><span>VS Code</span></a
 		>
 		<!-- eslint-enable svelte/no-navigation-without-resolve -->
+	{:else}
+		<button
+			type="button"
+			disabled
+			title="No host folder is known for this stopped container"
+			aria-label={`Open ${container.projectName} in VS Code`}
+			class="control"><Code size={14} /><span>VS Code</span></button
+		>
+	{/if}
+	{#if running}
 		<button
 			type="button"
 			disabled={actions.busy}
@@ -43,13 +60,6 @@
 			class="control"><Square size={14} /><span>Stop</span></button
 		>
 	{:else}
-		<button
-			type="button"
-			disabled
-			title="Start this container before attaching VS Code"
-			aria-label={`Attach VS Code to ${container.projectName}`}
-			class="control"><Code size={14} /><span>Attach VS Code</span></button
-		>
 		<button
 			type="button"
 			disabled={actions.busy}

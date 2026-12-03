@@ -17,7 +17,12 @@
  * the URI target for remote SSH connections.
  */
 import { describe, expect, it } from 'vitest';
-import { buildAttachedContainerUri, buildContainerVscodeUri, buildDevcontainerUri } from './vscode';
+import {
+	buildAttachedContainerUri,
+	buildContainerVscodeUri,
+	buildDevcontainerUri,
+	buildOpenWithVscodeUri
+} from './vscode';
 
 describe('buildAttachedContainerUri', () => {
 	it('builds a local attached-container URI for running sandbox containers', () => {
@@ -215,5 +220,33 @@ describe('buildContainerVscodeUri', () => {
 			'/workspaces/task/repo/.devcontainer/rocky8/devcontainer.json'
 		);
 		expect(uri).toContain('/workspace/repo?windowId=_blank');
+	});
+});
+
+describe('buildOpenWithVscodeUri', () => {
+	const container = {
+		name: '/relaxed_fixture',
+		state: 'running',
+		localWorkspacePath: '/home/axel/git.workspaces/git.personal/devharbour',
+		containerWorkspaceFolder: '/workspaces/devharbour'
+	} as const;
+
+	it('opens the project inside a running devcontainer, as Open with > VS Code does', () => {
+		expect(buildOpenWithVscodeUri(container.localWorkspacePath, container, 'host')).toBe(
+			buildContainerVscodeUri(container, 'host')
+		);
+		expect(buildOpenWithVscodeUri(container.localWorkspacePath, container)).toMatch(
+			/^vscode:\/\/vscode-remote\/dev-container\+[0-9a-f]+\/workspaces\/devharbour\?windowId=_blank$/
+		);
+	});
+
+	it('opens the host folder while the container is stopped', () => {
+		const stopped = { ...container, state: 'exited' } as const;
+		expect(buildOpenWithVscodeUri(container.localWorkspacePath, stopped, 'host')).toBe(
+			'vscode://vscode-remote/ssh-remote+host/home/axel/git.workspaces/git.personal/devharbour?windowId=_blank'
+		);
+		expect(buildOpenWithVscodeUri('/srv/project', undefined)).toBe(
+			'vscode://file/srv/project?windowId=_blank'
+		);
 	});
 });

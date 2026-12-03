@@ -6,7 +6,7 @@
 	import { serviceActions } from '$lib/servicePresentation';
 	import { page } from '$app/state';
 	import type { ContainerData, ServiceAccess, ServicePortPolicy } from '$lib/types';
-	import { buildContainerVscodeUri } from '$lib/vscode';
+	import { buildOpenWithVscodeUri } from '$lib/vscode';
 	import {
 		containerOpenCodeBlocker,
 		containerOpenCodeCommand,
@@ -55,14 +55,7 @@
 	);
 	/** A stopped container without a known host folder has nothing to open. */
 	const unavailable = $derived(disabled || (Boolean(container) && !inContainer && !path));
-	const hostVscodeHref = $derived(
-		vscodeSshHost
-			? `vscode://vscode-remote/ssh-remote+${vscodeSshHost}${path}?windowId=_blank`
-			: `vscode://file${path}?windowId=_blank`
-	);
-	const vscodeHref = $derived(
-		container && inContainer ? buildContainerVscodeUri(container, vscodeSshHost) : hostVscodeHref
-	);
+	const vscodeHref = $derived(buildOpenWithVscodeUri(path, container, vscodeSshHost));
 	// Container commands run as the remote user. A blocker disables the item and gives the reason.
 	const target = $derived(container && inContainer ? container : undefined);
 	const shellCommand = $derived(target ? containerShellCommand(target) : null);

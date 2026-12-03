@@ -9,3 +9,8 @@ export function isDevcontainer(
 	const repository = parseImageReference(image ?? '').repository;
 	return /^(?:vsc|jb)-.+-uid$/.test(repository.slice(repository.lastIndexOf('/') + 1));
 }
+
+/** The solution of a devcontainer: the folder that holds its project folder on the host. */
+export function containerSolution(localWorkspacePath: string | undefined): string | undefined {
+	return localWorkspacePath?.split('/').filter(Boolean).at(-2);
+}
