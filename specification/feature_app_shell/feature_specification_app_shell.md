@@ -153,7 +153,8 @@ their source views. Leaving Activity must not cancel a run.
 
 ## Agent
 
-The Agent app must offer an explicit OpenCode TUI launch inside the main area.
+The Agent app must offer an explicit OpenCode TUI launch inside the main area. The OpenCode TUI
+viewer must use wterm, because xterm.js renders the OpenCode TUI incorrectly.
 It must reuse the existing authenticated AI launch API and persistent terminal.
 Opening the app must not grant MCP access or expose the OpenCode credential.
 Navigating away must not stop the OpenCode session.

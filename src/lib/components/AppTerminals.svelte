@@ -6,12 +6,24 @@ Each app keeps its sessions mounted while other apps are shown, so a shell conti
 the background. The Terminal app has tabs. When the process of a tab exits, the tab starts
 a new session in the same place. Three exits within three seconds each stop the restarts
 until the operator starts the tab again.
+
+Each Terminal tab has its own engine, wterm by default. The engine switcher in the tab bar
+replaces the viewer of the active tab in place; the process keeps running. A new tab uses
+the engine of the active tab. The OpenCode TUI always uses wterm.
 -->
 <script lang="ts">
 	import { untrack } from 'svelte';
 	import { resolve } from '$app/paths';
 	import { Plus, X } from 'lucide-svelte';
+	import { SvelteMap } from 'svelte/reactivity';
 	import TerminalTab from './TerminalTab.svelte';
+	import TerminalEngineSwitcher from './TerminalEngineSwitcher.svelte';
+	import {
+		APP_TERMINAL_ENGINE,
+		OPENCODE_TUI_ENGINE,
+		type TerminalEngineId,
+		type TerminalViewIdentity
+	} from '$lib/terminalView';
 	import type { ContainerData } from '$lib/types';
 	import {
 		containerOpenCodeCommand,
@@ -54,6 +66,8 @@ until the operator starts the tab again.
 		command?: string;
 		name?: string;
 		cwd?: string;
+		/** Browser viewer engine. A switch replaces the viewer, never the process. */
+		engine: TerminalEngineId;
 		startedAt: number;
 		quickExits: number;
 		stalled?: boolean;
@@ -70,6 +84,31 @@ until the operator starts the tab again.
 
 	const currentKey = $derived(container && kind ? `${container.id}:${kind}` : '');
 	const current = $derived(apps.find((app) => app.key === currentKey));
+	/** Core and renderer that each tab's viewer actually initialized, per session id. */
+	const identities = new SvelteMap<string, TerminalViewIdentity>();
+
+	/** The engine of a new tab: wterm for the OpenCode TUI, else the given engine. */
+	function engineOf(appKind: Kind, engine: TerminalEngineId = APP_TERMINAL_ENGINE) {
+		return appKind === 'opencode' ? OPENCODE_TUI_ENGINE : engine;
+	}
+
+	/** Replace the viewer of one Terminal tab in place. The OpenCode TUI keeps wterm. */
+	function switchEngine(key: string, sessionId: string, engine: TerminalEngineId) {
+		update(key, (app) =>
+			app.kind === 'opencode'
+				? app
+				: {
+						...app,
+						tabs: app.tabs.map((tab) => (tab.sessionId === sessionId ? { ...tab, engine } : tab))
+					}
+		);
+	}
+
+	/** Track what each viewer reports; a disposed viewer reports undefined. */
+	function setIdentity(sessionId: string, identity: TerminalViewIdentity | undefined) {
+		if (identity) identities.set(sessionId, identity);
+		else identities.delete(sessionId);
+	}
 
 	/** The label of a tab. Only the Terminal app numbers its tabs. */
 	function tabLabel(app: App, index: number): string {
@@ -89,7 +128,12 @@ until the operator starts the tab again.
 	}
 
 	/** A tab that starts a new process. */
-	function newTab(target: ContainerData, appKind: Kind, label: string): Tab | undefined {
+	function newTab(
+		target: ContainerData,
+		appKind: Kind,
+		label: string,
+		engine?: TerminalEngineId
+	): Tab | undefined {
 		const command = commandFor(target, appKind);
 		if (!command) return undefined;
 		return {
@@ -97,6 +141,7 @@ until the operator starts the tab again.
 			command,
 			name: `${target.projectName} · ${label}`,
 			cwd: target.localWorkspacePath ?? workspaceRoot,
+			engine: engineOf(appKind, engine),
 			startedAt: Date.now(),
 			quickExits: 0
 		};
@@ -154,7 +199,12 @@ until the operator starts the tab again.
 			if (!running.includes(id)) retireAppTerminalSession(sessionStorage, id);
 		const tabs: Tab[] = running
 			.filter((id): id is string => Boolean(id))
-			.map((sessionId) => ({ sessionId, startedAt: Date.now(), quickExits: 0 }));
+			.map((sessionId) => ({
+				sessionId,
+				engine: engineOf(appKind),
+				startedAt: Date.now(),
+				quickExits: 0
+			}));
 		if (!tabs.length) {
 			const first = newTab(target, appKind, appKind === 'opencode' ? 'OpenCode TUI' : 'Terminal 1');
 			if (first) tabs.push(first);
@@ -166,10 +216,11 @@ until the operator starts the tab again.
 		update(key, (app) => ({ ...app, tabs, active, ready: true }));
 	}
 
-	/** Add a Terminal tab after the last one and show it. */
+	/** Add a Terminal tab after the last one and show it. It uses the engine of the active tab. */
 	function addTab(app: App) {
 		const target = containers.find((entry) => entry.id === app.containerId);
-		const tab = target && newTab(target, app.kind, tabLabel(app, app.tabs.length));
+		const engine = app.tabs.find((entry) => entry.sessionId === app.active)?.engine;
+		const tab = target && newTab(target, app.kind, tabLabel(app, app.tabs.length), engine);
 		if (!tab) return;
 		update(app.key, (entry) => ({ ...entry, tabs: [...entry.tabs, tab], active: tab.sessionId }));
 	}
@@ -213,7 +264,7 @@ until the operator starts the tab again.
 			}));
 			return;
 		}
-		const replacement = newTab(target, app.kind, tabLabel(app, index));
+		const replacement = newTab(target, app.kind, tabLabel(app, index), old.engine);
 		if (!replacement) return;
 		replacement.quickExits = quickExits;
 		retireAppTerminalSession(sessionStorage, sessionId);
@@ -269,6 +320,7 @@ until the operator starts the tab again.
 {#if !expired}
 	{#each apps as app (app.key)}
 		{@const appShown = shown && app.key === currentKey}
+		{@const activeTab = app.tabs.find((tab) => tab.sessionId === app.active)}
 		<div
 			class="pointer-events-auto absolute inset-0 flex flex-col {appShown ? '' : 'invisible'}"
 			inert={!appShown}
@@ -310,6 +362,16 @@ until the operator starts the tab again.
 						disabled={!app.ready}
 						onclick={() => addTab(app)}><Plus size={15} /></button
 					>
+					{#if activeTab && !activeTab.stalled}
+						{@const sessionId = activeTab.sessionId}
+						<div class="ml-auto shrink-0 rounded-md bg-[#2e3440]">
+							<TerminalEngineSwitcher
+								value={activeTab.engine}
+								identity={identities.get(sessionId)}
+								onSelect={(engine) => switchEngine(app.key, sessionId, engine)}
+							/>
+						</div>
+					{/if}
 				</div>
 			{/if}
 			<div class="relative min-h-0 flex-1">
@@ -338,11 +400,15 @@ until the operator starts the tab again.
 								name={tab.name}
 								command={tab.command}
 								cwd={tab.cwd}
-								engine="wterm"
+								engine={tab.engine}
 								active={visible}
 								{visible}
 								focusOnActivate={true}
 								onExit={() => restartTab(app.key, tab.sessionId)}
+								onIdentity={(identity) => setIdentity(tab.sessionId, identity)}
+								onUseFallback={app.kind === 'terminal'
+									? () => switchEngine(app.key, tab.sessionId, 'xterm')
+									: undefined}
 							/>
 						{/if}
 					</div>

@@ -2,6 +2,7 @@
 	/**
 	 * Terminal engine switcher for the active shell tab (#42). The button shows the
 	 * engine in use. Its menu replaces the tab's viewer in place; the process keeps running.
+	 * The menu opens below or above the button, on the side with more room.
 	 */
 	import { Check, ChevronDown } from 'lucide-svelte';
 	import {
@@ -28,13 +29,28 @@
 	let trigger: HTMLButtonElement;
 	let expanded = $state(false);
 	let left = $state(8);
-	let bottom = $state(48);
+	/** Exactly one of top and bottom is set: the menu opens below or above the trigger. */
+	let top = $state<number | undefined>(undefined);
+	let bottom = $state<number | undefined>(48);
+	let maxHeight = $state(320);
 
-	/** Open the menu above the trigger: the drawer sits at the bottom of the page. */
+	/**
+	 * Align the menu with the right edge of the trigger. Open it on the side with more room:
+	 * below for a header at the top of the page, above for a bar at the bottom.
+	 */
 	function place() {
 		const box = trigger.getBoundingClientRect();
 		left = Math.max(8, Math.min(box.right - MENU_WIDTH, window.innerWidth - MENU_WIDTH - 8));
-		bottom = Math.max(8, window.innerHeight - box.top + 4);
+		const below = window.innerHeight - box.bottom;
+		if (below >= box.top) {
+			top = box.bottom + 4;
+			bottom = undefined;
+			maxHeight = Math.max(120, below - 12);
+		} else {
+			top = undefined;
+			bottom = window.innerHeight - box.top + 4;
+			maxHeight = Math.max(120, box.top - 12);
+		}
 	}
 
 	/** Track the native popover state and move focus to the selected engine. */
@@ -108,7 +124,10 @@
 	ontoggle={toggled}
 	onkeydown={navigate}
 	style:left={`${left}px`}
-	style:bottom={`${bottom}px`}
+	style:top={top === undefined ? undefined : `${top}px`}
+	style:bottom={bottom === undefined ? undefined : `${bottom}px`}
+	style:max-height={`${maxHeight}px`}
+	data-placement={top === undefined ? 'above' : 'below'}
 	class="engine-menu rounded-lg border border-[#4c566a] bg-[#3b4252] p-1 text-[#eceff4] shadow-lg"
 >
 	<p class="px-2.5 pt-1.5 pb-1 text-[11px] font-semibold tracking-wide text-[#d8dee9]/60 uppercase">
@@ -154,6 +173,7 @@
 		inset: auto;
 		margin: 0;
 		width: 240px;
+		overflow-y: auto;
 	}
 	.engine-menu:popover-open {
 		display: flex;

@@ -4,6 +4,7 @@
 	import { errorMessage, requestJson } from '$lib/requests';
 	import RequestError from './RequestError.svelte';
 	import TerminalTab from './TerminalTab.svelte';
+	import { OPENCODE_TUI_ENGINE } from '$lib/terminalView';
 
 	let { workspaceRoot, visible }: { workspaceRoot: string; visible: boolean } = $props();
 	let terminalId = $state('');
@@ -44,11 +45,12 @@
 </script>
 
 {#if terminalId}
-	<div class="h-full bg-[#2e3440] p-2">
+	<div class="h-full bg-[#2e3440] p-2" data-agent-terminal>
 		{#key terminalId}
 			<TerminalTab
 				sessionId={terminalId}
 				attachOnly
+				engine={OPENCODE_TUI_ENGINE}
 				active={visible}
 				{visible}
 				focusOnActivate={true}

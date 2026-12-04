@@ -8,6 +8,10 @@
 export const TERMINAL_ENGINE_IDS = ['xterm', 'wraith', 'wraith-native', 'wterm'] as const;
 export type TerminalEngineId = (typeof TERMINAL_ENGINE_IDS)[number];
 export const DEFAULT_TERMINAL_ENGINE: TerminalEngineId = 'xterm';
+/** OpenCode TUI viewers always use wterm: xterm.js renders the OpenCode TUI incorrectly. */
+export const OPENCODE_TUI_ENGINE: TerminalEngineId = 'wterm';
+/** Engine of new devcontainer and Docker container Terminal app tabs. */
+export const APP_TERMINAL_ENGINE: TerminalEngineId = 'wterm';
 /** Non-sensitive browser preference: the engine of the most recent switch. */
 export const TERMINAL_ENGINE_STORAGE_KEY = 'devcontainer-dashboard-terminal-engine';
 
