@@ -42,6 +42,7 @@ test('OpenCode launch is explicit and a failed launch can be dismissed', async (
 		return route.fulfill({ status: 503, json: { message: 'Fixture: OpenCode unavailable.' } });
 	});
 	await page.getByRole('link', { name: 'Agent' }).click();
+	await page.getByRole('button', { name: 'TUI', exact: true }).click();
 	await expect(page.getByRole('heading', { name: 'OpenCode TUI' })).toBeVisible();
 	expect(attempts).toBe(0);
 	await page.getByRole('button', { name: 'Open OpenCode' }).click();
@@ -97,6 +98,7 @@ test('the Agent app shows the OpenCode TUI in wterm', async ({ page }) => {
 	try {
 		await page.route('**/api/ai/open', (route) => route.fulfill({ json: { terminalId: id } }));
 		await page.getByRole('link', { name: 'Agent' }).click();
+		await page.getByRole('button', { name: 'TUI', exact: true }).click();
 		await page.getByRole('button', { name: 'Open OpenCode' }).click();
 		await expect(page.locator('[data-agent-terminal] [data-terminal-engine]')).toHaveAttribute(
 			'data-terminal-engine',

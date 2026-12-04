@@ -176,3 +176,30 @@ entry. The operator must treat the Agent as having the same broad access as a
 local DevHarbour terminal. The MCP credential must not be sent to the browser,
 placed in a repository, or printed in logs. Native chat and tool approval UI
 are separate capabilities and are not implied by this connection.
+
+### Native OpenCode chat
+
+The Agent app opens a native chat, with the existing wterm TUI available in a
+separate view. Switching views or navigating away does not stop a session. The
+operator selects a canonical directory inside the workspace, lists its root
+sessions, creates a session, and resumes it. The latest 100 messages are shown.
+OpenCode 2.4.4 or later in the v2 series is required.
+
+The dashboard proxies only the chat operations needed for sessions, models,
+messages, interrupts, permissions, and a session-filtered event stream. The
+OpenCode server address and password remain on the dashboard server. Mutations
+use the dashboard authentication and same-origin policy. Model provider headers
+and bodies are not sent to the browser. The directory is validated against the
+workspace, and session operations are checked against its canonical directory.
+
+Text and reasoning stream as events arrive. Markdown is sanitized and remote
+images are not loaded. Tool inputs, results, and errors are visible. When
+OpenCode requests permission, the operator can allow once, save an allowed rule
+when offered, or deny. These controls answer OpenCode's own policy; they do not
+force a prompt for every operation and do not confine the agent's Docker or file
+access. A session can be interrupted explicitly. Reconnecting reloads its state.
+
+The image seeds OpenCode 2.4.4 on a new AI volume. The existing persisted
+executable is not overwritten: for an older existing installation, update it
+explicitly and restart DevHarbour. Existing conversations and configuration
+remain in the AI volume.

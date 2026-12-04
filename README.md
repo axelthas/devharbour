@@ -152,3 +152,14 @@ screenshots from demo data.
   instances, kinds, the `x-devharbour` descriptor and presenters.
 - [Developer guide](AGENTS.md) and [architecture](ARCHITECTURE.md): local
   development, project conventions, and checks.
+
+### Native OpenCode chat and existing AI volumes
+
+The Agent app provides a native chat and an OpenCode TUI. Native chat requires
+OpenCode v2.4.4 or later in the v2 series. New AI volumes are seeded with 2.4.4;
+an existing AI volume keeps its own executable. To update an older persisted
+installation, run `~/.opencode/bin/opencode upgrade 2.4.4` as the DevHarbour
+operator inside its container, then restart DevHarbour. Do not remove the AI
+volume: it holds conversations and configuration. OpenCode permission prompts
+follow its configured policy; they are not a sandbox for its Docker or filesystem
+access.
