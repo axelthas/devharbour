@@ -1,185 +1,280 @@
-/** Exercise the native chat with OpenCode 2.4.4-shaped fixtures and a real dashboard UI. */
+/** Exercise the Agent app with OpenCode 2.4.4-shaped fixtures and the real dashboard UI. */
 import { expect, test, type Page } from '@playwright/test';
 import { loginTerminalTest } from './terminalFixtures';
 
-interface ChatFixture {
+interface Fixture {
+	sessions: Record<string, unknown>[];
 	messages: Record<string, unknown>[];
 	permissions: Record<string, unknown>[];
-	busy: boolean;
 	calls: Record<string, unknown>[];
-	failPromptOnce: boolean;
 }
 
-/** Stub only OpenCode data and its event stream; keep dashboard authentication and UI real. */
-async function setupChat(page: Page): Promise<ChatFixture> {
-	const state: ChatFixture = {
-		messages: [],
-		permissions: [],
+const HOUR = 3_600_000;
+const MODELS = {
+	data: [
+		{
+			id: 'big-pickle',
+			providerID: 'opencode',
+			name: 'Big Pickle',
+			provider: 'OpenCode Zen',
+			context: 200_000
+		},
+		{
+			id: 'sonnet',
+			providerID: 'anthropic',
+			name: 'Claude Sonnet',
+			provider: 'Anthropic',
+			context: 1_000_000
+		}
+	],
+	default: { id: 'big-pickle', providerID: 'opencode' }
+};
+
+/** One session row as the bridge returns it. */
+function session(id: string, title: string, updated: number, extra: Record<string, unknown> = {}) {
+	return {
+		id,
+		title,
+		created: updated,
+		updated,
+		worksIn: [],
+		agent: 'build',
 		busy: false,
-		calls: [],
-		failPromptOnce: false
+		asks: 0,
+		...extra
 	};
+}
+
+/** Stub only the OpenCode bridge and its event stream; keep authentication and the UI real. */
+async function setup(page: Page, sessions: Record<string, unknown>[] = []): Promise<Fixture> {
+	const state: Fixture = { sessions, messages: [], permissions: [], calls: [] };
 	await page.addInitScript(() => {
 		class FakeEvents {
 			onopen: (() => void) | null = null;
 			onmessage: ((event: { data: string }) => void) | null = null;
 			onerror: (() => void) | null = null;
-			closed = false;
-			constructor() {
-				(window as unknown as { emitChat: (value: unknown) => void }).emitChat = (value) => {
-					if (!this.closed) this.onmessage?.({ data: JSON.stringify(value) });
-				};
-				setTimeout(() => {
-					if (!this.closed) this.onopen?.();
-				}, 20);
-			}
-			close() {
-				this.closed = true;
-			}
+			close() {}
 		}
 		Object.defineProperty(window, 'EventSource', { value: FakeEvents, configurable: true });
 	});
 	await loginTerminalTest(page);
 	await page.route('**/api/ai/chat**', async (route) => {
 		const request = route.request();
-		const query = new URL(request.url()).searchParams;
 		if (request.method() === 'GET') {
+			const query = new URL(request.url()).searchParams;
 			const action = query.get('action');
-			if (action === 'info') return route.fulfill({ json: { version: '2.4.4' } });
-			if (action === 'models')
-				return route.fulfill({
-					json: { data: [{ id: 'model-a', providerID: 'example', name: 'Example model' }] }
-				});
-			if (action === 'sessions')
-				return route.fulfill({
-					json: { data: [{ id: 'ses_fixture', title: 'Example conversation' }] }
-				});
-			if (action === 'snapshot')
+			if (action === 'models') return route.fulfill({ json: MODELS });
+			if (action === 'sessions') return route.fulfill({ json: { data: state.sessions } });
+			if (action === 'snapshot') {
+				const s = state.sessions.find((x) => x.id === query.get('session'));
 				return route.fulfill({
 					json: {
 						messages: [...state.messages].reverse(),
 						permissions: state.permissions,
 						inbox: [],
-						busy: state.busy,
-						info: { id: 'ses_fixture' }
+						busy: state.permissions.length > 0,
+						info: {
+							id: s?.id,
+							title: s?.title,
+							model: s?.model,
+							agent: s?.agent,
+							worksIn: s?.worksIn ?? []
+						}
 					}
 				});
-			if (action === 'folders')
-				return route.fulfill({
-					json: {
-						path: query.get('path'),
-						parent: null,
-						children: [{ name: 'project', path: `${query.get('path')}/project` }]
-					}
-				});
+			}
+			return route.fulfill({ status: 404, json: { message: 'Not in this fixture.' } });
 		}
 		const body = request.postDataJSON();
 		state.calls.push(body);
-		if (body.action === 'create') return route.fulfill({ json: { data: { id: 'ses_fixture' } } });
-		if (body.action === 'prompt') {
-			if (state.failPromptOnce) {
-				state.failPromptOnce = false;
-				return route.fulfill({ status: 502, json: { message: 'Fixture lost response.' } });
-			}
-			state.busy = true;
-			state.messages.push({ id: body.id, type: 'user', text: body.text });
+		if (body.action === 'create') {
+			state.sessions = [session('ses_new', '', Date.now()), ...state.sessions];
+			return route.fulfill({ json: { data: { id: 'ses_new' } } });
 		}
-		if (body.action === 'interrupt') state.busy = false;
+		if (body.action === 'prompt') {
+			state.messages.push({
+				id: body.id,
+				type: 'user',
+				text: body.text,
+				files: [{ name: 'devharbour-works-in.txt' }]
+			});
+			state.sessions = state.sessions.map((s) =>
+				s.id === body.session ? { ...s, title: 'Explain grants' } : s
+			);
+			return route.fulfill({ json: { data: { id: body.id } } });
+		}
+		if (body.action === 'archive') {
+			const target = state.sessions.find((s) => s.id === body.session);
+			if (body.archived) state.sessions = state.sessions.filter((s) => s.id !== body.session);
+			else if (target === undefined)
+				state.sessions = [session(body.session, 'Restored', Date.now()), ...state.sessions];
+		}
+		if (body.action === 'rename')
+			state.sessions = state.sessions.map((s) =>
+				s.id === body.session ? { ...s, title: body.title } : s
+			);
 		if (body.action === 'permission') state.permissions = [];
 		return route.fulfill({ json: {} });
 	});
-	await page.getByRole('link', { name: 'Agent' }).click();
-	await expect(page.getByText('OpenCode 2.4.4')).toBeVisible();
 	return state;
 }
 
-/** Deliver one fixture event through the current session's live-event connection. */
-async function emit(page: Page, type: string, data: Record<string, unknown>) {
-	await page.evaluate(
-		({ type, data }) =>
-			(window as unknown as { emitChat: (value: unknown) => void }).emitChat({
-				type,
-				data: { sessionID: 'ses_fixture', ...data }
-			}),
-		{ type, data }
-	);
-}
-
-test('creates a session, retries a prompt without duplication, streams text, handles permissions and stops', async ({
+test('a new session starts empty, creates itself on the first send and joins the history', async ({
 	page
 }) => {
-	const state = await setupChat(page);
-	await page.getByRole('button', { name: 'New chat' }).click();
-	await expect(page.getByLabel('Message OpenCode')).toBeVisible();
-	await page.getByLabel('Model').selectOption({ label: 'example / Example model' });
-	await expect
-		.poll(() => state.calls.find((entry) => entry.action === 'model')?.model)
-		.toEqual({
-			id: 'model-a',
-			providerID: 'example'
-		});
-	state.failPromptOnce = true;
-	await page.getByLabel('Message OpenCode').fill('Inspect this folder');
-	await page.getByRole('button', { name: 'Send', exact: true }).click();
-	await expect(page.getByRole('alert')).toContainText('Fixture lost response.');
-	await expect(page.getByLabel('Message OpenCode')).toHaveValue('Inspect this folder');
-	await page.getByRole('button', { name: 'Send', exact: true }).click();
-	await expect(page.getByRole('button', { name: 'Stop' })).toBeVisible();
-	const prompts = state.calls.filter((entry) => entry.action === 'prompt');
-	expect(prompts).toHaveLength(2);
-	expect(prompts[0].id).toEqual(prompts[1].id);
-	await emit(page, 'session.text.started', { assistantMessageID: 'msg_reply', ordinal: 0 });
-	await emit(page, 'session.text.delta', {
-		assistantMessageID: 'msg_reply',
-		ordinal: 0,
-		delta: 'Hello **world**'
+	const state = await setup(page, [session('ses_old', 'Older work', Date.now() - 30 * 24 * HOUR)]);
+	await page.getByRole('link', { name: 'Agent' }).click();
+	await expect(page.getByRole('heading', { name: 'Where should it work?' })).toBeVisible();
+	await expect(page.getByText('Empty scratch folder')).toBeVisible();
+	await page
+		.getByRole('button', { name: 'Explain how DevHarbour grants limit what you can do' })
+		.click();
+	await page.getByRole('button', { name: 'Send' }).click();
+	await expect.poll(() => state.calls.map((c) => c.action)).toEqual(['create', 'prompt']);
+	expect(state.calls[0]).toMatchObject({ worksIn: [], agent: 'build', model: MODELS.default });
+	expect(state.calls[1]).toMatchObject({
+		session: 'ses_new',
+		text: 'Explain how DevHarbour grants limit what you can do'
 	});
-	await expect(page.getByLabel('OpenCode response')).toContainText('Hello world');
-	const permission = {
-		id: 'per_fixture',
-		sessionID: 'ses_fixture',
-		action: 'shell',
-		resources: ['rm -i file'],
-		save: ['rm *'],
-		metadata: { command: 'rm -i file' }
-	};
-	state.permissions = [permission];
-	await emit(page, 'permission.asked', permission);
-	const card = page.getByRole('region', { name: 'Permission request' });
-	await expect(card).toContainText('rm -i file');
-	await card.getByRole('button', { name: 'Allow once' }).click();
-	expect(state.calls.find((entry) => entry.action === 'permission')).toMatchObject({
-		decision: 'once',
-		permission: 'per_fixture'
-	});
-	await page.getByRole('button', { name: 'Stop' }).click();
-	expect(state.calls.some((entry) => entry.action === 'interrupt')).toBe(true);
+	expect(String(state.calls[1].id)).toMatch(/^msg_/);
+	const rail = page.getByRole('complementary', { name: 'Agent sessions' });
+	await expect(rail.getByRole('button', { name: /^Explain grants/ })).toBeVisible();
+	await expect(page.getByLabel('Your message')).toHaveText(
+		'Explain how DevHarbour grants limit what you can do'
+	);
+	await expect(page.getByText('devharbour-works-in.txt')).toHaveCount(0);
 });
 
-test('resumes a session, sanitizes model output, and browses folders', async ({ page }) => {
-	const state = await setupChat(page);
+test('the history groups sessions, puts waiting ones first, searches, renames and archives with undo', async ({
+	page
+}) => {
+	const now = Date.now();
+	const state = await setup(page, [
+		session('ses_wait', 'Restart the FIXM adapter', now - HOUR, { busy: true, asks: 1 }),
+		session('ses_today', 'AMQP smoke test', now - 60_000, { busy: true }),
+		session('ses_month', 'Jama export notes', now - 40 * 24 * HOUR)
+	]);
+	await page.getByRole('link', { name: 'Agent' }).click();
+	const rail = page.getByRole('complementary', { name: 'Agent sessions' });
+	const headings = rail.getByRole('heading');
+	await expect(headings.first()).toContainText('Needs your answer');
+	await expect(headings.nth(1)).toHaveText('Today');
+	await expect(rail.getByText('Working')).toBeVisible();
+	await rail.getByLabel('Search sessions').fill('amqp');
+	await expect(rail.getByRole('button', { name: /^AMQP smoke test/ })).toBeVisible();
+	await expect(rail.getByRole('button', { name: /^Jama export notes/ })).toHaveCount(0);
+	await rail.getByLabel('Clear search').click();
+
+	await rail.getByRole('button', { name: 'Actions for Jama export notes' }).click();
+	await rail.getByRole('menuitem', { name: 'Rename' }).click();
+	const title = page.getByLabel('Session title');
+	await title.fill('Jama export plan');
+	await title.press('Enter');
+	await expect
+		.poll(() => state.calls.find((c) => c.action === 'rename'))
+		.toMatchObject({ session: 'ses_month', title: 'Jama export plan' });
+
+	await rail.getByRole('button', { name: 'Actions for Jama export plan' }).click();
+	await rail.getByRole('menuitem', { name: 'Archive' }).click();
+	await expect(rail.getByRole('button', { name: /^Jama export plan/ })).toHaveCount(0);
+	await page.getByRole('status').getByRole('button', { name: 'Undo' }).click();
+	await expect
+		.poll(() => state.calls.filter((c) => c.action === 'archive').map((c) => c.archived))
+		.toEqual([true, false]);
+});
+
+test('the model picker groups providers, filters, and switches the session model', async ({
+	page
+}) => {
+	const state = await setup(page, [
+		session('ses_m', 'Model test', Date.now(), { model: MODELS.default })
+	]);
+	await page.getByRole('link', { name: 'Agent' }).click();
+	await page.getByRole('button', { name: /^Model test/ }).click();
+	await page.getByRole('button', { name: /Big Pickle/ }).click();
+	const list = page.getByRole('listbox', { name: 'Models' });
+	await expect(list.getByText('OpenCode Zen')).toBeVisible();
+	await expect(list.getByText('Anthropic')).toBeVisible();
+	await page.getByLabel('Search models').fill('sonnet');
+	await expect(list.getByRole('option')).toHaveCount(1);
+	await list.getByRole('option', { name: /Claude Sonnet/ }).click();
+	await expect
+		.poll(() => state.calls.find((c) => c.action === 'model'))
+		.toMatchObject({
+			session: 'ses_m',
+			model: { id: 'sonnet', providerID: 'anthropic' }
+		});
+	await page.getByRole('radio', { name: 'Plan' }).click();
+	await expect
+		.poll(() => state.calls.find((c) => c.action === 'agent'))
+		.toMatchObject({ agent: 'plan' });
+});
+
+test('the transcript folds reasoning, groups commands by container, and asks before a command', async ({
+	page
+}) => {
+	const state = await setup(page, [
+		session('ses_t', 'Transcript', Date.now(), { busy: true, asks: 1 })
+	]);
 	state.messages = [
+		{ id: 'msg_u', type: 'user', text: 'Why does the check fail?' },
 		{
-			id: 'msg_old',
+			id: 'msg_a',
 			type: 'assistant',
 			content: [
+				{ type: 'reasoning', text: 'Run the type check first.' },
+				{
+					type: 'tool',
+					id: 't1',
+					name: 'devharbour_execute',
+					state: {
+						status: 'completed',
+						input: { target_id: 'g_fixture', command: 'npm run check', goal: 'Type-check.' },
+						content: [
+							{
+								type: 'text',
+								text: JSON.stringify({
+									status: 'exited',
+									exit_code: 1,
+									output: 'svelte-check found 1 error'
+								})
+							}
+						]
+					}
+				},
 				{
 					type: 'text',
-					text: '## Safe\n\n<script>window.chatXss = true</script>[bad](javascript:alert(1)) ![image](https://example.test/pixel.png)'
+					text: 'Rename the read:\n\n```diff\n- state.retired\n+ state.retiredIds\n```'
 				}
 			]
 		}
 	];
-	await page.getByLabel('Chat session').selectOption('ses_fixture');
-	await expect(page.getByLabel('OpenCode response')).toContainText('Safe');
-	await expect(page.locator('script', { hasText: 'chatXss' })).toHaveCount(0);
-	await expect(page.getByLabel('OpenCode response').locator('img')).toHaveCount(0);
-	await expect(page.getByLabel('OpenCode response').locator('a[href^="javascript:"]')).toHaveCount(
-		0
-	);
-	await page.getByTitle('Choose workspace folder').click();
-	await page.getByRole('button', { name: 'project', exact: true }).click();
-	await page.getByRole('button', { name: 'Use folder' }).click();
-	await expect(page.getByTitle('Choose workspace folder')).toContainText('/project');
-	await expect(page.getByLabel('Message OpenCode')).toHaveCount(0);
+	state.permissions = [
+		{
+			id: 'per_1',
+			sessionID: 'ses_t',
+			action: 'devharbour_execute',
+			resources: ['*'],
+			metadata: {
+				input: { target_id: 'g_fixture', command: 'npm run check', goal: 'Check again.' }
+			}
+		}
+	];
+	await page.getByRole('link', { name: 'Agent' }).click();
+	await page.getByRole('button', { name: /^Transcript/ }).click();
+	await expect(page.getByRole('button', { name: 'Reasoning' })).toBeVisible();
+	await expect(page.getByText('Run the type check first.')).toHaveCount(0);
+	const card = page.getByRole('region', { name: /Commands in/ });
+	await expect(card).toContainText('Worked in');
+	await expect(card).toContainText('npm run check');
+	await expect(card).toContainText('exit 1');
+	await expect(page.locator('.code-block .code-lang')).toHaveText('diff');
+	await expect(page.locator('.code-block .diff-add')).toHaveText('+ state.retiredIds');
+	await expect(page.getByRole('button', { name: 'Copy' })).toBeVisible();
+	const ask = page.getByRole('region', { name: 'Permission request' });
+	await expect(ask).toContainText('Check again.');
+	await ask.getByRole('button', { name: 'Allow for this session' }).click();
+	await expect
+		.poll(() => state.calls.find((c) => c.action === 'permission'))
+		.toMatchObject({ permission: 'per_1', decision: 'session' });
 });

@@ -1465,7 +1465,7 @@
 										class="absolute inset-0 {agentRoute ? 'pointer-events-auto' : 'invisible'}"
 										inert={!agentRoute}
 									>
-										<AgentApp workspaceRoot={WORKSPACE_ROOT} visible={agentRoute} />
+										<AgentApp {containers} visible={agentRoute} />
 									</div>{/if}
 								<AppTerminals
 									{containers}

@@ -1,14 +1,31 @@
-/** Narrow, authenticated adapter for the OpenCode 2.4.4 native chat API.
- * The browser never receives the loopback address, credential, or arbitrary proxy access.
+/**
+ * Narrow, authenticated adapter between the Agent app and the OpenCode 2.4.4 API.
+ * Agent sessions only: each one runs in its own empty scratch folder with deny-by-default rules.
+ * The browser never receives the loopback address, the credential or arbitrary proxy access.
  */
 import { error, json } from '@sveltejs/kit';
-import { aiDirectory, aiFolders } from '$lib/server/aiPaths';
+import { mkdir } from 'node:fs/promises';
+import {
+	AGENT_ROOT,
+	AGENT_RULES,
+	agentMetadata,
+	contextFile,
+	createScratch,
+	isAgentSession,
+	sessionAllowable,
+	validWorksIn,
+	worksInOf,
+	type PermissionRule
+} from '$lib/server/agentSessions';
 import { fetchAiChat } from '$lib/server/aiRuntime';
 import type { RequestHandler } from './$types';
 
 const SESSION_ID = /^ses[A-Za-z0-9_-]{1,120}$/;
 const PERMISSION_ID = /^per[A-Za-z0-9_-]{1,120}$/;
+const MESSAGE_ID = /^msg_[A-Za-z0-9_-]{1,120}$/;
+const AGENTS = ['build', 'plan'];
 const MAX_INPUT = 32_768;
+const NO_STORE = { headers: { 'Cache-Control': 'no-store' } };
 const EVENT_TYPES = [
 	'session.created',
 	'session.renamed',
@@ -34,19 +51,16 @@ const EVENT_TYPES = [
 ];
 
 type ObjectValue = Record<string, unknown>;
+type SessionInfo = ObjectValue & {
+	id: string;
+	title?: string;
+	agent?: string;
+	model?: { id: string; providerID: string };
+	permissions?: PermissionRule[];
+	time?: { created?: number; updated?: number };
+};
 
-/** Validate the requested location against the mounted workspace, including symlinks. */
-async function directory(value: unknown): Promise<string> {
-	if (typeof value !== 'string' || value.length > 4096 || value.includes('\0'))
-		error(400, 'A workspace directory is required.');
-	try {
-		return await aiDirectory(process.env.WORKSPACE_ROOT ?? '/workspaces', value);
-	} catch {
-		error(400, 'Select an existing directory inside the workspace.');
-	}
-}
-
-/** Validate a session or permission ID before putting it into an upstream path. */
+/** Validate a session, permission or message ID before it goes into an upstream path. */
 function id(value: unknown, pattern: RegExp): string {
 	if (typeof value !== 'string' || !pattern.test(value)) error(400, 'Invalid chat identity.');
 	return value;
@@ -73,34 +87,105 @@ async function read(path: string, init?: RequestInit): Promise<ObjectValue> {
 	return (await response.json()) as ObjectValue;
 }
 
-/** Require the session to belong to the requested, canonical workspace directory. */
-async function sessionPath(session: unknown, path: string): Promise<string> {
-	const sessionId = id(session, SESSION_ID);
+/** A JSON request body for one upstream call. */
+function send(payload: unknown = {}, method = 'POST'): RequestInit {
+	return { method, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) };
+}
+
+/** Load a session and require it to be an Agent session in a scratch folder. */
+async function agentSession(value: unknown): Promise<{ base: string; info: SessionInfo }> {
+	const sessionId = id(value, SESSION_ID);
 	const base = `/api/session/${encodeURIComponent(sessionId)}`;
-	const result = await read(base);
-	const info = result.data as { location?: { directory?: string } } | undefined;
-	if (info?.location?.directory !== path) error(404, 'Session not found in this workspace.');
-	return base;
+	const info = (await read(base)).data as SessionInfo | undefined;
+	if (!info || !isAgentSession(info)) error(404, 'Agent session not found.');
+	return { base, info };
 }
 
-/** Only return model fields needed by the UI, never upstream provider headers or bodies. */
-function models(result: ObjectValue) {
-	const items = Array.isArray(result.data) ? result.data : [];
-	return items.flatMap((item: unknown) => {
-		if (!item || typeof item !== 'object') return [];
-		const m = item as Record<string, unknown>;
-		if (
-			typeof m.id !== 'string' ||
-			typeof m.providerID !== 'string' ||
-			typeof m.name !== 'string' ||
-			m.enabled !== true
-		)
+/** The scratch root must exist before OpenCode resolves it as a model location. */
+async function root(): Promise<string> {
+	await mkdir(AGENT_ROOT, { recursive: true, mode: 0o700 });
+	return AGENT_ROOT;
+}
+
+/** Only return the model fields the picker needs, never provider headers or bodies. */
+async function models() {
+	const location = new URLSearchParams({ 'location[directory]': await root() });
+	const [list, providers, fallback] = await Promise.all([
+		read(`/api/model?${location}`),
+		read(`/api/provider?${location}`).catch(() => ({ data: [] })),
+		read(`/api/model/default?${location}`).catch(() => ({ data: null }))
+	]);
+	const names = new Map<string, string>();
+	for (const provider of Array.isArray(providers.data) ? providers.data : []) {
+		const p = provider as ObjectValue;
+		if (typeof p.id === 'string' && typeof p.name === 'string') names.set(p.id, p.name);
+	}
+	const data = (Array.isArray(list.data) ? list.data : []).flatMap((item: unknown) => {
+		const m = (item ?? {}) as ObjectValue;
+		if (typeof m.id !== 'string' || typeof m.providerID !== 'string' || typeof m.name !== 'string')
 			return [];
-		return [{ id: m.id, providerID: m.providerID, name: m.name }];
+		if (m.enabled === false || m.status === 'deprecated') return [];
+		const limit = m.limit as { context?: unknown } | undefined;
+		return [
+			{
+				id: m.id,
+				providerID: m.providerID,
+				name: m.name,
+				provider: names.get(m.providerID) ?? m.providerID,
+				context: typeof limit?.context === 'number' ? limit.context : undefined
+			}
+		];
 	});
+	const d = fallback.data as ObjectValue | null;
+	const preferred =
+		d && typeof d.id === 'string' && typeof d.providerID === 'string'
+			? { id: d.id, providerID: d.providerID }
+			: null;
+	return { data, default: preferred };
 }
 
-/** Stream only events belonging to the selected session, discarding unrelated session data. */
+/** Every Agent session, newest first, with whether it runs and how many answers it waits for. */
+async function sessions() {
+	const query = new URLSearchParams({
+		parentID: 'null',
+		archived: 'false',
+		limit: '200',
+		order: 'desc'
+	});
+	const [list, active] = await Promise.all([
+		read(`/api/session?${query}`),
+		read('/api/session/active')
+	]);
+	const running = (active.data ?? {}) as ObjectValue;
+	const items = (Array.isArray(list.data) ? list.data : []).filter((s) =>
+		isAgentSession(s)
+	) as SessionInfo[];
+	return Promise.all(
+		items.map(async (s) => {
+			const busy = Boolean(running[s.id]);
+			let asks = 0;
+			if (busy) {
+				const pending = await read(`/api/session/${encodeURIComponent(s.id)}/permission`).catch(
+					() => ({ data: [] })
+				);
+				asks = Array.isArray(pending.data) ? pending.data.length : 0;
+			}
+			return {
+				id: s.id,
+				title: typeof s.title === 'string' ? s.title : '',
+				created: s.time?.created ?? 0,
+				updated: s.time?.updated ?? s.time?.created ?? 0,
+				worksIn: worksInOf(s),
+				model: s.model,
+				agent: s.agent ?? 'build',
+				busy,
+				asks
+			};
+		})
+	);
+}
+
+/** Stream only events of the selected session, discarding other sessions' data. */
 function filterEvents(
 	body: ReadableStream<Uint8Array>,
 	session: string
@@ -139,48 +224,20 @@ function filterEvents(
 	);
 }
 
-/** Read sessions, messages, model choices, permissions, or the selected session's event stream. */
+/** Read the session list, models, one session's snapshot, or its event stream. */
 export const GET: RequestHandler = async ({ url, request }) => {
-	const path = await directory(url.searchParams.get('path'));
 	const action = url.searchParams.get('action');
-	if (action === 'folders') {
-		return json(await aiFolders(process.env.WORKSPACE_ROOT ?? '/workspaces', path), {
-			headers: { 'Cache-Control': 'no-store' }
-		});
-	}
 	if (action === 'info') {
 		const info = await read('/api/info');
-		return json(
-			{ version: typeof info.version === 'string' ? info.version : '' },
-			{
-				headers: { 'Cache-Control': 'no-store' }
-			}
-		);
+		return json({ version: typeof info.version === 'string' ? info.version : '' }, NO_STORE);
 	}
-	if (action === 'sessions') {
-		const query = new URLSearchParams({
-			directory: path,
-			parentID: 'null',
-			archived: 'false',
-			limit: '100',
-			order: 'desc'
-		});
-		return json(await read(`/api/session?${query}`), { headers: { 'Cache-Control': 'no-store' } });
-	}
-	if (action === 'models') {
-		const query = new URLSearchParams({ 'location[directory]': path });
-		return json(
-			{ data: models(await read(`/api/model?${query}`)) },
-			{ headers: { 'Cache-Control': 'no-store' } }
-		);
-	}
-	const session = id(url.searchParams.get('session'), SESSION_ID);
-	const base = await sessionPath(session, path);
+	if (action === 'sessions') return json({ data: await sessions() }, NO_STORE);
+	if (action === 'models') return json(await models(), NO_STORE);
+	const { base, info } = await agentSession(url.searchParams.get('session'));
 	if (action === 'snapshot') {
-		const [messages, permission, info, active, inbox] = await Promise.all([
+		const [messages, permission, active, inbox] = await Promise.all([
 			read(`${base}/message?order=desc&limit=100`),
 			read(`${base}/permission`),
-			read(base),
 			read('/api/session/active'),
 			read(`${base}/inbox`)
 		]);
@@ -189,11 +246,17 @@ export const GET: RequestHandler = async ({ url, request }) => {
 				messages: messages.data,
 				cursor: messages.cursor,
 				permissions: permission.data,
-				info: info.data,
-				busy: Boolean((active.data as ObjectValue | undefined)?.[session]),
+				info: {
+					id: info.id,
+					title: info.title,
+					model: info.model,
+					agent: info.agent,
+					worksIn: worksInOf(info)
+				},
+				busy: Boolean((active.data as ObjectValue | undefined)?.[info.id]),
 				inbox: inbox.data
 			},
-			{ headers: { 'Cache-Control': 'no-store' } }
+			NO_STORE
 		);
 	}
 	if (action === 'events') {
@@ -201,7 +264,7 @@ export const GET: RequestHandler = async ({ url, request }) => {
 		for (const type of EVENT_TYPES) query.append('types', type);
 		const response = await upstream(`/api/event?${query}`, { signal: request.signal });
 		if (!response.ok || !response.body) error(502, 'OpenCode event stream is unavailable.');
-		return new Response(filterEvents(response.body, session), {
+		return new Response(filterEvents(response.body, info.id), {
 			headers: {
 				'Content-Type': 'text/event-stream',
 				'Cache-Control': 'no-cache, no-transform',
@@ -212,7 +275,23 @@ export const GET: RequestHandler = async ({ url, request }) => {
 	error(400, 'Invalid chat action.');
 };
 
-/** Create a session, send a prompt, interrupt it, switch its model, or answer a permission. */
+/** Validate a model reference from the browser. */
+function modelRef(value: unknown): { id: string; providerID: string } {
+	const model = value as ObjectValue | undefined;
+	if (
+		!model ||
+		typeof model.id !== 'string' ||
+		typeof model.providerID !== 'string' ||
+		!model.id ||
+		!model.providerID ||
+		model.id.length > 256 ||
+		model.providerID.length > 256
+	)
+		error(400, 'Select a model.');
+	return { id: model.id, providerID: model.providerID };
+}
+
+/** Create, prompt, interrupt, rename, archive or configure an Agent session, or answer it. */
 export const POST: RequestHandler = async ({ request }) => {
 	const text = await request.text();
 	if (text.length > MAX_INPUT) error(413, 'Chat request is too large.');
@@ -223,47 +302,80 @@ export const POST: RequestHandler = async ({ request }) => {
 		error(400, 'Invalid chat request.');
 	}
 	if (!body || typeof body !== 'object' || Array.isArray(body)) error(400, 'Invalid chat request.');
-	const path = await directory(body.path);
-	const options = (payload?: unknown): RequestInit => ({
-		method: 'POST',
-		headers: { 'Content-Type': 'application/json' },
-		body: JSON.stringify(payload ?? {})
-	});
-	if (body.action === 'create')
-		return json(await read('/api/session', options({ location: { directory: path } })));
-	const base = await sessionPath(body.session, path);
-	if (body.action === 'prompt') {
-		if (typeof body.text !== 'string' || !body.text.trim() || body.text.length > MAX_INPUT - 500)
-			error(400, 'Enter a message.');
-		const messageId = id(body.id, /^msg_[A-Za-z0-9_-]{1,120}$/);
-		return json(await read(`${base}/prompt`, options({ id: messageId, text: body.text })));
-	}
-	if (body.action === 'interrupt') return json(await read(`${base}/interrupt`, options()));
-	if (body.action === 'model') {
-		const model = body.model as ObjectValue | undefined;
-		if (
-			!model ||
-			typeof model.id !== 'string' ||
-			typeof model.providerID !== 'string' ||
-			model.id.length > 256 ||
-			model.providerID.length > 256
-		)
-			error(400, 'Select a model.');
+	if (body.action === 'create') {
+		const worksIn = validWorksIn(body.worksIn ?? []);
+		if (!worksIn) error(400, 'Choose up to 16 containers by name.');
+		if (body.agent !== undefined && !AGENTS.includes(String(body.agent)))
+			error(400, 'Choose Build or Plan.');
+		const directory = await createScratch();
 		return json(
 			await read(
-				`${base}/model`,
-				options({ model: { id: model.id, providerID: model.providerID } })
+				'/api/session',
+				send({
+					location: { directory },
+					metadata: agentMetadata(worksIn),
+					permissions: AGENT_RULES,
+					...(body.agent ? { agent: body.agent } : {}),
+					...(body.model ? { model: modelRef(body.model) } : {})
+				})
 			)
 		);
 	}
+	const { base, info } = await agentSession(body.session);
+	if (body.action === 'prompt') {
+		if (typeof body.text !== 'string' || !body.text.trim() || body.text.length > MAX_INPUT - 2000)
+			error(400, 'Enter a message.');
+		const messageId = id(body.id, MESSAGE_ID);
+		return json(
+			await read(
+				`${base}/prompt`,
+				send({ id: messageId, text: body.text, files: [contextFile(worksInOf(info))] })
+			)
+		);
+	}
+	if (body.action === 'interrupt') return json(await read(`${base}/interrupt`, send()));
+	if (body.action === 'model')
+		return json(await read(`${base}/model`, send({ model: modelRef(body.model) })));
+	if (body.action === 'agent') {
+		if (!AGENTS.includes(String(body.agent))) error(400, 'Choose Build or Plan.');
+		return json(await read(`${base}/agent`, send({ agent: body.agent })));
+	}
+	if (body.action === 'rename') {
+		if (typeof body.title !== 'string' || !body.title.trim() || body.title.length > 200)
+			error(400, 'Enter a title of at most 200 characters.');
+		return json(await read(base, send({ title: body.title.trim() }, 'PATCH')));
+	}
+	if (body.action === 'archive') {
+		if (typeof body.archived !== 'boolean') error(400, 'Invalid archive request.');
+		return json(await read(base, send({ archived: body.archived }, 'PATCH')));
+	}
+	if (body.action === 'worksIn') {
+		const worksIn = validWorksIn(body.worksIn);
+		if (!worksIn) error(400, 'Choose up to 16 containers by name.');
+		return json(await read(base, send({ metadata: agentMetadata(worksIn) }, 'PATCH')));
+	}
 	if (body.action === 'permission') {
 		const requestId = id(body.permission, PERMISSION_ID);
-		if (!['once', 'always', 'reject'].includes(String(body.decision)))
-			error(400, 'Invalid permission reply.');
+		const decision = String(body.decision);
+		if (!['once', 'session', 'reject'].includes(decision)) error(400, 'Invalid permission reply.');
+		if (decision === 'session') {
+			// OpenCode saves "always" for the whole project. Allow this action in this session only.
+			const pending = await read(`${base}/permission`);
+			const asked = (Array.isArray(pending.data) ? pending.data : []).find(
+				(item) => (item as ObjectValue).id === requestId
+			) as ObjectValue | undefined;
+			if (!asked) error(404, 'The request is no longer open.');
+			if (!sessionAllowable(asked.action)) error(400, 'This request can only be allowed once.');
+			const rules = [
+				...(info.permissions ?? AGENT_RULES),
+				{ action: asked.action, resource: '*', effect: 'allow' }
+			];
+			await read(base, send({ permissions: rules }, 'PATCH'));
+		}
 		return json(
 			await read(
 				`${base}/permission/${encodeURIComponent(requestId)}/reply`,
-				options({ decision: body.decision })
+				send({ decision: decision === 'session' ? 'once' : decision })
 			)
 		);
 	}

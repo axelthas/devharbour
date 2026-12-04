@@ -153,11 +153,90 @@ their source views. Leaving Activity must not cancel a run.
 
 ## Agent
 
-The Agent app must offer an explicit OpenCode TUI launch inside the main area. The OpenCode TUI
-viewer must use wterm, because xterm.js renders the OpenCode TUI incorrectly.
-It must reuse the existing authenticated AI launch API and persistent terminal.
-Opening the app must not grant MCP access or expose the OpenCode credential.
-Navigating away must not stop the OpenCode session.
+The Agent app is a session app. It shows every Agent session in a history rail
+and the selected session as Chat or as the OpenCode TUI. Opening the app must
+not grant MCP access or expose the OpenCode credential. Switching views,
+switching sessions or navigating away must not stop a session.
+
+### Sessions and history
+
+The history rail lists every Agent session of this DevHarbour, newest first.
+Sessions that wait for a permission answer come first, under Needs your answer.
+The other sessions group by the day of their last change: Today, Yesterday,
+Previous 7 days, then by month. A dot marks a running session. Search filters by
+title and container. The row menu renames a session, opens it in the TUI, or
+archives it. Archive offers Undo for 8 seconds. The rail polls the history every
+5 seconds while the app is visible.
+
+An Agent session is an OpenCode session that the dashboard created with the
+metadata `devharbour.agent = true`, in a scratch folder. Sessions of other
+clients are not listed and cannot be opened through the Agent API.
+
+### Empty scratch folder
+
+Each session starts in its own new, empty folder with mode 700, directly under
+`/dashboard-ai/agent` in the AI volume. There is no workspace picker. The
+dashboard resolves the folder again before the TUI opens it.
+
+### Works in
+
+A new session opens on "Where should it work?": the operator chooses running
+containers by name. A container without a DevHarbour grant offers Grant, which
+opens the same grant review as Brain. Brain and the Agent share one grant per
+container. Works in is stored in the session metadata and can change at any
+time. Each prompt carries it to the model as an inline context file, which the
+transcript does not show. Works in tells the agent where to work; the grant is
+the boundary. With no container, the session is a plain conversation.
+
+### Permissions
+
+Agent sessions are created with these session rules, applied after the agent's
+rules; the last match wins:
+
+1. Deny every action.
+2. Allow `question`.
+3. Allow `devharbour_*`.
+4. Ask before `devharbour_execute`, `devharbour_open_shell` and
+   `devharbour_write_stdin`.
+
+So OpenCode's local shell, file, web and subagent tools are closed in Agent
+sessions, and every command in a container shows as a request. The operator can
+allow once, allow for this session, or deny. Allow for this session adds an
+allow rule for that DevHarbour action to this session only; it is offered only
+for `devharbour_*` actions. OpenCode's project-wide "always" is not offered.
+The TUI uses the same session and the same rules.
+
+### Chat
+
+Text and reasoning stream as events arrive. Reasoning folds to one line. Markdown
+is sanitized and remote images are not loaded. Code blocks show their language
+and a Copy button; diff lines carry their colour. DevHarbour MCP calls fold into
+one card per container with command, exit code and output; while a command
+runs, its latest three output lines show under it. A session can be
+interrupted. Reconnecting reloads its state. The latest 100 messages are shown.
+
+The composer holds the agent switch (Build or Plan, OpenCode's primary agents)
+and the model picker. The picker lists the models of the connected providers,
+grouped by provider, with search, and reloads the list each time it opens. A
+new session starts on OpenCode's default model. A change applies to the open
+session at once, or to the session that the first send creates.
+
+### TUI
+
+The TUI view opens the selected session with `opencode --session` in its scratch
+folder, in wterm, because xterm.js renders the OpenCode TUI incorrectly. Each
+session keeps its TUI while the app runs. It reuses the authenticated AI launch
+API and persistent terminal.
+
+### Bridge
+
+The dashboard proxies only the operations needed for the history, models,
+snapshots, prompts, interrupts, renames, archives, Works in, agents, models and
+permission replies, and a session-filtered event stream. The OpenCode server
+address and password remain on the dashboard server. Mutations use the
+dashboard authentication and same-origin policy. Model provider headers and
+bodies are not sent to the browser. OpenCode 2.4.4 or later in the v2 series is
+required.
 
 ### OpenCode and DevHarbour MCP
 
@@ -170,34 +249,10 @@ container access is granted automatically. The existing external Brain MCP
 endpoint remains opt-in and its configuration is unchanged.
 
 OpenCode runs with the DevHarbour operator's local filesystem and Docker access.
-The MCP grants limit only calls made through MCP; they do not confine OpenCode's
-own tools. OpenCode may also honor project configuration that overrides its MCP
-entry. The operator must treat the Agent as having the same broad access as a
-local DevHarbour terminal. The MCP credential must not be sent to the browser,
-placed in a repository, or printed in logs. Native chat and tool approval UI
-are separate capabilities and are not implied by this connection.
-
-### Native OpenCode chat
-
-The Agent app opens a native chat, with the existing wterm TUI available in a
-separate view. Switching views or navigating away does not stop a session. The
-operator selects a canonical directory inside the workspace, lists its root
-sessions, creates a session, and resumes it. The latest 100 messages are shown.
-OpenCode 2.4.4 or later in the v2 series is required.
-
-The dashboard proxies only the chat operations needed for sessions, models,
-messages, interrupts, permissions, and a session-filtered event stream. The
-OpenCode server address and password remain on the dashboard server. Mutations
-use the dashboard authentication and same-origin policy. Model provider headers
-and bodies are not sent to the browser. The directory is validated against the
-workspace, and session operations are checked against its canonical directory.
-
-Text and reasoning stream as events arrive. Markdown is sanitized and remote
-images are not loaded. Tool inputs, results, and errors are visible. When
-OpenCode requests permission, the operator can allow once, save an allowed rule
-when offered, or deny. These controls answer OpenCode's own policy; they do not
-force a prompt for every operation and do not confine the agent's Docker or file
-access. A session can be interrupted explicitly. Reconnecting reloads its state.
+The Agent session rules close OpenCode's own tools in Agent sessions, but they
+do not confine other OpenCode sessions, such as a TUI that the operator opens
+in a workspace folder from a terminal. The MCP credential must not be sent to
+the browser, placed in a repository, or printed in logs.
 
 The image seeds OpenCode 2.4.4 on a new AI volume. The existing persisted
 executable is not overwritten: for an older existing installation, update it

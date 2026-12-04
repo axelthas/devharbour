@@ -5,6 +5,7 @@ import { randomBytes } from 'node:crypto';
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { aiDirectory } from './aiPaths.js';
+import { scratchOf } from './agentSessions.js';
 import { validAiId, type AiRequest } from './aiSessions.js';
 import { terminateTerminalTree } from './terminalProcesses.js';
 
@@ -172,7 +173,10 @@ export function startAi(mcp?: { url: string; token: string }) {
 			if (!validAiId(request.launch)) throw new Error('Invalid AI window identity.');
 			if (runtime.state !== 'ready')
 				throw new Error('AI services are not ready. Check container logs.');
-			const path = await aiDirectory(workspace(), request.path);
+			// An Agent session opens in its scratch folder, never in the workspace.
+			const path = request.session
+				? await scratchOf(request.path)
+				: await aiDirectory(workspace(), request.path);
 			const key = JSON.stringify({ ...request, path });
 			const existing = launches.get(request.launch);
 			if (existing) {
@@ -188,8 +192,11 @@ export function startAi(mcp?: { url: string; token: string }) {
 				if (runtime.state !== 'ready') throw new Error('AI services stopped during launch.');
 				const terminalId = `ai-${request.launch}`;
 				createPersistentSession(terminalId, undefined, path, {
-					name: `OpenCode: ${path.split('/').pop()}`,
-					executable: { file: '/opt/dashboard-tools/bin/opencode', args: [path] }
+					name: request.session ? 'OpenCode: Agent session' : `OpenCode: ${path.split('/').pop()}`,
+					executable: {
+						file: '/opt/dashboard-tools/bin/opencode',
+						args: request.session ? ['--session', request.session, path] : [path]
+					}
 				});
 				return { path, terminalId };
 			})();

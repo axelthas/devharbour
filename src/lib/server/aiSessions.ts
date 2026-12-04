@@ -1,6 +1,7 @@
 /** AI launch identities are separate from conversations, which applications create on first send. */
 export type AiTool = 'opencode' | 'openchamber';
-export type AiRequest = { launch: string; path: string; tool: AiTool };
+/** `session`: an Agent session that the TUI continues in its scratch folder at `path`. */
+export type AiRequest = { launch: string; path: string; tool: AiTool; session?: string };
 
 /** Window identities are filenames, terminal IDs and URL parameters. */
 export function validAiId(value: unknown): value is string {

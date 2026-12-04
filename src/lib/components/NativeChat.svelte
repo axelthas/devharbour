@@ -1,9 +1,25 @@
-<!-- Native OpenCode 2.4.4 chat. All requests go to the authenticated dashboard bridge. -->
+<!--
+	The conversation of one Agent session and its composer. With no session, the first send creates
+	one from `spec` (Works in, model, agent) and then sends the prompt. All requests go to the
+	authenticated dashboard bridge; the browser never talks to OpenCode directly.
+-->
+<script lang="ts" module>
+	import type { AgentMode, ModelRef } from '$lib/chatTypes';
+	/** Settings for the session that the first send creates. */
+	export interface AgentSpec {
+		worksIn: string[];
+		model?: ModelRef;
+		agent: AgentMode;
+	}
+</script>
+
 <script lang="ts">
-	import { onMount, tick } from 'svelte';
-	import { ArrowUp, Folder, FolderOpen, Plus, Square, RefreshCw } from 'lucide-svelte';
+	import { onMount, tick, type Snippet } from 'svelte';
+	import { ArrowUp, Check, ShieldCheck, Square, X } from 'lucide-svelte';
 	import RequestError from './RequestError.svelte';
 	import ChatMessage from './ChatMessage.svelte';
+	import AgentModelPicker from './AgentModelPicker.svelte';
+	import AgentModeSwitch from './AgentModeSwitch.svelte';
 	import type {
 		ChatEvent,
 		ChatInbox,
@@ -11,36 +27,44 @@
 		ChatModel,
 		ChatPart,
 		ChatPermission,
-		ChatSession,
 		ChatSnapshot
 	} from '$lib/chatTypes';
 
 	interface Props {
-		workspaceRoot: string;
+		session: string | null;
 		visible: boolean;
+		spec: AgentSpec;
+		placeholder: string;
+		containerOf: (target: string) => { name: string; label: string } | undefined;
+		onSpec: (patch: Partial<AgentSpec>) => void;
+		onCreated: (id: string) => void;
+		onChanged: () => void;
+		/** Shown instead of the transcript before the first send; gets a draft setter */
+		start?: Snippet<[(text: string) => void]>;
 	}
-	let { workspaceRoot, visible }: Props = $props();
-	let path = $state('');
-	let sessions = $state<ChatSession[]>([]);
-	let session = $state('');
+	let {
+		session,
+		visible,
+		spec,
+		placeholder,
+		containerOf,
+		onSpec,
+		onCreated,
+		onChanged,
+		start
+	}: Props = $props();
+
 	let messages = $state<Message[]>([]);
 	let inbox = $state<ChatInbox[]>([]);
 	let permissions = $state<ChatPermission[]>([]);
 	let models = $state<ChatModel[]>([]);
-	let selectedModel = $state('');
-	let version = $state('');
+	let defaultModel = $state<ModelRef>();
+	let modelsLoading = $state(false);
+	let info = $state<ChatSnapshot['info']>();
 	let busy = $state(false);
 	let working = $state(false);
-	let loading = $state(false);
 	let errorText = $state('');
 	let draft = $state('');
-	let connection = $state<'none' | 'connecting' | 'live' | 'reconnecting'>('none');
-	let folders = $state<{
-		path: string;
-		parent: string | null;
-		children: { name: string; path: string }[];
-	}>();
-	let browsing = $state(false);
 	let feed = $state<HTMLDivElement>();
 	let nearBottom = true;
 	let source: EventSource | undefined;
@@ -50,23 +74,31 @@
 	let snapshotSerial = 0;
 	let disposed = false;
 	let pendingPrompt: { key: string; id: string } | undefined;
+	let shown: string | null | undefined;
+
+	const model = $derived(session ? info?.model : (spec.model ?? defaultModel));
+	const mode = $derived<AgentMode>(
+		session ? (info?.agent === 'plan' ? 'plan' : 'build') : spec.agent
+	);
+	const asking = $derived(permissions.length > 0);
 
 	/** Read a chat action without caching and return the JSON value. */
 	async function get<T>(action: string, extra: Record<string, string> = {}): Promise<T> {
-		const query = new URLSearchParams({ action, path, ...extra });
-		const response = await fetch(`/api/ai/chat?${query}`, { cache: 'no-store' });
+		const response = await fetch(`/api/ai/chat?${new URLSearchParams({ action, ...extra })}`, {
+			cache: 'no-store'
+		});
 		if (!response.ok)
 			throw new Error(
 				(await response.json().catch(() => ({}))).message ?? 'Cannot reach OpenCode.'
 			);
 		return (await response.json()) as T;
 	}
-	/** Perform one explicit mutation on the currently selected session. */
+	/** Perform one explicit mutation. `session` defaults to the shown session. */
 	async function post<T>(action: string, body: Record<string, unknown> = {}): Promise<T> {
 		const response = await fetch('/api/ai/chat', {
 			method: 'POST',
 			headers: { 'Content-Type': 'application/json' },
-			body: JSON.stringify({ action, path, session, ...body })
+			body: JSON.stringify({ action, session, ...body })
 		});
 		if (!response.ok)
 			throw new Error(
@@ -78,45 +110,22 @@
 	function failed(cause: unknown) {
 		errorText = cause instanceof Error ? cause.message : 'OpenCode request failed.';
 	}
-	/** A model picker value with no ambiguity between provider and model IDs. */
-	function modelKey(model: { providerID: string; id: string }) {
-		return JSON.stringify([model.providerID, model.id]);
+	/** Display name of a model reference. */
+	function modelName(ref: ModelRef): string {
+		return models.find((m) => m.id === ref.id && m.providerID === ref.providerID)?.name ?? ref.id;
 	}
-	/** Update the visible sessions without changing the selected one. */
-	async function loadSessions(currentEpoch: number) {
-		const result = await get<{ data: ChatSession[] }>('sessions');
-		if (!disposed && currentEpoch === epoch) sessions = result.data;
-	}
-	/** Load workspace metadata; ignore replies from an earlier folder selection. */
-	async function selectDirectory(next: string) {
-		const currentEpoch = ++epoch;
-		source?.close();
-		source = undefined;
-		clearTimeout(refreshTimer);
-		path = next;
-		session = '';
-		messages = [];
-		permissions = [];
-		inbox = [];
-		sessions = [];
-		models = [];
-		connection = 'none';
-		errorText = '';
-		loading = true;
+	/** Load the models of the connected providers. OpenCode may still be loading its catalog. */
+	async function loadModels() {
+		modelsLoading = true;
 		try {
-			const [list, modelList, info] = await Promise.all([
-				get<{ data: ChatSession[] }>('sessions'),
-				get<{ data: ChatModel[] }>('models'),
-				get<{ version: string }>('info')
-			]);
-			if (disposed || currentEpoch !== epoch) return;
-			sessions = list.data;
-			models = modelList.data;
-			version = info.version;
+			const result = await get<{ data: ChatModel[]; default: ModelRef | null }>('models');
+			if (disposed) return;
+			models = result.data;
+			defaultModel = result.default ?? undefined;
 		} catch (cause) {
-			if (!disposed && currentEpoch === epoch) failed(cause);
+			if (!disposed) failed(cause);
 		} finally {
-			if (!disposed && currentEpoch === epoch) loading = false;
+			modelsLoading = false;
 		}
 	}
 	/** Load a canonical snapshot. Ignore a response overtaken by live events or newer requests. */
@@ -129,23 +138,23 @@
 			const result = await get<ChatSnapshot>('snapshot', { session: requested });
 			if (disposed || currentEpoch !== epoch || requested !== session || serial !== snapshotSerial)
 				return;
-			if (revision !== eventRevision) {
-				scheduleSnapshot();
-				return;
-			}
+			if (revision !== eventRevision) return scheduleSnapshot();
 			messages = [...(result.messages ?? [])].reverse();
 			inbox = result.inbox ?? [];
 			permissions = result.permissions ?? [];
 			busy = result.busy;
-			selectedModel = result.info.model ? modelKey(result.info.model) : '';
+			info = result.info;
 		} catch (cause) {
 			if (!disposed && currentEpoch === epoch && requested === session) failed(cause);
 		}
 	}
-	/** Refresh after bursts of events; text deltas remain immediate and do not poll per token. */
+	/** Refresh after bursts of events; text deltas stay immediate and do not poll per token. */
 	function scheduleSnapshot() {
 		clearTimeout(refreshTimer);
-		refreshTimer = setTimeout(() => void refreshSnapshot(), 350);
+		refreshTimer = setTimeout(() => {
+			void refreshSnapshot();
+			onChanged();
+		}, 350);
 	}
 	/** Insert or update an assistant part from the live v2 event stream. */
 	function updatePart(messageID: string, update: (parts: ChatPart[]) => void) {
@@ -156,6 +165,51 @@
 		}
 		message.content ??= [];
 		update(message.content);
+	}
+	/** Apply text, reasoning and tool parts of one live event to its assistant message. */
+	function applyPart(kind: string, data: Record<string, unknown>) {
+		if (typeof data.assistantMessageID !== 'string') return;
+		const ordinal = data.ordinal;
+		const partType = kind.startsWith('session.text.')
+			? 'text'
+			: kind.startsWith('session.reasoning.')
+				? 'reasoning'
+				: '';
+		if (
+			partType &&
+			typeof ordinal === 'number' &&
+			Number.isInteger(ordinal) &&
+			ordinal >= 0 &&
+			ordinal < 10000
+		)
+			updatePart(data.assistantMessageID, (parts) => {
+				while (parts.length <= ordinal) parts.push({ type: 'unknown' });
+				if (parts[ordinal].type !== partType) parts[ordinal] = { type: partType, text: '' };
+				if (kind.endsWith('.delta') && typeof data.delta === 'string')
+					parts[ordinal].text = (parts[ordinal].text ?? '') + data.delta;
+				if (kind.endsWith('.ended') && typeof data.text === 'string')
+					parts[ordinal].text = data.text;
+			});
+		if (!kind.startsWith('session.tool.') || typeof data.id !== 'string') return;
+		updatePart(data.assistantMessageID, (parts) => {
+			let part = parts.find((item) => item.type === 'tool' && item.id === data.id);
+			if (!part) {
+				part = {
+					type: 'tool',
+					id: data.id as string,
+					name: typeof data.name === 'string' ? data.name : 'Tool',
+					state: { status: 'starting' }
+				};
+				parts.push(part);
+			}
+			if (kind === 'session.tool.called') part.state = { status: 'running', input: data.input };
+			if (kind === 'session.tool.progress')
+				part.state = { ...part.state, status: 'running', metadata: data.metadata };
+			if (kind === 'session.tool.success')
+				part.state = { ...part.state, status: 'completed', content: data.content };
+			if (kind === 'session.tool.failed')
+				part.state = { ...part.state, status: 'error', error: data.error as { message?: string } };
+		});
 	}
 	/** Apply live deltas and permission requests, then reconcile durable events with snapshots. */
 	function onEvent(event: ChatEvent) {
@@ -179,82 +233,28 @@
 			];
 		if (kind === 'permission.replied')
 			permissions = permissions.filter((item) => item.id !== data.requestID);
-		if (
-			typeof data.assistantMessageID === 'string' &&
-			typeof data.ordinal === 'number' &&
-			Number.isInteger(data.ordinal) &&
-			data.ordinal >= 0 &&
-			data.ordinal < 10000
-		) {
-			const partType = kind.startsWith('session.text.')
-				? 'text'
-				: kind.startsWith('session.reasoning.')
-					? 'reasoning'
-					: '';
-			if (partType)
-				updatePart(data.assistantMessageID, (parts) => {
-					const index = data.ordinal as number;
-					while (parts.length <= index) parts.push({ type: 'unknown' });
-					if (parts[index].type !== partType) parts[index] = { type: partType, text: '' };
-					if (kind.endsWith('.delta') && typeof data.delta === 'string')
-						parts[index].text = (parts[index].text ?? '') + data.delta;
-					if (kind.endsWith('.ended') && typeof data.text === 'string')
-						parts[index].text = data.text;
-				});
-		}
-		if (
-			kind.startsWith('session.tool.') &&
-			typeof data.assistantMessageID === 'string' &&
-			typeof data.id === 'string'
-		) {
-			updatePart(data.assistantMessageID, (parts) => {
-				let part = parts.find((item) => item.type === 'tool' && item.id === data.id);
-				if (!part) {
-					part = {
-						type: 'tool',
-						id: data.id as string,
-						name: typeof data.name === 'string' ? data.name : 'Tool',
-						state: { status: 'starting' }
-					};
-					parts.push(part);
-				}
-				if (kind === 'session.tool.called') part.state = { status: 'running', input: data.input };
-				if (kind === 'session.tool.progress')
-					part.state = { ...part.state, status: 'running', metadata: data.metadata };
-				if (kind === 'session.tool.success')
-					part.state = { ...part.state, status: 'completed', content: data.content };
-				if (kind === 'session.tool.failed')
-					part.state = {
-						...part.state,
-						status: 'error',
-						error: data.error as { message?: string }
-					};
-			});
-		}
+		applyPart(kind, data);
 		if (!kind.endsWith('.delta')) scheduleSnapshot();
 	}
-	/** Open a selected session. EventSource reconnects and reloads the snapshot after a disconnect. */
-	function selectSession(id: string) {
+	/** Show one session. EventSource reconnects; each open reloads the snapshot. */
+	function selectSession(id: string | null) {
 		const currentEpoch = ++epoch;
 		source?.close();
+		source = undefined;
 		clearTimeout(refreshTimer);
-		session = id;
 		messages = [];
 		inbox = [];
 		permissions = [];
+		info = undefined;
 		busy = false;
 		errorText = '';
-		connection = 'connecting';
-		const query = new URLSearchParams({ action: 'events', path, session: id });
-		const stream = (source = new EventSource(`/api/ai/chat?${query}`));
+		nearBottom = true;
+		if (!id) return;
+		const stream = (source = new EventSource(
+			`/api/ai/chat?${new URLSearchParams({ action: 'events', session: id })}`
+		));
 		stream.onopen = () => {
-			if (currentEpoch === epoch) {
-				connection = 'live';
-				void refreshSnapshot(currentEpoch);
-			}
-		};
-		stream.onerror = () => {
-			if (currentEpoch === epoch) connection = 'reconnecting';
+			if (currentEpoch === epoch) void refreshSnapshot(currentEpoch);
 		};
 		stream.onmessage = (message) => {
 			if (currentEpoch !== epoch) return;
@@ -266,49 +266,43 @@
 		};
 		void refreshSnapshot(currentEpoch);
 	}
-	/** Start a new conversation in the selected directory, without sending a prompt. */
-	async function createSession() {
-		if (working) return;
-		const currentEpoch = epoch;
-		working = true;
-		errorText = '';
-		try {
-			const result = await post<{ data: ChatSession }>('create');
-			if (currentEpoch !== epoch || disposed) return;
-			await loadSessions(currentEpoch);
-			selectSession(result.data.id);
-		} catch (cause) {
-			if (currentEpoch === epoch) failed(cause);
-		} finally {
-			working = false;
-		}
-	}
-	/** Queue a prompt exactly once per click; keep the draft when the request fails. */
-	async function send() {
-		if (!session || !draft.trim() || working || busy) return;
-		const text = draft;
-		const key = JSON.stringify([path, session, text]);
+	/** Send exactly once per message; keep the draft when the request fails. */
+	async function send(text = draft) {
+		if (!text.trim() || working || busy) return;
+		const key = JSON.stringify([session, text]);
 		if (pendingPrompt?.key !== key)
 			pendingPrompt = { key, id: `msg_${crypto.randomUUID().replaceAll('-', '')}` };
-		const currentEpoch = epoch;
+		const id = pendingPrompt.id;
 		working = true;
 		errorText = '';
 		try {
-			await post('prompt', { text, id: pendingPrompt.id });
+			let target = session;
+			if (!target) {
+				const created = await post<{ data: { id: string } }>('create', {
+					worksIn: spec.worksIn,
+					agent: spec.agent,
+					...(model ? { model } : {})
+				});
+				target = created.data.id;
+				// A retry after a failed prompt reuses the created session and the same message ID.
+				pendingPrompt = { key: JSON.stringify([target, text]), id };
+				onCreated(target);
+			}
+			await post('prompt', { session: target, text, id });
 			pendingPrompt = undefined;
-			if (currentEpoch !== epoch || disposed) return;
+			if (disposed) return;
 			if (draft === text) draft = '';
 			busy = true;
 			scheduleSnapshot();
 		} catch (cause) {
-			if (currentEpoch === epoch) failed(cause);
+			failed(cause);
 		} finally {
 			working = false;
 		}
 	}
-	/** Interrupt the current run; a browser disconnect never interrupts a run. */
+	/** Interrupt the current turn; a browser disconnect never interrupts a turn. */
 	async function stop() {
-		if (working) return;
+		if (working || !session) return;
 		working = true;
 		try {
 			await post('interrupt');
@@ -319,8 +313,8 @@
 			working = false;
 		}
 	}
-	/** Reply to one OpenCode permission request. The server still owns the policy. */
-	async function reply(permission: ChatPermission, decision: 'once' | 'always' | 'reject') {
+	/** Reply to one permission request. The server still owns the policy. */
+	async function reply(permission: ChatPermission, decision: 'once' | 'session' | 'reject') {
 		if (working) return;
 		working = true;
 		try {
@@ -333,36 +327,54 @@
 			working = false;
 		}
 	}
-	/** Ask OpenCode to switch this session's model; never send provider secrets. */
-	async function changeModel(event: Event) {
-		const key = (event.currentTarget as HTMLSelectElement).value;
-		const model = models.find((item) => modelKey(item) === key);
-		if (!model || !session || working) return;
-		working = true;
+	/** Change the model: for this session at once, or for the session that the first send creates. */
+	async function changeModel(next: ModelRef) {
+		if (!session) return onSpec({ model: next });
 		try {
-			await post('model', { model: { id: model.id, providerID: model.providerID } });
-			selectedModel = key;
+			await post('model', { model: next });
+			if (info) info = { ...info, model: next };
 			scheduleSnapshot();
-		} catch (cause) {
-			failed(cause);
-			scheduleSnapshot();
-		} finally {
-			working = false;
-		}
-	}
-	/** Browse one directory without changing the active session until Use folder is chosen. */
-	async function browse(target: string) {
-		try {
-			folders = await get('folders', { path: target });
-			browsing = true;
 		} catch (cause) {
 			failed(cause);
 		}
 	}
-	/** Keep the feed pinned only if the operator was already reading the newest content. */
+	/** Change between Build and Plan. */
+	async function changeMode(next: AgentMode) {
+		if (!session) return onSpec({ agent: next });
+		try {
+			await post('agent', { agent: next });
+			if (info) info = { ...info, agent: next };
+			scheduleSnapshot();
+		} catch (cause) {
+			failed(cause);
+		}
+	}
+	/** The container, command and goal of a permission request. */
+	function askOf(permission: ChatPermission) {
+		const input = (permission.metadata?.input ?? {}) as Record<string, unknown>;
+		const target = typeof input.target_id === 'string' ? input.target_id : undefined;
+		return {
+			container: target ? (containerOf(target)?.name ?? target) : undefined,
+			command:
+				typeof input.command === 'string'
+					? input.command
+					: typeof input.text === 'string'
+						? input.text
+						: '',
+			goal: typeof input.goal === 'string' ? input.goal : permission.message,
+			sessionWide: permission.action.startsWith('devharbour_')
+		};
+	}
+	/** Keep the feed pinned only while the operator reads the newest content. */
 	function watchScroll() {
 		if (feed) nearBottom = feed.scrollHeight - feed.scrollTop - feed.clientHeight < 96;
 	}
+
+	$effect(() => {
+		if (session === shown) return;
+		shown = session;
+		selectSession(session);
+	});
 	$effect(() => {
 		// Read nested content so streaming deltas also trigger pinned autoscroll.
 		void JSON.stringify([messages, inbox, permissions]);
@@ -372,7 +384,7 @@
 			});
 	});
 	onMount(() => {
-		void selectDirectory(workspaceRoot);
+		void loadModels();
 		return () => {
 			disposed = true;
 			epoch++;
@@ -383,238 +395,176 @@
 </script>
 
 <div class="flex h-full min-h-0 flex-col">
-	<div
-		class="flex flex-wrap items-center gap-2 border-b border-[#d8dee9] px-4 py-2 dark:border-[#434c5e]"
-	>
-		<button
-			type="button"
-			class="control max-w-[22rem] truncate"
-			onclick={() => browse(path)}
-			title="Choose workspace folder"
-			><Folder size={15} /> <span class="truncate">{path}</span></button
-		>
-		<select
-			class="control min-w-36 flex-1"
-			aria-label="Chat session"
-			value={session}
-			onchange={(event) => {
-				const id = event.currentTarget.value;
-				if (id) selectSession(id);
-			}}
-			disabled={loading}
-		>
-			<option value="">Select a session</option>
-			{#each sessions as item (item.id)}<option value={item.id}
-					>{item.title || 'New conversation'}</option
-				>{/each}
-		</select>
-		<button type="button" class="control" onclick={createSession} disabled={working || loading}
-			><Plus size={15} /> New chat</button
-		>
-		{#if version}<span class="text-xs opacity-60">OpenCode {version}</span>{/if}
-	</div>
-	{#if browsing && folders}
-		<section
-			class="border-b border-[#d8dee9] p-4 dark:border-[#434c5e]"
-			aria-label="Choose workspace folder"
-		>
-			<p class="mb-2 text-sm font-semibold break-all">{folders.path}</p>
-			<div class="flex max-h-40 flex-wrap gap-1 overflow-auto">
-				{#if folders.parent}<button
-						type="button"
-						class="control"
-						onclick={() => browse(folders!.parent!)}>..</button
-					>{/if}
-				{#each folders.children as child (child.path)}<button
-						type="button"
-						class="control"
-						onclick={() => browse(child.path)}><FolderOpen size={14} />{child.name}</button
-					>{/each}
-			</div>
-			<div class="mt-3 flex gap-2">
-				<button
-					type="button"
-					class="primary"
-					onclick={() => {
-						const chosen = folders!.path;
-						browsing = false;
-						void selectDirectory(chosen);
-					}}>Use folder</button
-				><button type="button" class="control" onclick={() => (browsing = false)}>Cancel</button>
-			</div>
-		</section>
-	{/if}
-	<div class="px-4">
-		<RequestError
-			message={errorText}
-			source="Agent chat"
-			onRetry={() => (session ? refreshSnapshot() : selectDirectory(path))}
-		/>
-	</div>
-	{#if version && !/^2\.(?:[5-9]|[1-9]\d)\.|^2\.4\.(?:[4-9]|[1-9]\d)/.test(version)}<p
-			class="mx-4 mt-2 rounded-lg bg-[#ebcb8b33] p-3 text-sm"
-		>
-			This installation runs OpenCode {version}. Native chat requires 2.4.4 or later. Update the
-			persisted OpenCode executable before using chat.
-		</p>{/if}
-	{#if !session}
-		<div class="grid min-h-0 flex-1 place-items-center p-6 text-center">
-			<div class="max-w-md space-y-3">
-				<p class="text-lg font-semibold">OpenCode chat</p>
-				<p class="text-sm opacity-70">
-					{loading
-						? 'Connecting to OpenCode…'
-						: 'Choose a conversation or start a new one in this workspace.'}
-				</p>
-				<p class="text-xs opacity-60">
-					OpenCode can access this container's files and Docker. Permission prompts follow your
-					OpenCode configuration.
-				</p>
-			</div>
-		</div>
-	{:else}
-		<div class="min-h-0 flex-1 overflow-auto" bind:this={feed} onscroll={watchScroll}>
-			<div class="mx-auto flex max-w-4xl flex-col gap-5 px-5 py-6">
-				{#if messages.length >= 100}<p class="text-center text-xs opacity-60">
-						Showing the latest 100 messages. Open the TUI for older messages.
-					</p>{/if}
-				{#each messages as message (message.id)}<ChatMessage {message} />{/each}
-				{#each inbox as item (item.id)}{#if item.type === 'user' && item.payload?.text}<article
-							class="ml-auto max-w-[85%] rounded-2xl bg-[#d8dee9] px-4 py-3 text-sm dark:bg-[#434c5e]"
+	<div bind:this={feed} onscroll={watchScroll} class="min-h-0 flex-1 overflow-y-auto">
+		{#if !session && start}
+			{@render start((text) => (draft = text))}
+		{:else}
+			<div class="mx-auto max-w-3xl space-y-4 px-6 py-8">
+				{#each messages as message, index (message.id)}
+					<ChatMessage
+						{message}
+						lead={message.type === 'assistant' && messages[index - 1]?.type === 'user'}
+						{modelName}
+						{containerOf}
+					/>
+				{/each}
+				{#each inbox as item (item.id)}
+					{#if item.payload?.text}
+						<article
+							class="ml-auto w-fit max-w-[85%] rounded-2xl rounded-br-md border border-dashed border-[#88c0d0]/60 px-4 py-2.5"
+							aria-label="Queued message"
 						>
-							<p class="break-words whitespace-pre-wrap">{item.payload.text}</p>
-							<span class="text-xs opacity-60">Queued</span>
-						</article>{/if}{/each}
+							<div class="text-[15px] leading-7 whitespace-pre-wrap">{item.payload.text}</div>
+							<div class="mt-1 text-xs opacity-60">Queued</div>
+						</article>
+					{/if}
+				{/each}
 				{#each permissions as permission (permission.id)}
+					{@const ask = askOf(permission)}
 					<section
-						class="rounded-xl border border-[#d08770] bg-[#d087701a] p-4"
+						class="agent-ask rounded-xl border border-[#b48ead]/50 bg-[#b48ead]/10 p-4"
 						aria-label="Permission request"
 					>
-						<p class="font-semibold">Permission requested: {permission.action}</p>
-						{#if permission.message}<p class="mt-1 text-sm">{permission.message}</p>{/if}
-						{#if permission.metadata && Object.keys(permission.metadata).length}
-							<details class="mt-2 text-xs">
-								<summary class="cursor-pointer">Request details</summary>
-								<pre
-									class="mt-1 max-h-48 overflow-auto break-all whitespace-pre-wrap">{JSON.stringify(
-										permission.metadata,
-										null,
-										2
-									)}</pre>
-							</details>
+						<div class="flex items-center gap-2 text-sm font-semibold">
+							<ShieldCheck size={16} class="text-[#b48ead]" />
+							{#if ask.container}<span
+									>Run a command in <span class="font-mono">{ask.container}</span>?</span
+								>
+							{:else}<span
+									>OpenCode asks to use <span class="font-mono">{permission.action}</span></span
+								>{/if}
+						</div>
+						{#if ask.goal}<p class="mt-1 text-sm leading-6 opacity-80">{ask.goal}</p>{/if}
+						{#if ask.command}
+							<pre
+								class="mt-2 overflow-x-auto rounded-lg bg-[#2e3440]/10 px-3 py-2 font-mono text-sm dark:bg-[#242933]">{ask.command}</pre>
+						{:else if permission.resources.length}
+							<ul class="mt-2 font-mono text-sm">
+								{#each permission.resources as resource, i (i)}<li class="break-all">
+										{resource}
+									</li>{/each}
+							</ul>
 						{/if}
-						{#each permission.resources ?? [] as resource, resourceIndex (resourceIndex)}<pre
-								class="mt-2 overflow-auto text-xs break-all whitespace-pre-wrap">{resource}</pre>{/each}
-						<div class="mt-3 flex flex-wrap gap-2">
+						<div class="mt-3 flex flex-wrap items-center gap-2">
 							<button
 								type="button"
-								class="primary"
+								class="flex h-8 items-center gap-1.5 rounded-lg bg-[#88c0d0] px-3 text-sm font-semibold text-[#2e3440] disabled:opacity-60"
 								disabled={working}
-								onclick={() => reply(permission, 'once')}>Allow once</button
-							>{#if permission.save?.length && permission.metadata?.required !== true}<button
+								onclick={() => reply(permission, 'once')}><Check size={15} />Allow once</button
+							>
+							{#if ask.sessionWide}
+								<button
 									type="button"
-									class="control"
+									class="h-8 rounded-lg border border-[#d8dee9] px-3 text-sm hover:bg-[#88c0d0]/15 disabled:opacity-60 dark:border-[#4c566a]"
 									disabled={working}
-									onclick={() => reply(permission, 'always')}>Always allow</button
-								>{/if}<button
+									onclick={() => reply(permission, 'session')}>Allow for this session</button
+								>
+							{/if}
+							<button
 								type="button"
-								class="control"
+								class="flex h-8 items-center gap-1.5 rounded-lg px-3 text-sm hover:bg-[#88c0d0]/15 disabled:opacity-60"
 								disabled={working}
-								onclick={() => reply(permission, 'reject')}>Deny</button
+								onclick={() => reply(permission, 'reject')}><X size={15} />Deny</button
 							>
 						</div>
 					</section>
 				{/each}
-				{#if busy}<p role="status" class="text-xs opacity-60">OpenCode is working…</p>{/if}
-			</div>
-		</div>
-		<div class="mx-auto w-full max-w-4xl px-4 pb-4">
-			<div class="mb-2 flex items-center justify-between gap-2 text-xs opacity-70">
-				<span
-					>{connection === 'live'
-						? 'Live'
-						: connection === 'reconnecting'
-							? 'Reconnecting…'
-							: 'Connecting…'}</span
-				><button type="button" class="flex items-center gap-1" onclick={() => refreshSnapshot()}
-					><RefreshCw size={12} /> Refresh</button
-				>
-			</div>
-			<form
-				class="rounded-xl border border-[#d8dee9] bg-white p-3 shadow-sm dark:border-[#4c566a] dark:bg-[#3b4252]"
-				onsubmit={(event) => {
-					event.preventDefault();
-					void send();
-				}}
-			>
-				<textarea
-					bind:value={draft}
-					aria-label="Message OpenCode"
-					placeholder="Ask OpenCode to work on this folder…"
-					class="min-h-20 w-full resize-y bg-transparent text-sm outline-none"
-					maxlength="32000"
-					onkeydown={(event) => {
-						if (event.key === 'Enter' && (event.metaKey || event.ctrlKey)) {
-							event.preventDefault();
-							void send();
-						}
-					}}
-				></textarea>
-				<div class="mt-2 flex items-center justify-between gap-2">
-					<select
-						class="control max-w-[70%] min-w-0"
-						aria-label="Model"
-						value={selectedModel}
-						onchange={changeModel}
-						disabled={working || !models.length}
-						><option value="">{models.length ? 'Default model' : 'No models available'}</option
-						>{#each models as model (modelKey(model))}<option value={modelKey(model)}
-								>{model.providerID} / {model.name}</option
-							>{/each}</select
-					>
-					<div class="flex items-center gap-2">
-						<span class="hidden text-xs opacity-50 sm:inline">Ctrl/⌘ + Enter</span>{#if busy}<button
-								type="button"
-								class="control"
-								disabled={working}
-								onclick={stop}><Square size={14} /> Stop</button
-							>{:else}<button type="submit" class="primary" disabled={working || !draft.trim()}
-								><ArrowUp size={15} /> Send</button
-							>{/if}
+				{#if busy && !asking}
+					<div class="flex items-center gap-2 text-sm opacity-70">
+						<span class="agent-live size-2 rounded-full bg-[#88c0d0]"></span>Working
 					</div>
-				</div>
-			</form>
+				{/if}
+			</div>
+		{/if}
+	</div>
+
+	<div class="mx-auto w-full max-w-3xl px-6 pb-5">
+		<RequestError message={errorText} source="Agent" />
+		{#if asking}<p class="mb-2 text-sm text-[#b48ead]">
+				OpenCode waits for your answer above. Stop ends the turn.
+			</p>{/if}
+		<div
+			class="rounded-2xl border border-[#d8dee9] bg-white shadow-[0_1px_2px_#0001,0_8px_24px_#0001] focus-within:border-[#88c0d0] dark:border-[#4c566a] dark:bg-[#3b4252]"
+		>
+			<textarea
+				bind:value={draft}
+				rows={Math.min(8, Math.max(2, draft.split('\n').length))}
+				{placeholder}
+				aria-label="Message to OpenCode"
+				class="block w-full resize-none bg-transparent px-4 pt-3 text-[15px] leading-6 outline-none placeholder:opacity-60"
+				onkeydown={(event) => {
+					if (event.key === 'Enter' && !event.shiftKey && !event.isComposing) {
+						event.preventDefault();
+						void send();
+					}
+				}}
+			></textarea>
+			<div class="flex items-center gap-1.5 px-2 pb-2">
+				<AgentModeSwitch {mode} disabled={working} onChange={(next) => void changeMode(next)} />
+				<AgentModelPicker
+					{models}
+					value={model}
+					loading={modelsLoading}
+					disabled={working}
+					onReload={() => void loadModels()}
+					onChange={(next) => void changeModel(next)}
+				/>
+				<div class="flex-1"></div>
+				{#if !busy}<span class="hidden text-xs opacity-60 md:inline"
+						>Enter sends · Shift+Enter adds a line</span
+					>{/if}
+				{#if busy}
+					<button
+						type="button"
+						class="flex h-8 items-center gap-1.5 rounded-lg bg-[#d8dee9] px-3 text-sm font-medium dark:bg-[#4c566a]"
+						disabled={working}
+						onclick={stop}><Square size={13} />Stop</button
+					>
+				{:else}
+					<button
+						type="button"
+						class="grid size-8 place-items-center rounded-lg bg-[#88c0d0] text-[#2e3440] disabled:opacity-30"
+						aria-label="Send"
+						disabled={!draft.trim() || working}
+						onclick={() => send()}><ArrowUp size={16} /></button
+					>
+				{/if}
+			</div>
 		</div>
-	{/if}
+	</div>
 </div>
 
 <style>
-	.control,
-	.primary {
-		display: inline-flex;
-		align-items: center;
-		gap: 0.4rem;
-		border: 1px solid #4c566a55;
-		border-radius: 0.5rem;
-		padding: 0.4rem 0.65rem;
-		background: transparent;
-		font-size: 0.8rem;
+	.agent-live {
+		animation: agent-breathe 3.2s ease-in-out infinite;
 	}
-	.control:hover {
-		background: #88c0d026;
+	.agent-ask {
+		animation: agent-ask 2.4s ease-in-out infinite;
 	}
-	.primary {
-		background: #5e81ac;
-		border-color: #5e81ac;
-		color: #fff;
-		font-weight: 600;
+	@keyframes agent-breathe {
+		0%,
+		100% {
+			opacity: 0.5;
+			transform: scale(0.85);
+		}
+		50% {
+			opacity: 1;
+			transform: scale(1);
+		}
 	}
-	.primary:hover {
-		background: #81a1c1;
+	@keyframes agent-ask {
+		0%,
+		100% {
+			box-shadow: 0 0 0 0 #b48ead00;
+		}
+		50% {
+			box-shadow: 0 0 0 4px #b48ead33;
+		}
 	}
-	.control:disabled,
-	.primary:disabled {
-		opacity: 0.45;
-		cursor: not-allowed;
+	@media (prefers-reduced-motion: reduce) {
+		.agent-live,
+		.agent-ask {
+			animation: none;
+		}
 	}
 </style>
