@@ -157,3 +157,21 @@ The Agent app must offer an explicit OpenCode TUI launch inside the main area.
 It must reuse the existing authenticated AI launch API and persistent terminal.
 Opening the app must not grant MCP access or expose the OpenCode credential.
 Navigating away must not stop the OpenCode session.
+
+### OpenCode and DevHarbour MCP
+
+When the built-in OpenCode runtime is enabled, DevHarbour must provide its MCP
+server in the OpenCode configuration by default. The connection uses a separate
+loopback-only listener and an ephemeral credential. It must not publish a new
+external endpoint or expose the external Brain token. The listener shares the
+same operator-created container grants and execution lifecycle as Brain. No
+container access is granted automatically. The existing external Brain MCP
+endpoint remains opt-in and its configuration is unchanged.
+
+OpenCode runs with the DevHarbour operator's local filesystem and Docker access.
+The MCP grants limit only calls made through MCP; they do not confine OpenCode's
+own tools. OpenCode may also honor project configuration that overrides its MCP
+entry. The operator must treat the Agent as having the same broad access as a
+local DevHarbour terminal. The MCP credential must not be sent to the browser,
+placed in a repository, or printed in logs. Native chat and tool approval UI
+are separate capabilities and are not implied by this connection.

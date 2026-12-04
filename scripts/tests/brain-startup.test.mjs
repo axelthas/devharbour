@@ -140,7 +140,7 @@ test('production preflight runs before service route changes or public readiness
 	assert.ok(preflight > 0);
 	for (const marker of [
 		'await startTailscaleServices(',
-		'const ai = startAi()',
+		'ai = startAi(localAiMcp)',
 		'createBrainServer(brain)',
 		'await startBrainFunnel(',
 		'server.listen(PORT'

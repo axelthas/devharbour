@@ -2,7 +2,7 @@
 import { spawn, type ChildProcess } from 'node:child_process';
 import { createServer } from 'node:net';
 import { randomBytes } from 'node:crypto';
-import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { aiDirectory } from './aiPaths.js';
 import { validAiId, type AiRequest } from './aiSessions.js';
@@ -130,12 +130,13 @@ export async function waitForAi(
 }
 
 /** Start once; preserve conversations on disk and fail closed on process failure. */
-export function startAi() {
+export function startAi(mcp?: { url: string; token: string }) {
 	if (process.env.AI_ENABLED !== '1' || shared.__dashboardAi) return null;
 	const children: ChildProcess[] = [];
 	let closing = false;
 	let endpoint = '';
 	let password = '';
+	let privateDirectory = '';
 	const launches = new Map<
 		string,
 		{ key: string; result: Promise<{ path: string; terminalId?: string }> }
@@ -183,6 +184,7 @@ export function startAi() {
 						await terminateTerminalTree(child.pid);
 				})
 			);
+			if (privateDirectory) await rm(privateDirectory, { recursive: true, force: true });
 		}
 	};
 	shared.__dashboardAi = runtime;
@@ -219,10 +221,60 @@ export function startAi() {
 			const port = await availablePort();
 			if (closing) return;
 			endpoint = `http://127.0.0.1:${port}`;
+			let mcpConfig: NodeJS.ProcessEnv = {};
+			if (mcp) {
+				// This directory is owned by this runtime only. Do not overwrite user configuration.
+				privateDirectory = await mkdtemp(join(storage, 'runtime-mcp-'));
+				const tokenFile = join(privateDirectory, 'token');
+				await writeFile(tokenFile, mcp.token, { mode: 0o600, flag: 'wx' });
+				let configured: Record<string, unknown>;
+				try {
+					configured = process.env.OPENCODE_CONFIG_CONTENT
+						? (JSON.parse(process.env.OPENCODE_CONFIG_CONTENT) as Record<string, unknown>)
+						: {};
+				} catch {
+					throw new Error('Invalid OpenCode inline configuration.');
+				}
+				if (!configured || typeof configured !== 'object' || Array.isArray(configured))
+					throw new Error('Invalid OpenCode inline configuration.');
+				const existing = configured.mcp;
+				if (
+					existing !== undefined &&
+					(!existing || typeof existing !== 'object' || Array.isArray(existing))
+				)
+					throw new Error('Invalid OpenCode MCP configuration.');
+				const existingMcp = (existing ?? {}) as Record<string, unknown>;
+				const servers = existingMcp.servers;
+				if (
+					servers !== undefined &&
+					(!servers || typeof servers !== 'object' || Array.isArray(servers))
+				)
+					throw new Error('Invalid OpenCode MCP server configuration.');
+				mcpConfig = {
+					OPENCODE_CONFIG_CONTENT: JSON.stringify({
+						...configured,
+						mcp: {
+							...existingMcp,
+							servers: {
+								...(servers ?? {}),
+								devharbour: {
+									type: 'remote',
+									url: mcp.url,
+									oauth: false,
+									protocol: 'legacy',
+									codemode: false,
+									headers: { Authorization: `Bearer {file:${tokenFile}}` }
+								}
+							}
+						}
+					})
+				};
+			}
+			if (closing) return;
 			const code = launch(
 				`${process.env.HOME}/.opencode/bin/opencode`,
 				['serve', '--hostname', '127.0.0.1', '--port', String(port)],
-				{ OPENCODE_PASSWORD: password, OPENCODE_SERVER_PASSWORD: password }
+				{ ...mcpConfig, OPENCODE_PASSWORD: password, OPENCODE_SERVER_PASSWORD: password }
 			);
 			await waitForAi(
 				code,

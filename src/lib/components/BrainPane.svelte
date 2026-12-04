@@ -133,6 +133,12 @@
 					>
 						{#if status.publicUrl}
 							<p class="font-mono break-all">{status.publicUrl}</p>
+						{:else if status.localOnly}
+							<p>
+								OpenCode uses a private local MCP connection. To enable an external Brain
+								connection, add <code>--brain</code> to the launch command. To publish it over
+								Tailscale, also add <code>--brain-funnel</code>.
+							</p>
 						{:else}
 							<p>
 								The MCP endpoint runs locally. Add --brain-funnel to your Tailscale launch command

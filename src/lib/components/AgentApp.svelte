@@ -62,8 +62,8 @@
 			<Bot size={28} class="text-[#5e81ac] dark:text-[#b48ead]" />
 			<h2 class="text-xl font-semibold">OpenCode TUI</h2>
 			<p class="text-sm opacity-80">
-				Open the existing OpenCode terminal UI in DevHarbour. This uses the dashboard's OpenCode
-				configuration and does not grant access to containers.
+				OpenCode has DevHarbour MCP by default. MCP commands require a container grant. OpenCode's
+				own tools also have this instance's local filesystem and Docker access.
 			</p>
 			<button
 				type="button"
