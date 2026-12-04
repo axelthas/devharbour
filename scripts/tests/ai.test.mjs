@@ -203,7 +203,7 @@ test('runtime has one server, shared credentials, attach-only PTYs and failure w
 		const boundary = pathToFileURL(mock).href;
 		for (const name of ['node:child_process', './terminalProcesses.js', './terminal.js'])
 			source = source.replaceAll(`'${name}'`, JSON.stringify(boundary));
-		for (const name of ['aiPaths', 'aiSessions'])
+		for (const name of ['aiPaths', 'aiSessions', 'agentSessions'])
 			source = source.replaceAll(
 				`'./${name}.js'`,
 				JSON.stringify(new URL(`../../src/lib/server/${name}.ts`, import.meta.url).href)
