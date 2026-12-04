@@ -177,7 +177,46 @@ test('wrapper always passes an explicit endpoint and preserves literal arguments
 			args: ['--server', 'http://127.0.0.1:4097', '/workspace/path with spaces'],
 			password: 'secret'
 		});
+		// Commands without --server support run unchanged, then reload the server.
+		const add = spawnSync('bash', [script, 'plugin', 'add', 'opencode-openwork'], {
+			env: { ...process.env, HOME: root },
+			encoding: 'utf8'
+		});
+		assert.equal(add.status, 0, add.stderr);
+		assert.deepEqual(
+			add.stdout
+				.trim()
+				.split('\n')
+				.map((line) => JSON.parse(line).args),
+			[['plugin', 'add', 'opencode-openwork']]
+		);
+		const auth = spawnSync('bash', [script, 'auth', 'login', 'openwork'], {
+			env: { ...process.env, HOME: root },
+			encoding: 'utf8'
+		});
+		assert.deepEqual(JSON.parse(auth.stdout).args, [
+			'--server',
+			'http://127.0.0.1:4097',
+			'auth',
+			'login',
+			'openwork'
+		]);
 	});
+});
+
+test('the OpenWork plugin is added once to inherited OpenCode plugins', async () => {
+	const { withDefaultPlugins, inlineConfig } = await import('../../src/lib/server/aiConfig.ts');
+	assert.deepEqual(withDefaultPlugins(undefined, {}), ['opencode-openwork']);
+	assert.deepEqual(withDefaultPlugins(['a'], {}), ['a', 'opencode-openwork']);
+	assert.deepEqual(withDefaultPlugins([{ package: 'opencode-openwork' }], {}), [
+		{ package: 'opencode-openwork' }
+	]);
+	assert.deepEqual(withDefaultPlugins(['opencode-openwork@1.2.0'], {}), [
+		'opencode-openwork@1.2.0'
+	]);
+	assert.deepEqual(withDefaultPlugins(['a'], { AI_OPENWORK_PLUGIN: '0' }), ['a']);
+	assert.throws(() => withDefaultPlugins('x', {}));
+	assert.throws(() => inlineConfig('[1]'));
 });
 
 test('runtime has one server, shared credentials, attach-only PTYs and failure without replacement', async () => {
@@ -203,7 +242,7 @@ test('runtime has one server, shared credentials, attach-only PTYs and failure w
 		const boundary = pathToFileURL(mock).href;
 		for (const name of ['node:child_process', './terminalProcesses.js', './terminal.js'])
 			source = source.replaceAll(`'${name}'`, JSON.stringify(boundary));
-		for (const name of ['aiPaths', 'aiSessions', 'agentSessions'])
+		for (const name of ['aiPaths', 'aiSessions', 'agentSessions', 'aiConfig'])
 			source = source.replaceAll(
 				`'./${name}.js'`,
 				JSON.stringify(new URL(`../../src/lib/server/${name}.ts`, import.meta.url).href)

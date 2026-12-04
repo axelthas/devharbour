@@ -278,3 +278,63 @@ test('the transcript folds reasoning, groups commands by container, and asks bef
 		.poll(() => state.calls.find((c) => c.action === 'permission'))
 		.toMatchObject({ permission: 'per_1', decision: 'session' });
 });
+
+test('OpenWork sign-in shows the device code, waits for approval and then offers only OpenWork models', async ({
+	page
+}) => {
+	await setup(page);
+	let signedIn = false;
+	let polls = 0;
+	const openworkModels = {
+		data: [
+			{
+				id: 'gwm_sonnet',
+				providerID: 'ipr_tern',
+				name: 'Claude Sonnet via OpenWork',
+				provider: 'OpenWork',
+				context: 1_000_000
+			}
+		],
+		default: { id: 'gwm_sonnet', providerID: 'ipr_tern' },
+		policy: 'openwork'
+	};
+	// Registered after setup, so it answers OpenWork requests first and passes the rest on.
+	await page.route('**/api/ai/chat**', async (route) => {
+		const request = route.request();
+		const query = new URL(request.url()).searchParams;
+		if (request.method() === 'GET' && query.get('action') === 'openwork')
+			return route.fulfill({ json: { available: true, connected: signedIn } });
+		if (request.method() === 'GET' && query.get('action') === 'models' && signedIn)
+			return route.fulfill({ json: openworkModels });
+		if (request.method() === 'GET' && query.get('action') === 'openworkAttempt') {
+			polls += 1;
+			signedIn = polls >= 2;
+			return route.fulfill({ json: { status: signedIn ? 'complete' : 'pending' } });
+		}
+		if (request.method() === 'POST' && request.postDataJSON().action === 'openworkLogin')
+			return route.fulfill({
+				json: {
+					attempt: 'con_test1',
+					url: 'https://app.openworklabs.com/device?user_code=ABCD1234',
+					instructions: 'Open the link and confirm the code ABCD-1234'
+				}
+			});
+		return route.fallback();
+	});
+	await page.getByRole('link', { name: 'Agent' }).click();
+	const panel = page.getByRole('region', { name: 'OpenWork sign-in' });
+	await expect(panel).toBeVisible();
+	await panel.getByRole('button', { name: 'Sign in to OpenWork' }).click();
+	await expect(panel.locator('[data-openwork-code]')).toHaveText('ABCD-1234');
+	await expect(panel.getByRole('link', { name: 'Open sign-in page' })).toHaveAttribute(
+		'href',
+		'https://app.openworklabs.com/device?user_code=ABCD1234'
+	);
+	await expect(panel).toContainText('Signed in to OpenWork', { timeout: 10_000 });
+	await expect(page.getByRole('button', { name: /Claude Sonnet via OpenWork/ })).toBeVisible({
+		timeout: 10_000
+	});
+	await page.getByRole('button', { name: /Claude Sonnet via OpenWork/ }).click();
+	await expect(page.getByText('Only OpenWork models are offered, by Tern policy.')).toBeVisible();
+	await expect(page.getByRole('option', { name: /Big Pickle/ })).toHaveCount(0);
+});

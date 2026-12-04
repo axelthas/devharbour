@@ -12,10 +12,23 @@
 		value?: ModelRef;
 		loading: boolean;
 		disabled?: boolean;
+		/** openwork: only OpenWork models are offered, by Tern policy. */
+		policy?: 'openwork' | 'all';
+		/** Show the OpenWork sign-in when OpenWork is available but not signed in. */
+		signIn?: () => void;
 		onReload: () => void;
 		onChange: (model: ModelRef) => void;
 	}
-	let { models, value, loading, disabled = false, onReload, onChange }: Props = $props();
+	let {
+		models,
+		value,
+		loading,
+		disabled = false,
+		policy = 'all',
+		signIn,
+		onReload,
+		onChange
+	}: Props = $props();
 	let open = $state(false);
 	let query = $state('');
 	let root = $state<HTMLDivElement>();
@@ -143,13 +156,29 @@
 					</div>
 				{/if}
 			</div>
-			<p
-				class="border-t border-[#d8dee9] px-2.5 py-2 text-xs leading-5 opacity-70 dark:border-[#4c566a]"
+			<div
+				class="flex items-center gap-2 border-t border-[#d8dee9] px-2.5 py-2 text-xs leading-5 dark:border-[#4c566a]"
 			>
-				Models from the providers connected in OpenCode. Connect more with <span class="font-mono"
-					>/connect</span
-				> in the TUI.
-			</p>
+				{#if policy === 'openwork'}
+					<span class="opacity-70">Only OpenWork models are offered, by Tern policy.</span>
+				{:else if signIn}
+					<span class="flex-1 opacity-70">Your organization's models come from OpenWork.</span>
+					<button
+						type="button"
+						class="rounded-md px-2 py-1 font-medium text-[#5e81ac] hover:bg-[#88c0d0]/15 dark:text-[#88c0d0]"
+						onclick={() => {
+							open = false;
+							signIn?.();
+						}}>Sign in to OpenWork</button
+					>
+				{:else}
+					<span class="opacity-70"
+						>Models from the providers connected in OpenCode. Connect more with <span
+							class="font-mono">/connect</span
+						> in the TUI.</span
+					>
+				{/if}
+			</div>
 		</div>
 	{/if}
 </div>

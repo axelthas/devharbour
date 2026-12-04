@@ -8,6 +8,7 @@ import { aiDirectory } from './aiPaths.js';
 import { scratchOf } from './agentSessions.js';
 import { validAiId, type AiRequest } from './aiSessions.js';
 import { terminateTerminalTree } from './terminalProcesses.js';
+import { inlineConfig, withDefaultPlugins } from './aiConfig.js';
 
 type State = 'starting' | 'ready' | 'failed' | 'stopped';
 type Runtime = {
@@ -250,22 +251,16 @@ export function startAi(mcp?: { url: string; token: string }) {
 			const port = await availablePort();
 			if (closing) return;
 			endpoint = `http://127.0.0.1:${port}`;
-			let mcpConfig: NodeJS.ProcessEnv = {};
+			const configured = inlineConfig(process.env.OPENCODE_CONFIG_CONTENT);
+			const config: Record<string, unknown> = {
+				...configured,
+				plugins: withDefaultPlugins(configured.plugins)
+			};
 			if (mcp) {
 				// This directory is owned by this runtime only. Do not overwrite user configuration.
 				privateDirectory = await mkdtemp(join(storage, 'runtime-mcp-'));
 				const tokenFile = join(privateDirectory, 'token');
 				await writeFile(tokenFile, mcp.token, { mode: 0o600, flag: 'wx' });
-				let configured: Record<string, unknown>;
-				try {
-					configured = process.env.OPENCODE_CONFIG_CONTENT
-						? (JSON.parse(process.env.OPENCODE_CONFIG_CONTENT) as Record<string, unknown>)
-						: {};
-				} catch {
-					throw new Error('Invalid OpenCode inline configuration.');
-				}
-				if (!configured || typeof configured !== 'object' || Array.isArray(configured))
-					throw new Error('Invalid OpenCode inline configuration.');
 				const existing = configured.mcp;
 				if (
 					existing !== undefined &&
@@ -279,26 +274,22 @@ export function startAi(mcp?: { url: string; token: string }) {
 					(!servers || typeof servers !== 'object' || Array.isArray(servers))
 				)
 					throw new Error('Invalid OpenCode MCP server configuration.');
-				mcpConfig = {
-					OPENCODE_CONFIG_CONTENT: JSON.stringify({
-						...configured,
-						mcp: {
-							...existingMcp,
-							servers: {
-								...(servers ?? {}),
-								devharbour: {
-									type: 'remote',
-									url: mcp.url,
-									oauth: false,
-									protocol: 'legacy',
-									codemode: false,
-									headers: { Authorization: `Bearer {file:${tokenFile}}` }
-								}
-							}
+				config.mcp = {
+					...existingMcp,
+					servers: {
+						...(servers ?? {}),
+						devharbour: {
+							type: 'remote',
+							url: mcp.url,
+							oauth: false,
+							protocol: 'legacy',
+							codemode: false,
+							headers: { Authorization: `Bearer {file:${tokenFile}}` }
 						}
-					})
+					}
 				};
 			}
+			const mcpConfig: NodeJS.ProcessEnv = { OPENCODE_CONFIG_CONTENT: JSON.stringify(config) };
 			if (closing) return;
 			const code = launch(
 				`${process.env.HOME}/.opencode/bin/opencode`,

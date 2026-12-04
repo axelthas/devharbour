@@ -238,6 +238,36 @@ dashboard authentication and same-origin policy. Model provider headers and
 bodies are not sent to the browser. OpenCode 2.4.4 or later in the v2 series is
 required.
 
+### OpenWork in OpenCode
+
+The DevHarbour OpenCode server must load the `opencode-openwork` plugin by default. DevHarbour adds
+it to the inline OpenCode configuration once, next to any inherited plugins. `AI_OPENWORK_PLUGIN=0`
+turns this off. OpenCode installs the package into its cache on first start, so that start needs
+network access.
+
+When the plugin is loaded and nobody has signed in, the Agent must show a sign-in panel above the
+composer. The model picker must also offer the sign-in. Sign-in uses the plugin's device-code
+method through the OpenCode server:
+
+1. The operator selects **Sign in to OpenWork**.
+2. DevHarbour shows the confirmation code and a link to the OpenWork sign-in page.
+3. The operator signs in, chooses the organization and approves the code on any device.
+4. DevHarbour polls the attempt. On completion it reloads OpenCode and loads the models again.
+
+OpenCode keeps the credential in the DevHarbour AI volume. The browser never receives it.
+
+When OpenWork supplies models (providers named `ipr_…`), the model picker must offer only those
+models, by Tern policy, and the default model must be one of them. `AI_OPENWORK_ONLY=0` lists all
+models.
+
+### opencode in DevHarbour terminals
+
+The `opencode` command in DevHarbour terminals must attach to the DevHarbour OpenCode server with
+`--server` only for commands that accept it. Commands that only change local files or the binary
+(`plugin add`, `plugin remove`, `mcp add`, `debug paths`, `upgrade`, `uninstall`, `acp`, `pair`,
+`serve`, `service`) must run unchanged against the same home. After `plugin add`, `plugin remove`
+or `mcp add` succeeds, the command must reload the server so the change applies.
+
 ### OpenCode and DevHarbour MCP
 
 When the built-in OpenCode runtime is enabled, DevHarbour must provide its MCP

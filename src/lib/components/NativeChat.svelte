@@ -19,6 +19,7 @@
 	import RequestError from './RequestError.svelte';
 	import ChatMessage from './ChatMessage.svelte';
 	import AgentModelPicker from './AgentModelPicker.svelte';
+	import AgentOpenWork from './AgentOpenWork.svelte';
 	import AgentModeSwitch from './AgentModeSwitch.svelte';
 	import type {
 		ChatEvent,
@@ -60,6 +61,11 @@
 	let models = $state<ChatModel[]>([]);
 	let defaultModel = $state<ModelRef>();
 	let modelsLoading = $state(false);
+	let policy = $state<'openwork' | 'all'>('all');
+	let openwork = $state<{ available: boolean; connected: boolean }>();
+	let openworkHidden = $state(false);
+	/** Keep the panel after sign-in so it can confirm success until dismissed. */
+	let openworkDone = $state(false);
 	let info = $state<ChatSnapshot['info']>();
 	let busy = $state(false);
 	let working = $state(false);
@@ -118,15 +124,28 @@
 	async function loadModels() {
 		modelsLoading = true;
 		try {
-			const result = await get<{ data: ChatModel[]; default: ModelRef | null }>('models');
+			const [result, status] = await Promise.all([
+				get<{ data: ChatModel[]; default: ModelRef | null; policy?: 'openwork' | 'all' }>('models'),
+				get<{ available: boolean; connected: boolean }>('openwork').catch(() => undefined)
+			]);
 			if (disposed) return;
 			models = result.data;
 			defaultModel = result.default ?? undefined;
+			policy = result.policy ?? 'all';
+			openwork = status;
 		} catch (cause) {
 			if (!disposed) failed(cause);
 		} finally {
 			modelsLoading = false;
 		}
+	}
+	/** After an OpenWork sign-in, load the models again while the plugin registers them. */
+	function signedIn() {
+		openworkDone = true;
+		for (const delay of [0, 2000, 5000, 10000])
+			setTimeout(() => {
+				if (!disposed) void loadModels();
+			}, delay);
 	}
 	/** Load a canonical snapshot. Ignore a response overtaken by live events or newer requests. */
 	async function refreshSnapshot(currentEpoch = epoch) {
@@ -480,6 +499,11 @@
 
 	<div class="mx-auto w-full max-w-3xl px-6 pb-5">
 		<RequestError message={errorText} source="Agent" />
+		{#if ((openwork?.available && !openwork.connected) || openworkDone) && !openworkHidden}
+			<div class="mb-3">
+				<AgentOpenWork onDone={signedIn} onDismiss={() => (openworkHidden = true)} />
+			</div>
+		{/if}
 		{#if asking}<p class="mb-2 text-sm text-[#b48ead]">
 				OpenCode waits for your answer above. Stop ends the turn.
 			</p>{/if}
@@ -506,6 +530,10 @@
 					value={model}
 					loading={modelsLoading}
 					disabled={working}
+					{policy}
+					signIn={openwork?.available && !openwork.connected
+						? () => (openworkHidden = false)
+						: undefined}
 					onReload={() => void loadModels()}
 					onChange={(next) => void changeModel(next)}
 				/>

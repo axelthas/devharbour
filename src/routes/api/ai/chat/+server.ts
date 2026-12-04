@@ -136,12 +136,70 @@ async function models() {
 			}
 		];
 	});
+	// Tern policy: when OpenWork supplies models, offer only those. AI_OPENWORK_ONLY=0 lists all.
+	const openwork = data.filter((m) => m.providerID.startsWith(OPENWORK_PROVIDER_PREFIX));
+	const onlyOpenwork = openwork.length > 0 && process.env.AI_OPENWORK_ONLY !== '0';
+	const offered = onlyOpenwork ? openwork : data;
 	const d = fallback.data as ObjectValue | null;
-	const preferred =
+	let preferred =
 		d && typeof d.id === 'string' && typeof d.providerID === 'string'
 			? { id: d.id, providerID: d.providerID }
 			: null;
-	return { data, default: preferred };
+	if (!offered.some((m) => m.id === preferred?.id && m.providerID === preferred?.providerID))
+		preferred = offered[0] ? { id: offered[0].id, providerID: offered[0].providerID } : null;
+	return { data: offered, default: preferred, policy: onlyOpenwork ? 'openwork' : 'all' };
+}
+
+/** OpenWork AI Gateway providers are named ipr_…; the plugin registers the openwork integration. */
+const OPENWORK_PROVIDER_PREFIX = 'ipr_';
+const OPENWORK = '/api/integration/openwork';
+const ATTEMPT_ID = /^con_[A-Za-z0-9]{1,120}$/;
+
+/** Whether the OpenWork plugin is loaded and signed in. The plugin loads shortly after start. */
+async function openworkStatus() {
+	const location = new URLSearchParams({ 'location[directory]': await root() });
+	const response = await upstream(`${OPENWORK}?${location}`);
+	if (response.status === 404) return { available: false, connected: false };
+	if (!response.ok) error(502, 'OpenCode did not report the OpenWork integration.');
+	const body = (await response.json()) as { data?: { connections?: unknown[] } };
+	return { available: true, connected: (body.data?.connections?.length ?? 0) > 0 };
+}
+
+/** Start a device-code sign-in. The user confirms the code on any device; OpenCode polls. */
+async function openworkLogin() {
+	const location = new URLSearchParams({ 'location[directory]': await root() });
+	const body = await read(`${OPENWORK}/connect/oauth?${location}`, {
+		method: 'POST',
+		headers: { 'Content-Type': 'application/json' },
+		body: JSON.stringify({ methodID: 'code' })
+	});
+	const attempt = body.data as ObjectValue;
+	if (
+		typeof attempt?.attemptID !== 'string' ||
+		!ATTEMPT_ID.test(attempt.attemptID) ||
+		typeof attempt.url !== 'string' ||
+		!attempt.url.startsWith('https://')
+	)
+		error(502, 'OpenWork returned an unexpected sign-in.');
+	const time = attempt.time as { expires?: unknown } | undefined;
+	return {
+		attempt: attempt.attemptID,
+		url: attempt.url,
+		instructions: typeof attempt.instructions === 'string' ? attempt.instructions : '',
+		expires: typeof time?.expires === 'number' ? time.expires : undefined
+	};
+}
+
+/** Read a sign-in attempt. On completion, reload OpenCode so the OpenWork models load. */
+async function openworkAttempt(value: unknown) {
+	const attempt = id(value, ATTEMPT_ID);
+	const location = new URLSearchParams({ 'location[directory]': await root() });
+	const body = await read(`${OPENWORK}/connect/oauth/${attempt}?${location}`);
+	const state = body.data as { status?: unknown; message?: unknown } | undefined;
+	const status = typeof state?.status === 'string' ? state.status : 'failed';
+	if (status === 'complete')
+		await read('/api/location/reload', { method: 'POST' }).catch(() => undefined);
+	return { status, message: typeof state?.message === 'string' ? state.message : undefined };
 }
 
 /** Every Agent session, newest first, with whether it runs and how many answers it waits for. */
@@ -233,6 +291,9 @@ export const GET: RequestHandler = async ({ url, request }) => {
 	}
 	if (action === 'sessions') return json({ data: await sessions() }, NO_STORE);
 	if (action === 'models') return json(await models(), NO_STORE);
+	if (action === 'openwork') return json(await openworkStatus(), NO_STORE);
+	if (action === 'openworkAttempt')
+		return json(await openworkAttempt(url.searchParams.get('attempt')), NO_STORE);
 	const { base, info } = await agentSession(url.searchParams.get('session'));
 	if (action === 'snapshot') {
 		const [messages, permission, active, inbox] = await Promise.all([
@@ -302,6 +363,15 @@ export const POST: RequestHandler = async ({ request }) => {
 		error(400, 'Invalid chat request.');
 	}
 	if (!body || typeof body !== 'object' || Array.isArray(body)) error(400, 'Invalid chat request.');
+	if (body.action === 'openworkLogin') return json(await openworkLogin());
+	if (body.action === 'openworkCancel') {
+		const attempt = id(body.attempt, ATTEMPT_ID);
+		const location = new URLSearchParams({ 'location[directory]': await root() });
+		await read(`${OPENWORK}/connect/oauth/${attempt}?${location}`, { method: 'DELETE' }).catch(
+			() => undefined
+		);
+		return json({ ok: true });
+	}
 	if (body.action === 'create') {
 		const worksIn = validWorksIn(body.worksIn ?? []);
 		if (!worksIn) error(400, 'Choose up to 16 containers by name.');
