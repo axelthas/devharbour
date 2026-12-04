@@ -107,9 +107,11 @@ function readBody(request: IncomingMessage): Promise<string> {
 /** Create the listener. The caller decides the port and address. */
 export function createBrainServer(
 	settings: BrainSettings,
-	handle: (message: unknown) => Promise<JsonRpcResponse | null> = handleMcpMessage
+	handle: (message: unknown) => Promise<JsonRpcResponse | null> = handleMcpMessage,
+	registerGateway = true,
+	localOnly = false
 ): Server {
-	brainState.gateway = { publicUrl: settings.publicUrl };
+	if (registerGateway) brainState.gateway = { publicUrl: settings.publicUrl, localOnly };
 	let active = 0;
 	// Expired grants also end while nobody calls the endpoint or opens the dashboard.
 	const sweep = setInterval(() => pruneExpiredGrants(), 5000);
@@ -171,7 +173,7 @@ export function createBrainServer(
 	});
 	server.on('close', () => {
 		clearInterval(sweep);
-		brainState.gateway = undefined;
+		if (registerGateway) brainState.gateway = undefined;
 	});
 	return server;
 }

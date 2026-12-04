@@ -142,3 +142,55 @@ test('the listener marks the endpoint enabled only while it exists', async () =>
 	await new Promise((resolve) => server.close(resolve));
 	assert.equal(brain.access.brainStatus().enabled, false);
 });
+
+test('local AI listener uses an independent token and shares the grant-aware MCP server', async (t) => {
+	const external = await listen(t, async (message) => ({
+		jsonrpc: '2.0',
+		id: message.id,
+		result: {}
+	}));
+	const local = await brain.local.startLocalAiMcp(false);
+	t.after(() => local.close());
+	const url = new URL(local.url);
+	assert.equal(url.hostname, '127.0.0.1');
+	assert.equal(url.pathname, '/mcp');
+	assert.notEqual(local.token, TOKEN);
+	assert.equal(brain.state.brainState.gateway.localOnly, false);
+	assert.equal(
+		(
+			await post(
+				external,
+				{ jsonrpc: '2.0', id: 1, method: 'ping' },
+				{ Authorization: `Bearer ${local.token}` }
+			)
+		).status,
+		401
+	);
+	const body = {
+		jsonrpc: '2.0',
+		id: 2,
+		method: 'tools/call',
+		params: { name: 'list_targets', arguments: {} }
+	};
+	const noAuth = await post(url.origin, body, { Authorization: `Bearer ${TOKEN}` });
+	assert.equal(noAuth.status, 401);
+	const auth = await post(url.origin, body, { Authorization: `Bearer ${local.token}` });
+	assert.equal(auth.status, 200);
+	const result = await auth.json();
+	assert.deepEqual(result.result.structuredContent.targets, []);
+	await local.close();
+	assert.equal(brain.state.brainState.gateway.localOnly, false);
+});
+
+test('local AI listener enables grant controls without enabling an external endpoint', async () => {
+	const local = await brain.local.startLocalAiMcp(true);
+	try {
+		assert.equal(brain.state.brainState.gateway.localOnly, true);
+		assert.equal(brain.access.brainStatus().enabled, true);
+		assert.equal(brain.access.brainStatus().localOnly, true);
+		assert.equal(brain.access.brainStatus().publicUrl, undefined);
+	} finally {
+		await local.close();
+	}
+	assert.equal(brain.access.brainStatus().enabled, false);
+});

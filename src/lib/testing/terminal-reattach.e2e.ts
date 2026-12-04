@@ -111,10 +111,7 @@ async function assertUsableShell(page: Page, id: string, expectedPid?: string) {
 /** Let session reconciliation create viewers, then require each to attach while still hidden. */
 async function assertHiddenAttachments(page: Page, watch: AttachmentWatch, ids: string[]) {
 	for (const id of ids) await expect.poll(() => watch.ready.has(id)).toBe(true);
-	await expect(page.getByRole('button', { name: 'Toggle terminal drawer' })).toHaveAttribute(
-		'aria-expanded',
-		'false'
-	);
+	await expect(page.getByRole('heading', { name: 'Home' })).toBeVisible();
 	// Exercise stable attachment beyond the ready message and pending render/resize callbacks.
 	await page.waitForTimeout(500);
 	expect(watch.invalidResizes).toEqual([]);
@@ -134,7 +131,7 @@ test('reload reattaches hidden sessions without retry and preserves shell PIDs',
 		for (const id of ids) pids.push(await assertUsableShell(page, id));
 
 		const watch = watchAttachments(page);
-		await page.reload();
+		await page.goto('/');
 		await assertHiddenAttachments(page, watch, ids);
 		for (const [index, id] of ids.entries()) await assertUsableShell(page, id, pids[index]);
 		expect(watch.invalidResizes).toEqual([]);

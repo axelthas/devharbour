@@ -1,7 +1,7 @@
 /** Focused AI contracts with real files/Bash and mocked AI/process boundaries. */
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, mkdir, symlink, writeFile, readFile, rm } from 'node:fs/promises';
+import { mkdtemp, mkdir, symlink, writeFile, readFile, rm, stat } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { pathToFileURL } from 'node:url';
@@ -221,9 +221,14 @@ test('runtime has one server, shared credentials, attach-only PTYs and failure w
 			workspace: process.env.WORKSPACE_ROOT,
 			codePassword: process.env.OPENCODE_PASSWORD,
 			chamberPassword: process.env.OPENCHAMBER_UI_PASSWORD,
+			inline: process.env.OPENCODE_CONFIG_CONTENT,
 			fetch: globalThis.fetch
 		};
 		process.env.AI_ENABLED = '1';
+		process.env.OPENCODE_CONFIG_CONTENT = JSON.stringify({
+			model: 'fixture/model',
+			mcp: { servers: { other: { type: 'remote', url: 'https://example.test' } } }
+		});
 		process.env.WORKSPACE_ROOT = root;
 		process.env.OPENCODE_PASSWORD = 'fixture-operator-password';
 		process.env.OPENCHAMBER_UI_PASSWORD = 'fixture-legacy-password';
@@ -236,7 +241,8 @@ test('runtime has one server, shared credentials, attach-only PTYs and failure w
 		};
 		let handle;
 		try {
-			handle = runtime.startAi();
+			const localToken = 'test-token-'.repeat(5);
+			handle = runtime.startAi({ url: 'http://127.0.0.1:12345/mcp', token: localToken });
 			assert.equal(runtime.startAi(), null);
 			const deadline = Date.now() + 5000;
 			while (runtime.aiStatus().state === 'starting' && Date.now() < deadline)
@@ -244,6 +250,21 @@ test('runtime has one server, shared credentials, attach-only PTYs and failure w
 			assert.equal(runtime.aiStatus().state, 'ready');
 			assert.equal(calls.spawns.length, 2);
 			const [code, chamber] = calls.spawns;
+			const configured = JSON.parse(code.options.env.OPENCODE_CONFIG_CONTENT);
+			assert.equal(configured.model, 'fixture/model');
+			assert.ok(configured.mcp.servers.other);
+			const server = configured.mcp.servers.devharbour;
+			assert.equal(server.url, 'http://127.0.0.1:12345/mcp');
+			assert.equal(server.oauth, false);
+			assert.equal(server.protocol, 'legacy');
+			assert.equal(server.codemode, false);
+			assert.ok(!code.options.env.OPENCODE_CONFIG_CONTENT.includes(localToken));
+			const match = /^Bearer \{file:(.*)\}$/.exec(server.headers.Authorization);
+			assert.ok(match);
+			assert.equal(await readFile(match[1], 'utf8'), localToken);
+			assert.equal((await stat(match[1])).mode & 0o777, 0o600);
+			assert.ok(!JSON.stringify(chamber.options.env).includes(localToken));
+
 			assert.equal(code.args[0], 'serve');
 			assert.ok(!code.args.includes('--service'));
 			assert.equal(chamber.options.env.OPENCODE_HOST, `http://127.0.0.1:${code.args.at(-1)}`);
@@ -285,10 +306,14 @@ test('runtime has one server, shared credentials, attach-only PTYs and failure w
 			await new Promise((resolve) => setTimeout(resolve, 10));
 			await assert.rejects(runtime.openAi({ ...request, launch: 'after-failure' }), /not ready/);
 			assert.equal(calls.spawns.length, 2);
+			await handle.close();
+			await assert.rejects(readFile(match[1], 'utf8'), { code: 'ENOENT' });
 		} finally {
 			await handle?.close();
 			delete globalThis.__dashboardAi;
 			globalThis.fetch = previous.fetch;
+			if (previous.inline === undefined) delete process.env.OPENCODE_CONFIG_CONTENT;
+			else process.env.OPENCODE_CONFIG_CONTENT = previous.inline;
 			if (previous.enabled === undefined) delete process.env.AI_ENABLED;
 			else process.env.AI_ENABLED = previous.enabled;
 			if (previous.workspace === undefined) delete process.env.WORKSPACE_ROOT;

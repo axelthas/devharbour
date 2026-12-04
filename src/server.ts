@@ -17,6 +17,7 @@ import { startTailscaleServices, tailscaleSettings } from './lib/server/tailscal
 import { installShutdown } from './lib/server/shutdown.js';
 import { startAi, inspectAi } from './lib/server/aiRuntime.js';
 import { createBrainServer } from './lib/server/brain/gateway.js';
+import { startLocalAiMcp } from './lib/server/brain/local.js';
 import { stopAllExecutions } from './lib/server/brain/executions.js';
 import {
 	prepareBrain,
@@ -62,7 +63,8 @@ const tailscaleRuntime =
 					)
 			})
 		: null;
-const ai = startAi();
+let ai: ReturnType<typeof startAi> = null;
+let localAiMcp: Awaited<ReturnType<typeof startLocalAiMcp>> | null = null;
 // @ts-expect-error: build output, types not available at source time
 const { handler } = await import('./handler.js');
 const serviceGateway = tailscale ? null : createRuntimeServiceGateway(`http://localhost:${PORT}`);
@@ -101,11 +103,19 @@ async function closeResources() {
 		try {
 			await tailscaleRuntime?.close();
 		} finally {
-			await ai?.close();
+			try {
+				await ai?.close();
+			} finally {
+				await localAiMcp?.close();
+			}
 		}
 	}
 }
 try {
+	if (process.env.AI_ENABLED === '1') {
+		localAiMcp = await startLocalAiMcp(!brain);
+		ai = startAi(localAiMcp);
+	}
 	if (brain && brainServer) {
 		await new Promise<void>((resolve, reject) => {
 			brainServer.once('error', reject);

@@ -17,7 +17,13 @@
 		Boxes
 	} from 'lucide-svelte';
 	import { onDestroy, untrack } from 'svelte';
-	import { errorMessage, requestJson, RequestError as RequestFailure } from '$lib/requests';
+	import { useNotices } from '$lib/notices.svelte';
+	import {
+		errorMessage,
+		requestJson,
+		RequestError as RequestFailure,
+		SESSION_EXPIRED
+	} from '$lib/requests';
 	import RequestError from './RequestError.svelte';
 	import { SvelteMap, SvelteSet } from 'svelte/reactivity';
 	import { generateId } from '$lib/index';
@@ -99,6 +105,7 @@
 	let checkoutInProgress = $state<string | null>(null);
 	let startingRepos = $state<Set<string>>(new Set());
 	let refreshError = $state('');
+	const notices = useNotices();
 	let operationErrors = $state<Record<string, string>>({});
 	const pendingOperations = new SvelteSet<string>();
 	let refreshCount = 0;
@@ -127,7 +134,7 @@
 		};
 	});
 
-	/** Catch event-handler failures and keep the error next to its workspace or repository. */
+	/** Report action outcomes once; keep authentication recovery next to its action. */
 	async function operate(key: string, work: () => Promise<void>) {
 		if (pendingOperations.has(key)) return;
 		pendingOperations.add(key);
@@ -135,7 +142,12 @@
 		try {
 			await work();
 		} catch (cause) {
-			if (!disposed) operationErrors[key] = errorMessage(cause);
+			if (!disposed) {
+				const message = errorMessage(cause);
+				if (notices && !message.includes(SESSION_EXPIRED))
+					notices.record(message, 'Local workspace action failed', true);
+				else operationErrors[key] = message;
+			}
 		} finally {
 			pendingOperations.delete(key);
 		}

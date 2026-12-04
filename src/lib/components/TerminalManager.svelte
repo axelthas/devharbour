@@ -11,6 +11,7 @@
 		BrainCircuit
 	} from 'lucide-svelte';
 	import { SvelteMap, SvelteSet } from 'svelte/reactivity';
+	import RequestError from './RequestError.svelte';
 	import TerminalTab from './TerminalTab.svelte';
 	import BrainTerminalTab from './BrainTerminalTab.svelte';
 	import TerminalEngineSwitcher from './TerminalEngineSwitcher.svelte';
@@ -35,6 +36,7 @@
 	}
 	interface Props {
 		inline?: boolean;
+		app?: boolean;
 		open: boolean;
 		sessions: TerminalSessionState[];
 		activeId: string | null;
@@ -46,6 +48,7 @@
 	}
 	let {
 		inline = false,
+		app = false,
 		open,
 		sessions,
 		activeId,
@@ -174,6 +177,7 @@
 	let closeError = $state('');
 	let stopDrag = () => {};
 	const closingIds = new SvelteSet<string>();
+	const shellViews = $state<Record<string, { focus: () => void } | undefined>>({});
 
 	function addGenericShell() {
 		const id = generateId();
@@ -246,14 +250,16 @@
 </script>
 
 <div
-	class="{inline && !maximized
-		? 'relative shrink-0'
-		: 'fixed right-0 bottom-0 left-0'} z-40 flex flex-col border-t border-[#4c566a] bg-[#2e3440] {dragging
+	class="{app
+		? 'relative h-full'
+		: inline && !maximized
+			? 'relative shrink-0'
+			: 'fixed right-0 bottom-0 left-0'} z-40 flex flex-col border-t border-[#4c566a] bg-[#2e3440] {dragging
 		? ''
 		: 'transition-all duration-300'}"
-	style:height={open ? (maximized ? '100vh' : `${height}px`) : '2.5rem'}
+	style:height={app ? undefined : open ? (maximized ? '100vh' : `${height}px`) : '2.5rem'}
 >
-	{#if open && !maximized}
+	{#if !app && open && !maximized}
 		<!-- svelte-ignore a11y_no_static_element_interactions -->
 		<div
 			class="absolute top-0 right-0 left-0 z-50 h-1.5 cursor-ns-resize"
@@ -279,6 +285,7 @@
 					aria-controls={`terminal-pane-${session.id}`}
 					class="flex items-center gap-1.5 px-3 py-1 text-xs font-medium"
 					onclick={() => {
+						if (open && activeId === session.id) shellViews[session.id]?.focus();
 						onSetActive(session.id);
 						if (!open) onToggle();
 					}}
@@ -361,7 +368,7 @@
 				onSelect={(engine) => switchEngine(shellId, engine)}
 			/>
 		{/if}
-		{#if open}
+		{#if open && !app}
 			<button
 				onclick={() => (maximized = !maximized)}
 				class="p-1 text-[#d8dee9]/60"
@@ -370,16 +377,20 @@
 				>{#if maximized}<Minimize2 size={14} />{:else}<Maximize2 size={14} />{/if}</button
 			>
 		{/if}
-		<button
-			onclick={onToggle}
-			class="p-1 text-[#d8dee9]/60"
-			type="button"
-			aria-label="Toggle terminal drawer"
-			aria-expanded={open}
-			>{#if open}<ChevronDown size={16} />{:else}<ChevronUp size={16} />{/if}</button
-		>
+		{#if !app}
+			<button
+				onclick={onToggle}
+				class="p-1 text-[#d8dee9]/60"
+				type="button"
+				aria-label="Toggle terminal drawer"
+				aria-expanded={open}
+				>{#if open}<ChevronDown size={16} />{:else}<ChevronUp size={16} />{/if}</button
+			>
+		{/if}
 	</div>
-	{#if closeError}<p role="alert" class="text-xs text-[#bf616a]">{closeError}</p>{/if}
+	<div class="dark px-2 text-[#eceff4]">
+		<RequestError message={closeError} source="Terminal" />
+	</div>
 	<div class="relative min-h-0 flex-1 overflow-hidden" hidden={!open}>
 		{#each sessions as session (session.id)}
 			<div
@@ -392,6 +403,7 @@
 				inert={!open || activeId !== session.id}
 			>
 				<TerminalTab
+					bind:this={shellViews[session.id]}
 					sessionId={session.id}
 					name={session.name}
 					command={session.command}

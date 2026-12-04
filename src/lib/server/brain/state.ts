@@ -132,7 +132,7 @@ interface BrainState {
 	executions: Map<string, BrainExecution>;
 	audit: BrainAuditEntry[];
 	/** Set while the MCP listener runs in this process */
-	gateway?: { publicUrl?: string };
+	gateway?: { publicUrl?: string; localOnly?: boolean };
 	/** Test override for the Docker client */
 	docker?: Dockerode;
 }

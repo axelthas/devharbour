@@ -201,6 +201,8 @@ export interface BrainStatus {
 	enabled: boolean;
 	/** Externally reachable MCP URL, from BRAIN_MCP_PUBLIC_URL */
 	publicUrl?: string;
+	/** Only the private built-in OpenCode listener is running. */
+	localOnly?: boolean;
 	grants: BrainGrantView[];
 	executions: BrainExecutionView[];
 	audit: BrainAuditEntry[];

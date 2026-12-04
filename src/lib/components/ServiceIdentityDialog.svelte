@@ -1,4 +1,5 @@
 <script lang="ts">
+	import RequestError from './RequestError.svelte';
 	import { isAppContainer } from '$lib/devcontainerIdentity';
 	import { onMount } from 'svelte';
 	import { resolve } from '$app/paths';
@@ -31,6 +32,7 @@
 	let dialog: HTMLDialogElement;
 	let busy = $state(false);
 	let failure = $state('');
+	let pathError = $state(false);
 	const uid = $props.id();
 	const preview = $derived(serviceGraphic(port, { ...settings, source: 'yours' }));
 	const Icon = $derived(preview.icon);
@@ -51,6 +53,10 @@
 	/** Save the current values or remove the local layer without touching project files. */
 	async function persist(method: 'PUT' | 'DELETE') {
 		if (busy) return;
+		if (method === 'PUT' && settings.protocol !== 'off' && !settings.path.startsWith('/')) {
+			pathError = true;
+			return;
+		}
 		busy = true;
 		failure = '';
 		try {
@@ -132,10 +138,19 @@
 					required
 					maxlength="512"
 					bind:value={settings.path}
+					oninput={() => (pathError = false)}
+					aria-invalid={pathError}
+					aria-describedby={pathError ? `${uid}-path-error` : undefined}
 					placeholder="/"
 					class="rounded-md bg-transparent"
-				/></label
-			>
+				/>
+				{#if pathError}<span
+						id={`${uid}-path-error`}
+						role="alert"
+						class="font-normal text-[#963c46] dark:text-[#e3969e]"
+						>Start the path with /, for example /ui/.</span
+					>{/if}
+			</label>
 			<label class="grid gap-1 text-sm font-semibold"
 				>Open by default<select bind:value={settings.launch} class="rounded-md dark:bg-[#3b4252]"
 					><option value="viewer">Prefer DevHarbour</option><option value="direct"
@@ -153,7 +168,7 @@
 			Saved on this DevHarbour instance. Container rebuilds keep this setting when the service
 			identity stays the same.
 		</p>
-		{#if failure}<p role="alert" class="text-sm text-red-700 dark:text-red-300">{failure}</p>{/if}
+		<RequestError message={failure} source="Service settings" />
 		<div class="flex flex-wrap justify-end gap-2 text-sm">
 			{#if initial?.source === 'yours'}<button
 					type="button"

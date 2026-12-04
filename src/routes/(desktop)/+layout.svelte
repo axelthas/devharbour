@@ -24,6 +24,8 @@
 		PinOff
 	} from 'lucide-svelte';
 	import { resolve } from '$app/paths';
+	import { Bot, ListChecks } from 'lucide-svelte';
+	import AgentApp from '$lib/components/AgentApp.svelte';
 	import { goto } from '$app/navigation';
 	import { page } from '$app/state';
 	import {
@@ -71,6 +73,8 @@
 		readDockWidth
 	} from '$lib/dockWidth';
 	import RequestError from '$lib/components/RequestError.svelte';
+	import Problems from '$lib/components/Problems.svelte';
+	import { provideNotices } from '$lib/notices.svelte';
 	import NetworkDrawer from '$lib/components/NetworkDrawer.svelte';
 	import BrainPane from '$lib/components/BrainPane.svelte';
 	import {
@@ -115,11 +119,21 @@
 	let containers = $state<ContainerData[]>(untrack(() => data.containers));
 	let workspaces = $state<LocalWorkspaceData[]>(untrack(() => data.workspaces));
 	let dark = $state(true);
+	provideNotices();
 	const dock = new AppDock();
 	const selected = $derived(dockService(page.params.serviceRef, page.params.port));
 	const appRoute = $derived(page.route.id === '/(desktop)/apps/[serviceRef]/[port]');
 	const terminalRoute = $derived(page.route.id === '/(desktop)/containers/[id]/[app]');
-	const inApp = $derived(appRoute || terminalRoute);
+	const localTerminalRoute = $derived(page.route.id === '/(desktop)/apps/devharbour/terminal');
+	const activityRoute = $derived(page.route.id === '/(desktop)/apps/devharbour/activity');
+	const agentRoute = $derived(page.route.id === '/(desktop)/apps/devharbour/agent');
+	let agentOpened = $state(false);
+	$effect(() => {
+		if (agentRoute) agentOpened = true;
+	});
+	const inApp = $derived(
+		appRoute || terminalRoute || localTerminalRoute || activityRoute || agentRoute
+	);
 	const terminalContainer = $derived(
 		terminalRoute
 			? containers.find(
@@ -629,17 +643,24 @@
 	// Terminal manager state
 	const WORKSPACE_ROOT = $derived(data.workspaceRoot);
 
-	let terminalOpen = $state(false);
 	let terminalSessions = $state<TerminalSession[]>([]);
 	let activeTerminalId = $state<string | null>(null);
 	let terminalRevision = 0;
 	let terminalPoll = 0;
 	const closedTerminalIds = new SvelteSet<string>();
 
+	/** Select a session without disconnecting the other terminal viewers. */
 	function openTerminalWith(id: string) {
-		terminalOpen = true;
 		activeTerminalId = id;
+		if (!localTerminalRoute) void goto(resolve('/apps/devharbour/terminal'));
 	}
+
+	$effect(() => {
+		if (localTerminalRoute && !activeTerminalId) {
+			const id = terminalSessions.at(-1)?.id ?? firstBrainTabId();
+			if (id) activeTerminalId = id;
+		}
+	});
 	// "Open in terminal" in the Brain pane shows that command's tab. No tab opens otherwise.
 	brainAccess.revealHandler = (executionId) => openTerminalWith(brainTabId(executionId));
 	// A Brain chip on a container row shows that container's group in the Brain pane.
@@ -748,7 +769,6 @@
 		if (activeTerminalId === id) {
 			activeTerminalId = terminalSessions[terminalSessions.length - 1]?.id ?? firstBrainTabId();
 		}
-		if (terminalSessions.length === 0 && brainAccess.tabs.length === 0) terminalOpen = false;
 	}
 
 	async function closeTerminalSession(id: string) {
@@ -788,7 +808,9 @@
 		if (poll !== terminalPoll || revision !== terminalRevision) return;
 		// App terminals own their viewers in the main area, never in the drawer.
 		const appSessionIds = appTerminalSessionIds(sessionStorage);
-		serverSessions = serverSessions.filter((session) => !appSessionIds.has(session.id));
+		serverSessions = serverSessions.filter(
+			(session) => !appSessionIds.has(session.id) && !session.id.startsWith('ai-dha-')
+		);
 		const serverIds = new SvelteSet(serverSessions.map((s) => s.id));
 		const localIds = new SvelteSet(terminalSessions.map((s) => s.id));
 
@@ -812,7 +834,6 @@
 			) {
 				activeTerminalId = terminalSessions[terminalSessions.length - 1]?.id ?? firstBrainTabId();
 			}
-			if (terminalSessions.length === 0 && brainAccess.tabs.length === 0) terminalOpen = false;
 		}
 	}
 
@@ -836,7 +857,7 @@
 </script>
 
 <div class={dark ? 'dark' : ''}>
-	{@render children()}
+	{#if !activityRoute}{@render children()}{/if}
 	<div
 		class="flex h-dvh flex-col overflow-hidden bg-[#eceff4] font-sans text-[#2e3440] dark:bg-[#2e3440] dark:text-[#d8dee9]"
 	>
@@ -869,6 +890,36 @@
 					><House size={19} />{#if dockExpanded}<span>Home</span>{/if}</a
 				>
 				<div class="min-h-0 flex-1 overflow-auto">
+					<div class="dock-group space-y-1 border-t border-[#d8dee9] py-2 dark:border-[#434c5e]">
+						{#if dockExpanded}<p class="dock-section-label px-2">DevHarbour apps</p>{/if}
+						<a
+							href={resolve('/apps/devharbour/terminal')}
+							class="dock-control"
+							class:dock-app={dockExpanded}
+							aria-current={localTerminalRoute ? 'page' : undefined}
+							title="Terminal in the DevHarbour container"
+							aria-label="DevHarbour Terminal"
+							><Terminal size={17} />{#if dockExpanded}<span>Terminal</span>{/if}</a
+						>
+						<a
+							href={resolve('/apps/devharbour/agent')}
+							class="dock-control"
+							class:dock-app={dockExpanded}
+							aria-current={agentRoute ? 'page' : undefined}
+							title="Agent"
+							aria-label="Agent"
+							><Bot size={17} />{#if dockExpanded}<span>Agent</span>{/if}</a
+						>
+						<a
+							href={resolve('/apps/devharbour/activity')}
+							class="dock-control"
+							class:dock-app={dockExpanded}
+							aria-current={activityRoute ? 'page' : undefined}
+							title="Activity"
+							aria-label="Activity"
+							><ListChecks size={17} />{#if dockExpanded}<span>Activity</span>{/if}</a
+						>
+					</div>
 					{#each dockGroups as [key, group] (key)}
 						{#if group.promoted && key === firstPromotedKey && dockExpanded}<p
 								class="dock-section-label"
@@ -993,16 +1044,7 @@
 								: ''}">{brainAccess.status?.grants.length ?? 0}</span
 						>{/if}
 				</button>
-				<button
-					type="button"
-					class="dock-control"
-					aria-label="Toggle terminals"
-					title="Terminals"
-					aria-pressed={terminalOpen}
-					onclick={() => (terminalOpen = !terminalOpen)}
-				>
-					<Terminal size={19} />{#if dockExpanded}<span>Terminals</span>{/if}
-				</button>
+
 				{#if dockExpanded}
 					<!-- A WAI-ARIA window splitter: drag it, or focus it and use the arrows and Home. -->
 					<!-- svelte-ignore a11y_no_noninteractive_tabindex, a11y_no_noninteractive_element_interactions -->
@@ -1040,6 +1082,29 @@
 								{selectedContainer?.projectName ?? 'Unavailable'} · {selected.port}
 							</p>
 						</div>
+					{:else if agentRoute}
+						<Bot size={19} />
+						<div class="min-w-0">
+							<h1 class="font-semibold">Agent</h1>
+							<p class="text-xs opacity-70">OpenCode in this instance</p>
+						</div>
+					{:else if activityRoute}
+						<ListChecks size={19} />
+						<div class="min-w-0">
+							<h1 class="font-semibold">Activity</h1>
+							<p class="text-xs opacity-70">Build, bootstrap, and Compose runs</p>
+						</div>
+					{:else if localTerminalRoute}
+						<Terminal size={19} />
+						<div class="min-w-0">
+							<h1 class="font-semibold">DevHarbour Terminal</h1>
+							<p class="text-xs opacity-70">Local to the DevHarbour container</p>
+						</div>
+						<span
+							title="Local shells can control Docker on this host"
+							class="rounded-full bg-[#ebcb8b]/35 px-2 py-1 text-xs dark:text-[#ebcb8b]"
+							>Docker host access</span
+						>
 					{:else if terminalRoute}
 						<Terminal size={19} />
 						<div class="min-w-0">
@@ -1137,6 +1202,7 @@
 							aria-label="Settings"
 							title="Settings"><Settings size={18} /></a
 						>
+						<Problems />
 						<form method="POST" action="/logout">
 							<button type="submit" class="dock-action" aria-label="Sign out" title="Sign out"
 								><LogOut size={18} /></button
@@ -1159,17 +1225,24 @@
 									<div>
 										<RequestError
 											message={containerError}
+											source="Containers"
 											onRetry={() => void refreshContainers().catch(() => {})}
 										/>
 										<RequestError
 											message={workspaceError}
+											source="Local workspaces"
 											onRetry={() => void refreshWorkspaces().catch(() => {})}
 										/>
 										<RequestError
 											message={terminalError}
+											source="Terminals"
 											onRetry={() => void refreshTerminalSessions()}
 										/>
-										<RequestError message={networkError} onRetry={() => void refreshNetworks()} />
+										<RequestError
+											message={networkError}
+											source="Networks"
+											onRetry={() => void refreshNetworks()}
+										/>
 									</div>
 								{/if}
 								<RequestError
@@ -1367,6 +1440,33 @@
 											: 'invisible'}"
 									></iframe>
 								{/each}
+								<div
+									class="absolute inset-0 {localTerminalRoute
+										? 'pointer-events-auto'
+										: 'invisible'}"
+									inert={!localTerminalRoute}
+								>
+									<TerminalManager
+										app
+										open={localTerminalRoute}
+										sessions={terminalSessions}
+										activeId={activeTerminalId}
+										workspaceRoot={WORKSPACE_ROOT}
+										onToggle={() => {}}
+										onAddSession={addTerminalSession}
+										onCloseSession={closeTerminalSession}
+										onSetActive={(id) => (activeTerminalId = id)}
+									/>
+								</div>
+								{#if activityRoute}<div class="pointer-events-auto absolute inset-0">
+										{@render children()}
+									</div>{/if}
+								{#if agentRoute || agentOpened}<div
+										class="absolute inset-0 {agentRoute ? 'pointer-events-auto' : 'invisible'}"
+										inert={!agentRoute}
+									>
+										<AgentApp workspaceRoot={WORKSPACE_ROOT} visible={agentRoute} />
+									</div>{/if}
 								<AppTerminals
 									{containers}
 									container={terminalContainer}
@@ -1472,19 +1572,6 @@
 			networksError={networkError}
 			onClose={() => (networkTarget = null)}
 			onConnected={handleNetworkConnected}
-		/>
-
-		<!-- Terminal Drawer -->
-		<TerminalManager
-			inline
-			open={terminalOpen}
-			sessions={terminalSessions}
-			activeId={activeTerminalId}
-			workspaceRoot={WORKSPACE_ROOT}
-			onToggle={() => (terminalOpen = !terminalOpen)}
-			onAddSession={addTerminalSession}
-			onCloseSession={closeTerminalSession}
-			onSetActive={(id) => (activeTerminalId = id)}
 		/>
 	</div>
 </div>

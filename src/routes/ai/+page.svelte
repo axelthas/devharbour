@@ -7,6 +7,7 @@
 	import TerminalTab from '$lib/components/TerminalTab.svelte';
 	import TerminalManager from '$lib/components/TerminalManager.svelte';
 	import type { TerminalSession } from '$lib/types';
+	import { OPENCODE_TUI_ENGINE } from '$lib/terminalView';
 	import type { PageData } from './$types';
 
 	let { data }: { data: PageData } = $props();
@@ -124,7 +125,12 @@
 		/>
 		{#if terminalId}
 			<div class="min-h-0 flex-1 bg-[#2e3440] p-2">
-				<TerminalTab sessionId={terminalId} active={true} focusOnActivate={true} />
+				<TerminalTab
+					sessionId={terminalId}
+					engine={OPENCODE_TUI_ENGINE}
+					active={true}
+					focusOnActivate={true}
+				/>
 			</div>
 		{:else if data.viewer}
 			<section
