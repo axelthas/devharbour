@@ -219,8 +219,8 @@ test('restarts an exited terminal, opens more tabs and reattaches after a reload
 			timeout: 15000
 		});
 		expect(postCount()).toBe(3);
-		// App sessions stay out of the bottom drawer.
-		await page.getByRole('button', { name: 'Toggle terminals' }).click();
+		// Container app sessions stay out of the local Terminal app.
+		await page.getByRole('link', { name: 'DevHarbour Terminal' }).click();
 		await expect(page.locator('[data-terminal-tab]')).toHaveCount(0);
 	} finally {
 		// Leave the app first: an open Terminal app restarts every shell that the cleanup ends.

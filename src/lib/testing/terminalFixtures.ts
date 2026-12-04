@@ -11,6 +11,8 @@ export async function loginTerminalTest(page: Page): Promise<void> {
 
 /** Use a real pointer click; forced clicks would conceal overlapping pane regressions. */
 export async function selectTerminal(page: Page, id: string): Promise<void> {
+	if (!new URL(page.url()).pathname.endsWith('/apps/devharbour/terminal'))
+		await page.getByRole('link', { name: 'DevHarbour Terminal' }).click();
 	await page.locator(`[data-terminal-tab="${id}"]`).click();
 	await expect(page.locator(`[data-terminal-pane="${id}"] .xterm-helper-textarea`)).toBeFocused();
 }

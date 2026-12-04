@@ -54,7 +54,7 @@ are simulated. The requirements below govern production behavior.
   grant if one exists. Without a match, do not imply access to that container.
   When it is off, keep the operator's selection. On narrower desktop screens,
   the pane can overlay the service rather than squeezing it out of view.
-- Switching apps, hiding the Brain pane, and collapsing the terminal drawer
+- Switching apps and hiding the Brain pane
   must not stop commands, close a shell, or change who controls its input.
   **Open shell** must reveal the existing shell tab. Explicit stop and revoke
   keep the semantics in [Brain shell access](../feature_brain_access/feature_specification_brain_access.md).
@@ -115,3 +115,45 @@ The [desktop shell browser checks](../../src/lib/testing/app-dock.e2e.ts) use di
   reveal the shell from activity. Verify the same connection, controller and
   grant. Verify logout removes the frame and that the mobile and standalone
   viewer flows still work.
+
+## Request failures and Problems
+
+The shell must distinguish an ongoing condition from the result of an action.
+A request failure shown in context must offer the applicable recovery action
+and let the operator dismiss the presentation. It must disappear when the
+request recovers. An expired session must link to sign-in instead of offering
+Retry. A failed write with an uncertain outcome must not be retried implicitly.
+
+The desktop toolbar must provide a Problems list for request failures recorded
+by its views. Dismissing a notice must not clear its history. The list must keep
+at most 50 entries in memory and provide an explicit Clear action. It must not
+persist to disk or record terminal output or request headers.
+Local workspace action failures must appear as dismissible toasts, without
+automatically retrying writes. The service editor must show an invalid Start
+path at its field and clear the validation message when the operator edits it.
+
+## DevHarbour Terminal
+
+The dock must provide a built-in Terminal at `/apps/devharbour/terminal`. It
+opens in the main area and is independent of the state of other containers.
+The header must identify that the shell runs in the DevHarbour container and
+has Docker host access. The work directory for a new shell is the configured
+workspace root. Opening an existing local workspace shell must select its tab
+in this app without changing its working directory. Navigating away must not
+stop the shell. A Brain terminal selected from the Brain pane must still open
+and keep its existing input-handoff controls; the terminal tabs are hosted in
+the main area, not in a bottom drawer.
+
+## Activity
+
+The built-in Activity app must list current and retained bootstrap, devcontainer
+build, and Compose runs, newest first. The app must show state and time, and link
+to retained logs where available. Live and completed actions remain available in
+their source views. Leaving Activity must not cancel a run.
+
+## Agent
+
+The Agent app must offer an explicit OpenCode TUI launch inside the main area.
+It must reuse the existing authenticated AI launch API and persistent terminal.
+Opening the app must not grant MCP access or expose the OpenCode credential.
+Navigating away must not stop the OpenCode session.

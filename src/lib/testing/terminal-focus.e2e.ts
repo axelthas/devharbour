@@ -4,6 +4,7 @@ import { loginTerminalTest, selectTerminal, terminalMarker } from './terminalFix
 
 test('three terminal panes remain independently usable', async ({ page }) => {
 	await loginTerminalTest(page);
+	await page.getByRole('link', { name: 'DevHarbour Terminal' }).click();
 	const ids: string[] = [];
 	for (let index = 0; index < 3; index++) {
 		await page.getByRole('button', { name: 'New shell', exact: true }).click();
@@ -17,10 +18,9 @@ test('three terminal panes remain independently usable', async ({ page }) => {
 		await expect(pane.locator('.xterm-helper-textarea')).toBeFocused();
 		await terminalMarker(page, id, `terminal-${index}-ok`);
 	}
-	await page.getByRole('button', { name: 'Toggle terminal drawer' }).click();
-	await page.getByRole('button', { name: 'Toggle terminal drawer' }).click();
+	await page.getByRole('link', { name: 'Home' }).click();
+	await expect(page.getByRole('heading', { name: 'Home' })).toBeVisible();
 	await selectTerminal(page, ids[0]);
-	await page.getByRole('button', { name: 'Maximize terminal' }).click();
-	await page.getByRole('button', { name: 'Restore terminal' }).click();
+	await terminalMarker(page, ids[0], 'terminal-returned-ok');
 	await selectTerminal(page, ids[1]);
 });
