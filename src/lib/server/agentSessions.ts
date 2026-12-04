@@ -44,9 +44,11 @@ export function sessionAllowable(action: unknown): action is string {
 /** Validate a Works in list: unique Docker container names, at most MAX_WORKS_IN. */
 export function validWorksIn(value: unknown): string[] | undefined {
 	if (!Array.isArray(value) || value.length > MAX_WORKS_IN) return undefined;
-	if (!value.every((name) => typeof name === 'string' && CONTAINER_NAME.test(name)))
-		return undefined;
-	return [...new Set(value as string[])];
+	if (!value.every((name) => typeof name === 'string')) return undefined;
+	// Docker reports names with a leading slash; store the bare name that grants use.
+	const names = (value as string[]).map((name) => name.replace(/^\/+/, ''));
+	if (!names.every((name) => CONTAINER_NAME.test(name))) return undefined;
+	return [...new Set(names)];
 }
 
 /** The metadata that marks a session as an Agent session. OpenCode stores it opaquely. */

@@ -325,3 +325,13 @@ test('runtime has one server, shared credentials, attach-only PTYs and failure w
 		}
 	});
 });
+
+test('Works in accepts Docker names with a leading slash and stores the bare name', async () => {
+	const { validWorksIn } = await import('../../src/lib/server/agentSessions.ts');
+	assert.deepEqual(validWorksIn(['/polaris-ice-atm1', 'stupefied_moore', '/stupefied_moore']), [
+		'polaris-ice-atm1',
+		'stupefied_moore'
+	]);
+	assert.equal(validWorksIn(['/bad name']), undefined);
+	assert.equal(validWorksIn(['../etc']), undefined);
+});

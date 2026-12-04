@@ -42,9 +42,11 @@
 	const options = $derived<AgentContainer[]>(
 		running.map((c) => {
 			const grant = access?.grantFor(c.id);
+			// Docker reports names with a leading slash; Works in and grants use the bare name.
+			const name = c.name.replace(/^\/+/, '');
 			return {
-				name: c.name,
-				label: c.projectName || c.name,
+				name,
+				label: c.projectName || name,
 				left: grant && access ? formatRemaining(grant.expiresAt, access.now) : undefined
 			};
 		})
@@ -86,7 +88,7 @@
 	}
 	/** Open the grant review for one container by name. */
 	function grant(name: string) {
-		granting = running.find((c) => c.name === name);
+		granting = running.find((c) => c.name.replace(/^\/+/, '') === name);
 	}
 	/** Change Works in of the open session, or of the session that the first send creates. */
 	async function changeWorksIn(names: string[]) {
