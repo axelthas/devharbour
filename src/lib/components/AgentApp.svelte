@@ -5,13 +5,7 @@
 -->
 <script lang="ts">
 	import { onMount } from 'svelte';
-	import {
-		ChartColumn,
-		FolderClosed,
-		MessageSquare,
-		PanelLeftOpen,
-		SquareTerminal
-	} from 'lucide-svelte';
+	import { ChartColumn, MessageSquare, PanelLeftOpen, SquareTerminal } from 'lucide-svelte';
 	import type { ContainerData } from '$lib/types';
 	import { TOOL_DEFAULTS, usd, type AgentContainer, type AgentSession } from '$lib/chatTypes';
 	import { formatRemaining, useBrainAccess } from '$lib/brainAccess.svelte';
@@ -226,12 +220,6 @@
 					{current ? current.title || 'New session' : 'New session'}
 				</button>
 			{/if}
-			<span
-				class="hidden shrink-0 items-center gap-1.5 text-sm opacity-70 xl:flex"
-				title="Each session starts in its own empty folder in the AI volume. It reaches code only through Works in."
-			>
-				<FolderClosed size={14} />Empty scratch folder
-			</span>
 			<div class="flex-1"></div>
 			{#if current && mode === 'chat'}
 				<AgentWorksIn

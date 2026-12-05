@@ -97,7 +97,7 @@ test('OpenChamber source integration refuses unreviewed upstream files', () => {
 	assert.throws(() => patchSource('../unexpected.ts', ''), /Unsupported/);
 });
 
-test('state script retains data and credentials across home recreation and normalizes versions', async () => {
+test('AI state retains chats, artifacts, settings, auth and the installed binary across home recreation', async () => {
 	await temporary(async (root) => {
 		const state = join(root, 'state');
 		const home = join(root, 'home');
@@ -125,13 +125,33 @@ test('state script retains data and credentials across home recreation and norma
 		};
 		const run = (command) =>
 			spawnSync('bash', [script, 'sh', '-c', command], { env, encoding: 'utf8' });
-		const first = run('printf conversation > "$OPENCODE_DB"');
+		const first = run(`
+			set -e
+			printf conversation > "$OPENCODE_DB"
+			printf settings > "$HOME/.config/opencode/opencode.json"
+			printf credentials > "$XDG_DATA_HOME/opencode/auth.json"
+			mkdir -p "$TEST_STATE/agent/session/artifacts/example"
+			printf prototype > "$TEST_STATE/agent/session/artifacts/example/index.html"
+		`);
 		assert.equal(first.status, 0, first.stderr);
+		// Recreate the container home and offer a newer image seed without touching the volume.
 		await rm(home, { recursive: true });
 		await mkdir(home);
-		const second = run('cat "$OPENCODE_DB"');
+		await writeFile(seed, '#!/bin/sh\nprintf "OpenCode v2.4.4\\n"\n');
+		const second = run(`
+			set -e
+			for file in "$OPENCODE_DB" "$XDG_CONFIG_HOME/opencode/opencode.json" \
+				"$HOME/.local/share/opencode/auth.json" "$TEST_STATE/agent/session/artifacts/example/index.html"; do
+				cat "$file"
+				printf '\n'
+			done
+			"$HOME/.opencode/bin/opencode" --version
+		`);
 		assert.equal(second.status, 0, second.stderr);
-		assert.equal(second.stdout, 'conversation');
+		assert.equal(
+			second.stdout,
+			'conversation\nsettings\ncredentials\nprototype\nOpenCode v2.3.0\n'
+		);
 		// Use a real Node child to verify descriptor 9 remains locked across exec.
 		const child = spawn(
 			'bash',

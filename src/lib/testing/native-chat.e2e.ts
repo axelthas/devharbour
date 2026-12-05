@@ -138,8 +138,8 @@ test('a new session starts empty, creates itself on the first send and joins the
 }) => {
 	const state = await setup(page, [session('ses_old', 'Older work', Date.now() - 30 * 24 * HOUR)]);
 	await page.getByRole('link', { name: 'Agent' }).click();
-	await expect(page.getByRole('heading', { name: 'Where should it work?' })).toBeVisible();
-	await expect(page.getByText('Empty scratch folder')).toBeVisible();
+	await expect(page.getByRole('heading', { name: 'Start a conversation' })).toBeVisible();
+	await expect(page.getByText('Empty scratch folder')).toHaveCount(0);
 	await page
 		.getByRole('button', { name: 'Explain how DevHarbour grants limit what you can do' })
 		.click();
@@ -162,6 +162,8 @@ test('a new session starts empty, creates itself on the first send and joins the
 		'Explain how DevHarbour grants limit what you can do'
 	);
 	await expect(page.getByText('devharbour-works-in.txt')).toHaveCount(0);
+	await expect(page.getByRole('button', { name: 'Add container' })).toBeVisible();
+	await expect(page.getByText('Empty scratch folder')).toHaveCount(0);
 });
 
 test('the history groups sessions, puts waiting ones first, searches, renames and archives with undo', async ({

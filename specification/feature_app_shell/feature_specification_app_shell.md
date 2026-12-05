@@ -172,16 +172,20 @@ An Agent session is an OpenCode session that the dashboard created with the
 metadata `devharbour.agent = true`, in a scratch folder. Sessions of other
 clients are not listed and cannot be opened through the Agent API.
 
-### Empty scratch folder
+### Session storage
 
-Each session starts in its own new, empty folder with mode 700, directly under
-`/dashboard-ai/agent` in the AI volume. There is no workspace picker. The
-dashboard resolves the folder again before the TUI opens it.
+DevHarbour stores each session's private files and artifacts under
+`/dashboard-ai/agent` (mode 700). The OpenCode database stores conversation
+history. Both use the existing named AI volume mounted at `/dashboard-ai`.
+Restart, rebuild and update must reuse the same volume for an installed
+instance. The dashboard resolves the private folder before opening the TUI;
+the folder is not a user-facing workspace.
 
 ### Works in
 
-A new session opens on "Where should it work?": the operator chooses running
-containers by name. A container without a DevHarbour grant offers Grant, which
+A new session opens on "Start a conversation". The operator can send a message
+without choosing a container, or select one or more eligible running
+containers. A container without a DevHarbour grant offers Grant, which
 opens the same grant review as Brain. Brain and the Agent share one grant per
 container. Works in is stored in the session metadata and can change at any
 time. Each prompt carries it to the model as an inline context file, which the
@@ -299,6 +303,13 @@ The Agent session rules close OpenCode's own tools in Agent sessions, but they
 do not confine other OpenCode sessions, such as a TUI that the operator opens
 in a workspace folder from a terminal. The MCP credential must not be sent to
 the browser, placed in a repository, or printed in logs.
+
+The volume also stores OpenCode configuration, credentials, data, state, cache
+and the installed executable. Startup links the OpenCode home and config to the
+mounted volume, following the dev-bootstrap OpenCode feature pattern. The
+registry default is `dashboard_ai`; a named managed instance can use a
+separate volume. Isolated test builds allocate a separate AI volume unless
+one is selected explicitly.
 
 The image seeds OpenCode 2.4.4 on a new AI volume. The existing persisted
 executable is not overwritten: for an older existing installation, update it

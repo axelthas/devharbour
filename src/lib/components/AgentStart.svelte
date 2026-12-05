@@ -34,10 +34,9 @@
 	<span class="grid size-12 place-items-center rounded-2xl bg-[#b48ead]/20"
 		><Bot size={24} class="text-[#b48ead]" /></span
 	>
-	<h2 class="mt-5 text-3xl font-semibold tracking-tight">Where should it work?</h2>
+	<h2 class="mt-5 text-3xl font-semibold tracking-tight">Start a conversation</h2>
 	<p class="mt-2 max-w-xl leading-7 opacity-80">
-		This session starts in an empty folder. It reaches code only in the containers you choose here,
-		through DevHarbour MCP and your grants.
+		Send a message to start. If you want OpenCode to work in containers, select one or more below.
 	</p>
 	{#if options.length}
 		<div class="mt-6 grid gap-2 sm:grid-cols-2">
@@ -74,7 +73,7 @@
 		<p
 			class="mt-6 rounded-xl border border-dashed border-[#d8dee9] p-4 text-sm opacity-80 dark:border-[#434c5e]"
 		>
-			No container is running. Start a devcontainer, or use this session as a plain conversation.
+			No containers are available to select. You can still start a conversation.
 		</p>
 	{/if}
 	{#if ungranted.length}
