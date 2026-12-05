@@ -190,36 +190,49 @@ the boundary. With no container, the session is a plain conversation.
 
 ### Permissions
 
-Agent sessions are created with these session rules, applied after the agent's
-rules; the last match wins:
+Agent sessions deny tools by default. They allow `question` and restrict local
+file reads and edits to the session's `artifacts/` directory. They deny the local
+shell and subagents. The Session panel configures each source:
 
-1. Deny every action.
-2. Allow `question`.
-3. Allow `devharbour_*`.
-4. Ask before `devharbour_execute`, `devharbour_open_shell` and
-   `devharbour_write_stdin`.
+| Source           | Default | Ask behavior                                                                                                          |
+| ---------------- | ------- | --------------------------------------------------------------------------------------------------------------------- |
+| DevHarbour MCP   | Ask     | Ask before executing a command, opening a shell or writing to stdin. Read-only calls do not prompt.                   |
+| OpenWork Gateway | Ask     | Ask before each Gateway call.                                                                                         |
+| Web              | Allow   | Ask before `websearch` or `webfetch` if switched to Ask. Web search also needs an available OpenCode search provider. |
 
-So OpenCode's local shell, file, web and subagent tools are closed in Agent
-sessions, and every command in a container shows as a request. The operator can
-allow once, allow for this session, or deny. Allow for this session adds an
-allow rule for that DevHarbour action to this session only; it is offered only
-for `devharbour_*` actions. OpenCode's project-wide "always" is not offered.
-The TUI uses the same session and the same rules.
+Off disables the source. Allow skips the session prompt but does not override
+server policies or container grants. For a pending request, the operator can
+allow once or deny. For DevHarbour requests, the operator can also allow that
+action for this session. The TUI uses the same session rules.
 
 ### Chat
 
-Text and reasoning stream as events arrive. Reasoning folds to one line. Markdown
-is sanitized and remote images are not loaded. Code blocks show their language
-and a Copy button; diff lines carry their colour. DevHarbour MCP calls fold into
-one card per container with command, exit code and output; while a command
-runs, its latest three output lines show under it. A session can be
-interrupted. Reconnecting reloads its state. The latest 100 messages are shown.
+Text and reasoning stream as events arrive. Reasoning folds to one line.
+Markdown is sanitized. Code blocks show their language and have a Copy button.
+A completed HTML code block offers Preview and Code views. The preview renders
+in a sandboxed frame with an opaque origin and a restrictive content policy.
 
-The composer holds the agent switch (Build or Plan, OpenCode's primary agents)
-and the model picker. The picker lists the models of the connected providers,
-grouped by provider, with search, and reloads the list each time it opens. A
-new session starts on OpenCode's default model. A change applies to the open
-session at once, or to the session that the first send creates.
+DevHarbour commands show in a card grouped by container. Output reads for the
+same execution fold into the command row. The row distinguishes the tool call
+from the command that it started, and shows the latest three output lines and a
+progress count if the output contains a build counter. An open shell shows as
+idle when it is ready. Reconnecting reloads the latest 100 messages. The
+operator can interrupt a session.
+
+The composer has Build and Plan, the model picker, the Tools button and Send.
+The Tools button and the usage button in the header open the Session panel.
+Assistant steps for one turn share a footer with duration, model and reported
+usage. The Session panel shows cost, tokens by type, context use, time and
+turns. Time and turn count reflect the messages loaded in the chat.
+
+### Artifacts
+
+The agent can save a self-contained HTML prototype to
+`artifacts/<name>/index.html` in its session folder. The chat and Session panel
+can open the prototype beside the conversation. The viewer offers Preview,
+Code, reload and width controls. A save replaces the file. The transcript can
+count saves but does not retain earlier versions. The bridge serves only the
+HTML text from the selected session. The viewer uses a sandboxed frame.
 
 ### TUI
 
@@ -232,7 +245,7 @@ API and persistent terminal.
 
 The dashboard proxies only the operations needed for the history, models,
 snapshots, prompts, interrupts, renames, archives, Works in, agents, models and
-permission replies, and a session-filtered event stream. The OpenCode server
+permission replies, session tools, artifact listing and reads, and a session-filtered event stream. The OpenCode server
 address and password remain on the dashboard server. Mutations use the
 dashboard authentication and same-origin policy. Model provider headers and
 bodies are not sent to the browser. OpenCode 2.4.4 or later in the v2 series is
@@ -256,9 +269,12 @@ method through the OpenCode server:
 
 OpenCode keeps the credential in the DevHarbour AI volume. The browser never receives it.
 
-When OpenWork supplies models (providers named `ipr_…`), the model picker must offer only those
-models, by Tern policy, and the default model must be one of them. `AI_OPENWORK_ONLY=0` lists all
-models.
+The server defaults to the OpenWork Auto Router using the same model reference
+and provider policy as the dev-bootstrap OpenCode feature. The chat picker
+prefers that reference when it is available. Chat and TUI share the server.
+The server sets `OPENCODE_DISABLE_FREE_MODELS=1` by default.
+`AI_OPENWORK_ONLY=0` disables the OpenWork-only policy; set
+`OPENCODE_DISABLE_FREE_MODELS=0` separately to opt back into free models.
 
 ### opencode in DevHarbour terminals
 

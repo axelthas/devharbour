@@ -464,3 +464,25 @@ test('one turn shows as one reply with summed usage; build counters parse', asyn
 	assert.equal(compactCount(8200), '8.2k');
 	assert.equal(usd(0.004), '<$0.01');
 });
+
+test('artifact reads and lists stay inside the real session artifacts directory', async () => {
+	const { listArtifacts, readArtifact } = await import('../../src/lib/server/agentSessions.ts');
+	await temporary(async (root) => {
+		const scratch = join(root, 'session');
+		const external = join(root, 'other');
+		await mkdir(scratch);
+		await mkdir(external);
+		await writeFile(join(external, 'index.html'), '<h1>Other session</h1>');
+		await symlink(external, join(scratch, 'artifacts'));
+		assert.deepEqual(await listArtifacts(scratch), []);
+		await assert.rejects(readArtifact(scratch, 'artifacts/index.html'));
+		await rm(join(scratch, 'artifacts'));
+		await mkdir(join(scratch, 'artifacts', 'example'), { recursive: true });
+		await writeFile(join(scratch, 'artifacts', 'example', 'index.html'), '<h1>Example</h1>');
+		assert.equal(await readArtifact(scratch, 'artifacts/example/index.html'), '<h1>Example</h1>');
+		assert.deepEqual(
+			(await listArtifacts(scratch)).map((entry) => entry.path),
+			['artifacts/example/index.html']
+		);
+	});
+});

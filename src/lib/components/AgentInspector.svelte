@@ -12,6 +12,7 @@
 		type AgentTools,
 		type ArtifactEntry,
 		type ChatMessage,
+		type TokenUsage,
 		type ToolAccess
 	} from '$lib/chatTypes';
 
@@ -19,6 +20,8 @@
 		/** Raw assistant and user messages, oldest first */
 		messages: ChatMessage[];
 		tools: AgentTools;
+		cost?: number;
+		tokens?: TokenUsage;
 		/** Context window of the session model, when known */
 		context?: number;
 		artifacts: ArtifactEntry[];
@@ -32,6 +35,8 @@
 	let {
 		messages,
 		tools,
+		cost,
+		tokens,
 		context,
 		artifacts,
 		draft,
@@ -59,21 +64,24 @@
 
 	const replies = $derived(messages.filter((m) => m.type === 'assistant'));
 	const usage = $derived.by(() => {
-		let cost = 0;
+		let visibleCost = 0;
 		const t = { input: 0, output: 0, reasoning: 0, read: 0, write: 0 };
 		for (const m of replies) {
-			cost += m.cost ?? 0;
+			visibleCost += m.cost ?? 0;
 			t.input += m.tokens?.input ?? 0;
 			t.output += m.tokens?.output ?? 0;
 			t.reasoning += m.tokens?.reasoning ?? 0;
 			t.read += m.tokens?.cache?.read ?? 0;
 			t.write += m.tokens?.cache?.write ?? 0;
 		}
-		return {
-			cost,
-			...t,
-			total: tokenTotal({ input: t.input, output: t.output, reasoning: t.reasoning })
-		};
+		if (tokens) {
+			t.input = tokens.input ?? 0;
+			t.output = tokens.output ?? 0;
+			t.reasoning = tokens.reasoning ?? 0;
+			t.read = tokens.cache?.read ?? 0;
+			t.write = tokens.cache?.write ?? 0;
+		}
+		return { cost: cost ?? visibleCost, ...t, total: tokenTotal(t) };
 	});
 	const turns = $derived(messages.filter((m) => m.type === 'user').length);
 	const busyTime = $derived(

@@ -9,6 +9,9 @@ interface Fixture {
 	calls: Record<string, unknown>[];
 }
 
+const ARTIFACT = 'artifacts/example/index.html';
+const DEFAULT_TOOLS = { devharbour: 'ask', openwork: 'ask', web: 'allow' };
+
 const HOUR = 3_600_000;
 const MODELS = {
 	data: [
@@ -65,6 +68,12 @@ async function setup(page: Page, sessions: Record<string, unknown>[] = []): Prom
 			const action = query.get('action');
 			if (action === 'models') return route.fulfill({ json: MODELS });
 			if (action === 'sessions') return route.fulfill({ json: { data: state.sessions } });
+			if (action === 'artifacts')
+				return route.fulfill({
+					json: { data: [{ path: ARTIFACT, name: 'Example chart', size: 24, updated: Date.now() }] }
+				});
+			if (action === 'artifact' && query.get('path') === ARTIFACT)
+				return route.fulfill({ json: { html: '<h1>Example chart</h1>' } });
 			if (action === 'snapshot') {
 				const s = state.sessions.find((x) => x.id === query.get('session'));
 				return route.fulfill({
@@ -78,7 +87,8 @@ async function setup(page: Page, sessions: Record<string, unknown>[] = []): Prom
 							title: s?.title,
 							model: s?.model,
 							agent: s?.agent,
-							worksIn: s?.worksIn ?? []
+							worksIn: s?.worksIn ?? [],
+							tools: s?.tools ?? DEFAULT_TOOLS
 						}
 					}
 				});
@@ -113,6 +123,10 @@ async function setup(page: Page, sessions: Record<string, unknown>[] = []): Prom
 			state.sessions = state.sessions.map((s) =>
 				s.id === body.session ? { ...s, title: body.title } : s
 			);
+		if (body.action === 'tools')
+			state.sessions = state.sessions.map((s) =>
+				s.id === body.session ? { ...s, tools: body.tools } : s
+			);
 		if (body.action === 'permission') state.permissions = [];
 		return route.fulfill({ json: {} });
 	});
@@ -131,7 +145,12 @@ test('a new session starts empty, creates itself on the first send and joins the
 		.click();
 	await page.getByRole('button', { name: 'Send' }).click();
 	await expect.poll(() => state.calls.map((c) => c.action)).toEqual(['create', 'prompt']);
-	expect(state.calls[0]).toMatchObject({ worksIn: [], agent: 'build', model: MODELS.default });
+	expect(state.calls[0]).toMatchObject({
+		worksIn: [],
+		agent: 'build',
+		model: MODELS.default,
+		tools: DEFAULT_TOOLS
+	});
 	expect(state.calls[1]).toMatchObject({
 		session: 'ses_new',
 		text: 'Explain how DevHarbour grants limit what you can do'
@@ -337,4 +356,92 @@ test('OpenWork sign-in shows the device code, waits for approval and then offers
 	await page.getByRole('button', { name: /Claude Sonnet via OpenWork/ }).click();
 	await expect(page.getByText('Only OpenWork models are offered, by Tern policy.')).toBeVisible();
 	await expect(page.getByRole('option', { name: /Big Pickle/ })).toHaveCount(0);
+});
+
+test('the Session panel shows usage, defaults Gateway to Ask and saves tool changes', async ({
+	page
+}) => {
+	const state = await setup(page, [
+		session('ses_usage', 'Usage test', Date.now(), { model: MODELS.default })
+	]);
+	state.messages = [
+		{ id: 'msg_u', type: 'user', text: 'Show the usage.' },
+		{
+			id: 'msg_a',
+			type: 'assistant',
+			content: [{ type: 'text', text: 'Done.' }],
+			cost: 0.04,
+			tokens: { input: 200, output: 20 },
+			time: { created: 1000, completed: 3000 }
+		}
+	];
+	await page.getByRole('link', { name: 'Agent' }).click();
+	await page.getByRole('button', { name: /^Usage test/ }).click();
+	await page.getByRole('button', { name: 'Session usage and tools' }).click();
+	const panel = page.getByRole('complementary', { name: 'Session', exact: true });
+	await expect(panel.getByRole('region', { name: 'Usage' })).toContainText('$0.04');
+	const gateway = panel.getByRole('radiogroup', { name: 'OpenWork Gateway access' });
+	await expect(gateway.getByRole('radio', { name: 'Ask' })).toBeChecked();
+	await gateway.getByRole('radio', { name: 'Off' }).click();
+	await expect
+		.poll(() => state.calls.find((c) => c.action === 'tools'))
+		.toMatchObject({ session: 'ses_usage', tools: { ...DEFAULT_TOOLS, openwork: 'off' } });
+	await expect(gateway.getByRole('radio', { name: 'Off' })).toBeChecked();
+	await panel.getByRole('button', { name: /Example chart/ }).click();
+	const artifact = page.getByRole('region', { name: 'Artifact example' });
+	await expect(
+		artifact.frameLocator('iframe').getByRole('heading', { name: 'Example chart' })
+	).toBeVisible();
+	await expect(artifact.locator('iframe')).toHaveAttribute('sandbox', 'allow-scripts');
+	await artifact.getByRole('radio', { name: 'Code' }).click();
+	await expect(artifact.locator('pre')).toHaveText('<h1>Example chart</h1>');
+});
+
+test('one reply combines tool steps and renders an isolated HTML preview', async ({ page }) => {
+	const state = await setup(page, [session('ses_preview', 'Preview test', Date.now())]);
+	const tool = (id: string, name: string, input: object, result: object) => ({
+		type: 'tool',
+		id,
+		name,
+		state: { status: 'completed', input, content: [{ type: 'text', text: JSON.stringify(result) }] }
+	});
+	state.messages = [
+		{ id: 'msg_u', type: 'user', text: 'Build the demo.' },
+		{
+			id: 'msg_a1',
+			type: 'assistant',
+			content: [
+				tool(
+					't1',
+					'devharbour_execute',
+					{ command: 'npm run build' },
+					{ execution_id: 'x_fixture', status: 'running', output: '[1/2] Start' }
+				)
+			]
+		},
+		{
+			id: 'msg_a2',
+			type: 'assistant',
+			content: [
+				tool(
+					't2',
+					'devharbour_read_output',
+					{ execution_id: 'x_fixture' },
+					{ status: 'exited', exit_code: 0, output: '[2/2] Done' }
+				),
+				{ type: 'text', text: '```html\n<h1>Build complete</h1>\n```' }
+			]
+		}
+	];
+	await page.getByRole('link', { name: 'Agent' }).click();
+	await page.getByRole('button', { name: /^Preview test/ }).click();
+	const reply = page.getByRole('article', { name: 'OpenCode response' });
+	await expect(reply).toHaveCount(1);
+	await expect(reply.getByText('read output ×1')).toBeVisible();
+	await expect(reply.getByText('Running', { exact: true })).toHaveCount(0);
+	await expect(
+		reply.frameLocator('iframe').getByRole('heading', { name: 'Build complete' })
+	).toBeVisible();
+	await reply.getByRole('button', { name: 'Code', exact: true }).click();
+	await expect(reply.locator('pre')).toHaveText('<h1>Build complete</h1>');
 });

@@ -1,25 +1,11 @@
 <!--
 	Shows one HTML artifact of a session beside the chat, like a ClickUp artifact. The file is read
 	as text through the bridge and rendered in an iframe srcdoc with sandbox="allow-scripts" only:
-	it gets an opaque origin, no cookies and no dashboard access. An injected CSP blocks the network.
+	it gets an opaque origin, no cookies and no dashboard access. A restrictive CSP blocks external subresources.
 -->
-<script lang="ts" module>
-	/** Content Security Policy for artifacts: inline code and data URLs only, no network. */
-	export const ARTIFACT_CSP =
-		"default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; media-src data: blob:";
-
-	/** Put the CSP meta tag first in the head so that it applies before any artifact code. */
-	export function withArtifactCsp(html: string): string {
-		const meta = `<meta http-equiv="Content-Security-Policy" content="${ARTIFACT_CSP}">`;
-		if (/<head[^>]*>/i.test(html)) return html.replace(/<head[^>]*>/i, (tag) => `${tag}${meta}`);
-		if (/<html[^>]*>/i.test(html))
-			return html.replace(/<html[^>]*>/i, (tag) => `${tag}<head>${meta}</head>`);
-		return `<!doctype html><head>${meta}</head>${html}`;
-	}
-</script>
-
 <script lang="ts">
 	import { Code2, Eye, Maximize2, Minimize2, RotateCw, X } from 'lucide-svelte';
+	import { withArtifactCsp } from '$lib/agentArtifactPreview';
 
 	interface Props {
 		session: string;

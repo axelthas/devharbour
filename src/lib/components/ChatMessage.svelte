@@ -7,6 +7,7 @@
 	/* eslint-disable svelte/no-at-html-tags -- markdown() sanitizes all rendered HTML. */
 	import { Marked } from 'marked';
 	import sanitizeHtml from 'sanitize-html';
+	import { withArtifactCsp } from '$lib/agentArtifactPreview';
 	import {
 		Bot,
 		Box,
@@ -171,7 +172,7 @@
 	 */
 	function itemsOf(parts: ChatPart[]): Item[] {
 		const items: Item[] = [];
-		const executions: Record<string, AgentStep> = {};
+		const executions: Record<string, AgentStep> = Object.create(null);
 		const artifacts: Record<string, Extract<Item, { kind: 'artifact' }>> = {};
 		parts.forEach((part, index) => {
 			const key = `${message.id}-${index}`;
@@ -184,7 +185,7 @@
 				return;
 			}
 			if (part.type !== 'tool') return;
-			const artifact = artifactOf(part);
+			const artifact = part.state?.status === 'completed' && artifactOf(part);
 			if (artifact) {
 				const seen = artifacts[artifact];
 				if (seen) seen.saves += 1;
@@ -212,8 +213,8 @@
 			const step = stepOf(part);
 			if (tool === 'read_output') {
 				const input = (part.state?.input ?? {}) as Record<string, unknown>;
-				const read =
-					typeof input.execution_id === 'string' ? executions[input.execution_id] : undefined;
+				const id = input.execution_id ?? input.shell_id;
+				const read = typeof id === 'string' ? executions[id] : undefined;
 				if (read) {
 					read.reads += 1;
 					if (step.output && !step.running)
@@ -236,11 +237,6 @@
 			} else items.push({ kind: 'runs', key, target, steps: [step] });
 		});
 		return items;
-	}
-	/** Wrap model HTML so it cannot load anything from the network. */
-	function sandboxed(html: string): string {
-		const csp = `<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data: blob:; style-src 'unsafe-inline'; script-src 'unsafe-inline'; font-src data:">`;
-		return `${csp}${html}`;
 	}
 	/** Duration as 21 s or 1 m 52 s. */
 	function duration(ms: number): string {
@@ -464,7 +460,8 @@
 					{:else}
 						<iframe
 							title="HTML preview from OpenCode"
-							srcdoc={sandboxed(item.text)}
+							referrerpolicy="no-referrer"
+							srcdoc={withArtifactCsp(item.text)}
 							sandbox="allow-scripts"
 							class="block h-72 w-full resize-y border-0 bg-white"
 						></iframe>

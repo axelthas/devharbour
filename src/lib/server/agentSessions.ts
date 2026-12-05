@@ -210,9 +210,17 @@ export interface ArtifactInfo {
 	updated: number;
 }
 
+/** Reject a missing or redirected artifact root. */
+async function artifactRoot(scratch: string): Promise<string> {
+	const path = join(scratch, 'artifacts');
+	if ((await realpath(path)) !== path) throw new Error('Not an artifact directory.');
+	return path;
+}
+
 /** List HTML files up to two folders deep under artifacts/, newest first. Symlinks are skipped. */
 export async function listArtifacts(scratch: string): Promise<ArtifactInfo[]> {
 	const { readdir, lstat } = await import('node:fs/promises');
+	if (!(await artifactRoot(scratch).catch(() => undefined))) return [];
 	const found: ArtifactInfo[] = [];
 	async function walk(relative: string, depth: number) {
 		const entries = await readdir(join(scratch, relative), { withFileTypes: true }).catch(() => []);
@@ -220,7 +228,8 @@ export async function listArtifacts(scratch: string): Promise<ArtifactInfo[]> {
 			const path = `${relative}/${entry.name}`;
 			if (entry.isDirectory() && depth < 2) await walk(path, depth + 1);
 			else if (entry.isFile() && ARTIFACT_PATH.test(path)) {
-				const stat = await lstat(join(scratch, path));
+				const stat = await lstat(join(scratch, path)).catch(() => undefined);
+				if (!stat?.isFile() || stat.size > MAX_ARTIFACT) continue;
 				const parts = path.split('/');
 				const name = parts.length > 2 ? parts[parts.length - 2] : parts[1].replace(/\.html?$/, '');
 				found.push({ path, name, size: stat.size, updated: stat.mtimeMs });
@@ -234,9 +243,13 @@ export async function listArtifacts(scratch: string): Promise<ArtifactInfo[]> {
 /** Read one artifact as text. The path must stay inside artifacts/ after resolving symlinks. */
 export async function readArtifact(scratch: string, path: unknown): Promise<string> {
 	const { readFile, lstat } = await import('node:fs/promises');
-	if (typeof path !== 'string' || !ARTIFACT_PATH.test(path))
+	if (
+		typeof path !== 'string' ||
+		!ARTIFACT_PATH.test(path) ||
+		path.split('/').some((segment) => segment === '.' || segment === '..')
+	)
 		throw new Error('Not an artifact path.');
-	const base = await realpath(join(scratch, 'artifacts'));
+	const base = await artifactRoot(scratch);
 	const file = await realpath(join(scratch, path));
 	if (!file.startsWith(base + sep)) throw new Error('Not an artifact path.');
 	const stat = await lstat(file);

@@ -95,7 +95,6 @@
 	let artifact = $state<string>();
 	let artifactWide = $state(false);
 	let savesSeen = -1;
-	let artifactRevision = $state(0);
 
 	const model = $derived(session ? info?.model : (spec.model ?? defaultModel));
 	const mode = $derived<AgentMode>(
@@ -470,10 +469,8 @@
 	$effect(() => {
 		// Reload artifacts when a write finishes, and once per shown session.
 		if (!session || saves === savesSeen) return;
-		const first = savesSeen < 0;
 		savesSeen = saves;
 		void loadArtifacts();
-		if (!first) artifactRevision++;
 	});
 	onMount(() => {
 		void loadModels();
@@ -651,7 +648,7 @@
 		<AgentArtifact
 			{session}
 			path={artifact}
-			revision={artifactRevision}
+			revision={saves}
 			wide={artifactWide}
 			onWide={(wide) => (artifactWide = wide)}
 			onClose={() => (artifact = undefined)}
@@ -661,6 +658,8 @@
 		<AgentInspector
 			{messages}
 			{tools}
+			cost={info?.cost}
+			tokens={info?.tokens}
 			context={contextWindow}
 			{artifacts}
 			draft={!session}
