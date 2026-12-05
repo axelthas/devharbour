@@ -192,7 +192,7 @@ export function artifactOf(part: ChatPart): string | undefined {
 	const input = (part.state?.input ?? {}) as Record<string, unknown>;
 	for (const value of Object.values(input)) {
 		if (typeof value !== 'string') continue;
-		const m = /(?:^|\/)(artifacts\/[A-Za-z0-9._\/-]{1,200}\.html?)$/.exec(value);
+		const m = /(?:^|\/)(artifacts\/[A-Za-z0-9._/-]{1,200}\.html?)$/.exec(value);
 		if (m) return m[1];
 	}
 	return undefined;
