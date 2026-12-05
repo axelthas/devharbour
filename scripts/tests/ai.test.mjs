@@ -290,7 +290,8 @@ test('runtime has one server, shared credentials, attach-only PTYs and failure w
 			assert.equal(calls.spawns.length, 2);
 			const [code, chamber] = calls.spawns;
 			const configured = JSON.parse(code.options.env.OPENCODE_CONFIG_CONTENT);
-			assert.equal(configured.model, 'fixture/model');
+			assert.equal(configured.model.startsWith('ipr_01m3kstvvge1386ex2pwbtcxtg/'), true);
+			assert.equal(code.options.env.OPENCODE_DISABLE_FREE_MODELS, '1');
 			assert.ok(configured.mcp.servers.other);
 			const server = configured.mcp.servers.devharbour;
 			assert.equal(server.url, 'http://127.0.0.1:12345/mcp');
@@ -373,4 +374,93 @@ test('Works in accepts Docker names with a leading slash and stores the bare nam
 	]);
 	assert.equal(validWorksIn(['/bad name']), undefined);
 	assert.equal(validWorksIn(['../etc']), undefined);
+});
+
+test('the OpenWork model policy sets the default model, denies other providers and is optional', async () => {
+	const { withModelPolicy, defaultModelRef, freeModelsSwitch, OPENWORK_PROVIDER_ID } =
+		await import('../../src/lib/server/aiConfig.ts');
+	const config = withModelPolicy(
+		{ model: 'other/model', policies: [{ action: 'x', resource: '*', effect: 'allow' }] },
+		{}
+	);
+	assert.equal(config.model.startsWith(`${OPENWORK_PROVIDER_ID}/`), true);
+	const policies = JSON.stringify(config.policies);
+	assert.match(policies, /provider\.use/);
+	assert.match(policies, new RegExp(OPENWORK_PROVIDER_ID));
+	assert.deepEqual(defaultModelRef({ OPENCODE_DEFAULT_MODEL_REF: 'p/m/x' }), {
+		providerID: 'p',
+		id: 'm/x'
+	});
+	assert.equal(defaultModelRef({ AI_OPENWORK_ONLY: '0' }), undefined);
+	assert.deepEqual(withModelPolicy({ model: 'a/b' }, { AI_OPENWORK_ONLY: '0' }), { model: 'a/b' });
+	assert.equal(freeModelsSwitch({}), '1');
+	assert.equal(freeModelsSwitch({ OPENCODE_DISABLE_FREE_MODELS: '0' }), '0');
+});
+
+test('session tool access turns into rules: ask by default, off hides a source', async () => {
+	const { agentRules, validTools } = await import('../../src/lib/server/agentSessions.ts');
+	const defaults = validTools(undefined);
+	assert.deepEqual(defaults, { devharbour: 'ask', openwork: 'ask', web: 'allow' });
+	assert.equal(validTools({ web: 'maybe' }), undefined);
+	assert.equal(validTools(['ask']), undefined);
+	const effect = (rules, action) =>
+		rules.findLast(
+			(r) =>
+				r.action === action || (r.action.endsWith('*') && action.startsWith(r.action.slice(0, -1)))
+		)?.effect;
+	const rules = agentRules(defaults);
+	assert.equal(effect(rules, 'openwork-cloud_gitlab_get_file'), 'ask');
+	assert.equal(effect(rules, 'devharbour_list_targets'), 'allow');
+	assert.equal(effect(rules, 'devharbour_execute'), 'ask');
+	assert.equal(effect(rules, 'websearch'), 'allow');
+	assert.equal(effect(rules, 'bash'), 'deny');
+	const off = agentRules({ devharbour: 'off', openwork: 'off', web: 'off' }, [
+		'devharbour_execute',
+		'websearch',
+		'bash'
+	]);
+	for (const action of ['devharbour_execute', 'openwork-cloud_x', 'websearch', 'bash'])
+		assert.equal(effect(off, action), 'deny', action);
+	const allowed = agentRules(defaults, ['devharbour_execute', 'bash']);
+	assert.equal(effect(allowed, 'devharbour_execute'), 'allow');
+	assert.equal(effect(allowed, 'bash'), 'deny');
+});
+
+test('one turn shows as one reply with summed usage; build counters parse', async () => {
+	const { mergeTurns, progressOf, contextUsed, compactCount, usd } =
+		await import('../../src/lib/chatTypes.ts');
+	const merged = mergeTurns([
+		{ id: 'u', type: 'user', text: 'hi' },
+		{
+			id: 'a1',
+			type: 'assistant',
+			content: [{ type: 'text', text: 'a' }],
+			cost: 0.01,
+			tokens: { input: 100, output: 10 },
+			time: { created: 1, completed: 2 }
+		},
+		{
+			id: 'a2',
+			type: 'assistant',
+			content: [{ type: 'text', text: 'b' }],
+			cost: 0.02,
+			tokens: { input: 200, output: 20, cache: { read: 50 } },
+			time: { created: 3, completed: 9 }
+		}
+	]);
+	assert.equal(merged.length, 2);
+	assert.equal(merged[1].content.length, 2);
+	assert.equal(merged[1].cost.toFixed(2), '0.03');
+	assert.equal(merged[1].tokens.input, 300);
+	assert.deepEqual(merged[1].time, { created: 1, completed: 9 });
+	assert.deepEqual(progressOf('[ 10/200] a\n[1913/2050] b\n'), [1913, 2050]);
+	assert.equal(progressOf('no counters'), undefined);
+	assert.equal(
+		contextUsed([
+			{ id: 'a', type: 'assistant', tokens: { input: 200, output: 5, cache: { read: 50 } } }
+		]),
+		250
+	);
+	assert.equal(compactCount(8200), '8.2k');
+	assert.equal(usd(0.004), '<$0.01');
 });

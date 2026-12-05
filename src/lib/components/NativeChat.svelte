@@ -4,23 +4,28 @@
 	authenticated dashboard bridge; the browser never talks to OpenCode directly.
 -->
 <script lang="ts" module>
-	import type { AgentMode, ModelRef } from '$lib/chatTypes';
+	import type { AgentMode, AgentTools, ModelRef } from '$lib/chatTypes';
 	/** Settings for the session that the first send creates. */
 	export interface AgentSpec {
 		worksIn: string[];
 		model?: ModelRef;
 		agent: AgentMode;
+		/** Tool access per source; the bridge turns it into session rules */
+		tools: AgentTools;
 	}
 </script>
 
 <script lang="ts">
 	import { onMount, tick, type Snippet } from 'svelte';
-	import { ArrowUp, Check, ShieldCheck, Square, X } from 'lucide-svelte';
+	import { ArrowUp, Check, ShieldCheck, Square, Wrench, X } from 'lucide-svelte';
 	import RequestError from './RequestError.svelte';
 	import ChatMessage from './ChatMessage.svelte';
 	import AgentModelPicker from './AgentModelPicker.svelte';
 	import AgentOpenWork from './AgentOpenWork.svelte';
 	import AgentModeSwitch from './AgentModeSwitch.svelte';
+	import AgentInspector from './AgentInspector.svelte';
+	import AgentArtifact from './AgentArtifact.svelte';
+	import { artifactOf, mergeTurns, TOOL_DEFAULTS } from '$lib/chatTypes';
 	import type {
 		ChatEvent,
 		ChatInbox,
@@ -28,7 +33,9 @@
 		ChatModel,
 		ChatPart,
 		ChatPermission,
-		ChatSnapshot
+		ChatSnapshot,
+		AgentTools as Tools,
+		ArtifactEntry
 	} from '$lib/chatTypes';
 
 	interface Props {
@@ -40,6 +47,8 @@
 		onSpec: (patch: Partial<AgentSpec>) => void;
 		onCreated: (id: string) => void;
 		onChanged: () => void;
+		/** Show the session panel (usage, tools, artifacts) beside the chat */
+		inspecting?: boolean;
 		/** Shown instead of the transcript before the first send; gets a draft setter */
 		start?: Snippet<[(text: string) => void]>;
 	}
@@ -52,6 +61,7 @@
 		onSpec,
 		onCreated,
 		onChanged,
+		inspecting = $bindable(false),
 		start
 	}: Props = $props();
 
@@ -81,12 +91,34 @@
 	let disposed = false;
 	let pendingPrompt: { key: string; id: string } | undefined;
 	let shown: string | null | undefined;
+	let artifacts = $state<ArtifactEntry[]>([]);
+	let artifact = $state<string>();
+	let artifactWide = $state(false);
+	let savesSeen = -1;
+	let artifactRevision = $state(0);
 
 	const model = $derived(session ? info?.model : (spec.model ?? defaultModel));
 	const mode = $derived<AgentMode>(
 		session ? (info?.agent === 'plan' ? 'plan' : 'build') : spec.agent
 	);
 	const asking = $derived(permissions.length > 0);
+	const turns = $derived(mergeTurns(messages));
+	const tools = $derived<Tools>(session ? (info?.tools ?? TOOL_DEFAULTS) : spec.tools);
+	const toolCount = $derived(Object.values(tools).filter((access) => access !== 'off').length);
+	const contextWindow = $derived(
+		model
+			? models.find((m) => m.id === model.id && m.providerID === model.providerID)?.context
+			: undefined
+	);
+	/** Finished writes to artifacts/; a change reloads the artifact list and the open artifact. */
+	const saves = $derived(
+		messages.reduce(
+			(count, m) =>
+				count +
+				(m.content ?? []).filter((p) => p.state?.status === 'completed' && artifactOf(p)).length,
+			0
+		)
+	);
 
 	/** Read a chat action without caching and return the JSON value. */
 	async function get<T>(action: string, extra: Record<string, string> = {}): Promise<T> {
@@ -268,6 +300,9 @@
 		busy = false;
 		errorText = '';
 		nearBottom = true;
+		artifacts = [];
+		artifact = undefined;
+		savesSeen = -1;
 		if (!id) return;
 		const stream = (source = new EventSource(
 			`/api/ai/chat?${new URLSearchParams({ action: 'events', session: id })}`
@@ -300,6 +335,7 @@
 				const created = await post<{ data: { id: string } }>('create', {
 					worksIn: spec.worksIn,
 					agent: spec.agent,
+					tools: spec.tools,
 					...(model ? { model } : {})
 				});
 				target = created.data.id;
@@ -368,6 +404,35 @@
 			failed(cause);
 		}
 	}
+	/** Change the tool access of this session, or of the session that the first send creates. */
+	async function changeTools(next: Tools) {
+		if (!session) return onSpec({ tools: next });
+		const before = info;
+		if (info) info = { ...info, tools: next };
+		try {
+			await post('tools', { tools: next });
+			scheduleSnapshot();
+		} catch (cause) {
+			info = before;
+			failed(cause);
+		}
+	}
+	/** Load the HTML artifacts of the shown session. */
+	async function loadArtifacts() {
+		const requested = session;
+		if (!requested) return;
+		try {
+			const result = await get<{ data: ArtifactEntry[] }>('artifacts', { session: requested });
+			if (!disposed && requested === session) artifacts = result.data;
+		} catch {
+			/* A session without a folder has no artifacts. */
+		}
+	}
+	/** Open an artifact beside the chat. */
+	function openArtifact(path: string) {
+		artifact = path;
+		void loadArtifacts();
+	}
 	/** The container, command and goal of a permission request. */
 	function askOf(permission: ChatPermission) {
 		const input = (permission.metadata?.input ?? {}) as Record<string, unknown>;
@@ -402,6 +467,14 @@
 				if (feed && nearBottom) feed.scrollTop = feed.scrollHeight;
 			});
 	});
+	$effect(() => {
+		// Reload artifacts when a write finishes, and once per shown session.
+		if (!session || saves === savesSeen) return;
+		const first = savesSeen < 0;
+		savesSeen = saves;
+		void loadArtifacts();
+		if (!first) artifactRevision++;
+	});
 	onMount(() => {
 		void loadModels();
 		return () => {
@@ -413,153 +486,190 @@
 	});
 </script>
 
-<div class="flex h-full min-h-0 flex-col">
-	<div bind:this={feed} onscroll={watchScroll} class="min-h-0 flex-1 overflow-y-auto">
-		{#if !session && start}
-			{@render start((text) => (draft = text))}
-		{:else}
-			<div class="mx-auto max-w-3xl space-y-4 px-6 py-8">
-				{#each messages as message, index (message.id)}
-					<ChatMessage
-						{message}
-						lead={message.type === 'assistant' && messages[index - 1]?.type === 'user'}
-						{modelName}
-						{containerOf}
-					/>
-				{/each}
-				{#each inbox as item (item.id)}
-					{#if item.payload?.text}
-						<article
-							class="ml-auto w-fit max-w-[85%] rounded-2xl rounded-br-md border border-dashed border-[#88c0d0]/60 px-4 py-2.5"
-							aria-label="Queued message"
-						>
-							<div class="text-[15px] leading-7 whitespace-pre-wrap">{item.payload.text}</div>
-							<div class="mt-1 text-xs opacity-60">Queued</div>
-						</article>
-					{/if}
-				{/each}
-				{#each permissions as permission (permission.id)}
-					{@const ask = askOf(permission)}
-					<section
-						class="agent-ask rounded-xl border border-[#b48ead]/50 bg-[#b48ead]/10 p-4"
-						aria-label="Permission request"
-					>
-						<div class="flex items-center gap-2 text-sm font-semibold">
-							<ShieldCheck size={16} class="text-[#b48ead]" />
-							{#if ask.container}<span
-									>Run a command in <span class="font-mono">{ask.container}</span>?</span
-								>
-							{:else}<span
-									>OpenCode asks to use <span class="font-mono">{permission.action}</span></span
-								>{/if}
-						</div>
-						{#if ask.goal}<p class="mt-1 text-sm leading-6 opacity-80">{ask.goal}</p>{/if}
-						{#if ask.command}
-							<pre
-								class="mt-2 overflow-x-auto rounded-lg bg-[#2e3440]/10 px-3 py-2 font-mono text-sm dark:bg-[#242933]">{ask.command}</pre>
-						{:else if permission.resources.length}
-							<ul class="mt-2 font-mono text-sm">
-								{#each permission.resources as resource, i (i)}<li class="break-all">
-										{resource}
-									</li>{/each}
-							</ul>
-						{/if}
-						<div class="mt-3 flex flex-wrap items-center gap-2">
-							<button
-								type="button"
-								class="flex h-8 items-center gap-1.5 rounded-lg bg-[#88c0d0] px-3 text-sm font-semibold text-[#2e3440] disabled:opacity-60"
-								disabled={working}
-								onclick={() => reply(permission, 'once')}><Check size={15} />Allow once</button
+<div class="flex h-full min-h-0">
+	<div class="flex h-full min-h-0 min-w-0 flex-[3] flex-col">
+		<div bind:this={feed} onscroll={watchScroll} class="min-h-0 flex-1 overflow-y-auto">
+			{#if !session && start}
+				{@render start((text) => (draft = text))}
+			{:else}
+				<div class="mx-auto max-w-3xl space-y-4 px-6 py-8">
+					{#each turns as message, index (message.id)}
+						<ChatMessage
+							{message}
+							lead={message.type === 'assistant' && turns[index - 1]?.type === 'user'}
+							{modelName}
+							{containerOf}
+							onStats={() => (inspecting = true)}
+							onOpenArtifact={openArtifact}
+						/>
+					{/each}
+					{#each inbox as item (item.id)}
+						{#if item.payload?.text}
+							<article
+								class="ml-auto w-fit max-w-[85%] rounded-2xl rounded-br-md border border-dashed border-[#88c0d0]/60 px-4 py-2.5"
+								aria-label="Queued message"
 							>
-							{#if ask.sessionWide}
+								<div class="text-[15px] leading-7 whitespace-pre-wrap">{item.payload.text}</div>
+								<div class="mt-1 text-xs opacity-60">Queued</div>
+							</article>
+						{/if}
+					{/each}
+					{#each permissions as permission (permission.id)}
+						{@const ask = askOf(permission)}
+						<section
+							class="agent-ask rounded-xl border border-[#b48ead]/50 bg-[#b48ead]/10 p-4"
+							aria-label="Permission request"
+						>
+							<div class="flex items-center gap-2 text-sm font-semibold">
+								<ShieldCheck size={16} class="text-[#b48ead]" />
+								{#if ask.container}<span
+										>Run a command in <span class="font-mono">{ask.container}</span>?</span
+									>
+								{:else}<span
+										>OpenCode asks to use <span class="font-mono">{permission.action}</span></span
+									>{/if}
+							</div>
+							{#if ask.goal}<p class="mt-1 text-sm leading-6 opacity-80">{ask.goal}</p>{/if}
+							{#if ask.command}
+								<pre
+									class="mt-2 overflow-x-auto rounded-lg bg-[#2e3440]/10 px-3 py-2 font-mono text-sm dark:bg-[#242933]">{ask.command}</pre>
+							{:else if permission.resources.length}
+								<ul class="mt-2 font-mono text-sm">
+									{#each permission.resources as resource, i (i)}<li class="break-all">
+											{resource}
+										</li>{/each}
+								</ul>
+							{/if}
+							<div class="mt-3 flex flex-wrap items-center gap-2">
 								<button
 									type="button"
-									class="h-8 rounded-lg border border-[#d8dee9] px-3 text-sm hover:bg-[#88c0d0]/15 disabled:opacity-60 dark:border-[#4c566a]"
+									class="flex h-8 items-center gap-1.5 rounded-lg bg-[#88c0d0] px-3 text-sm font-semibold text-[#2e3440] disabled:opacity-60"
 									disabled={working}
-									onclick={() => reply(permission, 'session')}>Allow for this session</button
+									onclick={() => reply(permission, 'once')}><Check size={15} />Allow once</button
 								>
-							{/if}
-							<button
-								type="button"
-								class="flex h-8 items-center gap-1.5 rounded-lg px-3 text-sm hover:bg-[#88c0d0]/15 disabled:opacity-60"
-								disabled={working}
-								onclick={() => reply(permission, 'reject')}><X size={15} />Deny</button
-							>
+								{#if ask.sessionWide}
+									<button
+										type="button"
+										class="h-8 rounded-lg border border-[#d8dee9] px-3 text-sm hover:bg-[#88c0d0]/15 disabled:opacity-60 dark:border-[#4c566a]"
+										disabled={working}
+										onclick={() => reply(permission, 'session')}>Allow for this session</button
+									>
+								{/if}
+								<button
+									type="button"
+									class="flex h-8 items-center gap-1.5 rounded-lg px-3 text-sm hover:bg-[#88c0d0]/15 disabled:opacity-60"
+									disabled={working}
+									onclick={() => reply(permission, 'reject')}><X size={15} />Deny</button
+								>
+							</div>
+						</section>
+					{/each}
+					{#if busy && !asking}
+						<div class="flex items-center gap-2 text-sm opacity-70">
+							<span class="agent-live size-2 rounded-full bg-[#88c0d0]"></span>Working
 						</div>
-					</section>
-				{/each}
-				{#if busy && !asking}
-					<div class="flex items-center gap-2 text-sm opacity-70">
-						<span class="agent-live size-2 rounded-full bg-[#88c0d0]"></span>Working
-					</div>
-				{/if}
-			</div>
-		{/if}
-	</div>
+					{/if}
+				</div>
+			{/if}
+		</div>
 
-	<div class="mx-auto w-full max-w-3xl px-6 pb-5">
-		<RequestError message={errorText} source="Agent" />
-		{#if ((openwork?.available && !openwork.connected) || openworkDone) && !openworkHidden}
-			<div class="mb-3">
-				<AgentOpenWork onDone={signedIn} onDismiss={() => (openworkHidden = true)} />
-			</div>
-		{/if}
-		{#if asking}<p class="mb-2 text-sm text-[#b48ead]">
-				OpenCode waits for your answer above. Stop ends the turn.
-			</p>{/if}
-		<div
-			class="rounded-2xl border border-[#d8dee9] bg-white shadow-[0_1px_2px_#0001,0_8px_24px_#0001] focus-within:border-[#88c0d0] dark:border-[#4c566a] dark:bg-[#3b4252]"
-		>
-			<textarea
-				bind:value={draft}
-				rows={Math.min(8, Math.max(2, draft.split('\n').length))}
-				{placeholder}
-				aria-label="Message to OpenCode"
-				class="block w-full resize-none bg-transparent px-4 pt-3 text-[15px] leading-6 outline-none placeholder:opacity-60"
-				onkeydown={(event) => {
-					if (event.key === 'Enter' && !event.shiftKey && !event.isComposing) {
-						event.preventDefault();
-						void send();
-					}
-				}}
-			></textarea>
-			<div class="flex items-center gap-1.5 px-2 pb-2">
-				<AgentModeSwitch {mode} disabled={working} onChange={(next) => void changeMode(next)} />
-				<AgentModelPicker
-					{models}
-					value={model}
-					loading={modelsLoading}
-					disabled={working}
-					{policy}
-					signIn={openwork?.available && !openwork.connected
-						? () => (openworkHidden = false)
-						: undefined}
-					onReload={() => void loadModels()}
-					onChange={(next) => void changeModel(next)}
-				/>
-				<div class="flex-1"></div>
-				{#if !busy}<span class="hidden text-xs opacity-60 md:inline"
-						>Enter sends · Shift+Enter adds a line</span
-					>{/if}
-				{#if busy}
-					<button
-						type="button"
-						class="flex h-8 items-center gap-1.5 rounded-lg bg-[#d8dee9] px-3 text-sm font-medium dark:bg-[#4c566a]"
+		<div class="mx-auto w-full max-w-3xl px-6 pb-5">
+			<RequestError message={errorText} source="Agent" />
+			{#if ((openwork?.available && !openwork.connected) || openworkDone) && !openworkHidden}
+				<div class="mb-3">
+					<AgentOpenWork onDone={signedIn} onDismiss={() => (openworkHidden = true)} />
+				</div>
+			{/if}
+			{#if asking}<p class="mb-2 text-sm text-[#b48ead]">
+					OpenCode waits for your answer above. Stop ends the turn.
+				</p>{/if}
+			<div
+				class="rounded-2xl border border-[#d8dee9] bg-white shadow-[0_1px_2px_#0001,0_8px_24px_#0001] transition-shadow focus-within:shadow-[0_1px_2px_#0002,0_10px_28px_#0002] dark:border-[#4c566a] dark:bg-[#3b4252]"
+			>
+				<textarea
+					bind:value={draft}
+					rows={Math.min(8, Math.max(2, draft.split('\n').length))}
+					{placeholder}
+					aria-label="Message to OpenCode"
+					class="block w-full resize-none border-0 bg-transparent px-4 pt-3 text-[15px] leading-6 shadow-none ring-0 outline-none placeholder:opacity-60 focus:ring-0 focus:outline-none focus-visible:outline-none"
+					onkeydown={(event) => {
+						if (event.key === 'Enter' && !event.shiftKey && !event.isComposing) {
+							event.preventDefault();
+							void send();
+						}
+					}}
+				></textarea>
+				<div class="flex h-11 items-center gap-1.5 px-2 pb-1">
+					<AgentModeSwitch {mode} disabled={working} onChange={(next) => void changeMode(next)} />
+					<AgentModelPicker
+						{models}
+						value={model}
+						loading={modelsLoading}
 						disabled={working}
-						onclick={stop}><Square size={13} />Stop</button
-					>
-				{:else}
+						{policy}
+						signIn={openwork?.available && !openwork.connected
+							? () => (openworkHidden = false)
+							: undefined}
+						onReload={() => void loadModels()}
+						onChange={(next) => void changeModel(next)}
+					/>
 					<button
 						type="button"
-						class="grid size-8 place-items-center rounded-lg bg-[#88c0d0] text-[#2e3440] disabled:opacity-30"
-						aria-label="Send"
-						disabled={!draft.trim() || working}
-						onclick={() => send()}><ArrowUp size={16} /></button
+						class="flex h-8 shrink-0 items-center gap-1.5 rounded-lg px-2 text-sm hover:bg-[#88c0d0]/15 {inspecting
+							? 'bg-[#88c0d0]/15'
+							: ''}"
+						aria-label="Tools in this session: {toolCount} of 3 on"
+						title="Tools in this session"
+						aria-pressed={inspecting}
+						onclick={() => (inspecting = !inspecting)}><Wrench size={14} />{toolCount}</button
 					>
-				{/if}
+					<div class="flex-1"></div>
+					{#if !busy}<span class="hidden text-xs opacity-60 md:inline"
+							>Enter sends · Shift+Enter adds a line</span
+						>{/if}
+					{#if busy}
+						<button
+							type="button"
+							class="flex h-8 shrink-0 items-center gap-1.5 rounded-full bg-[#d8dee9] px-3 text-sm font-medium active:scale-95 dark:bg-[#4c566a]"
+							disabled={working}
+							onclick={stop}><Square size={13} />Stop</button
+						>
+					{:else}
+						<button
+							type="button"
+							class="grid size-8 shrink-0 place-items-center rounded-full bg-[#88c0d0] text-[#2e3440] transition hover:brightness-105 active:scale-95 disabled:opacity-30"
+							aria-label="Send"
+							disabled={!draft.trim() || working}
+							onclick={() => send()}><ArrowUp size={16} /></button
+						>
+					{/if}
+				</div>
 			</div>
 		</div>
 	</div>
+	{#if session && artifact}
+		<AgentArtifact
+			{session}
+			path={artifact}
+			revision={artifactRevision}
+			wide={artifactWide}
+			onWide={(wide) => (artifactWide = wide)}
+			onClose={() => (artifact = undefined)}
+		/>
+	{/if}
+	{#if inspecting}
+		<AgentInspector
+			{messages}
+			{tools}
+			context={contextWindow}
+			{artifacts}
+			draft={!session}
+			disabled={working}
+			onTools={(next) => void changeTools(next)}
+			onOpenArtifact={openArtifact}
+			onClose={() => (inspecting = false)}
+		/>
+	{/if}
 </div>
 
 <style>

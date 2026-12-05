@@ -7,16 +7,23 @@ import { error, json } from '@sveltejs/kit';
 import { mkdir } from 'node:fs/promises';
 import {
 	AGENT_ROOT,
-	AGENT_RULES,
 	agentMetadata,
+	agentRules,
+	allowedOf,
+	toolsOf,
+	validTools,
 	contextFile,
 	createScratch,
 	isAgentSession,
+	listArtifacts,
+	readArtifact,
+	scratchOf,
 	sessionAllowable,
 	validWorksIn,
 	worksInOf,
 	type PermissionRule
 } from '$lib/server/agentSessions';
+import { defaultModelRef } from '$lib/server/aiConfig';
 import { fetchAiChat } from '$lib/server/aiRuntime';
 import type { RequestHandler } from './$types';
 
@@ -131,6 +138,7 @@ async function models() {
 				id: m.id,
 				providerID: m.providerID,
 				name: m.name,
+				modelID: typeof m.modelID === 'string' ? m.modelID : m.id,
 				provider: names.get(m.providerID) ?? m.providerID,
 				context: typeof limit?.context === 'number' ? limit.context : undefined
 			}
@@ -141,6 +149,20 @@ async function models() {
 	const onlyOpenwork = openwork.length > 0 && process.env.AI_OPENWORK_ONLY !== '0';
 	const offered = onlyOpenwork ? openwork : data;
 	const d = fallback.data as ObjectValue | null;
+	const configured = defaultModelRef();
+	const match = (ref?: { id: string; providerID: string } | null) =>
+		ref
+			? offered.find(
+					(m) => m.providerID === ref.providerID && (m.id === ref.id || m.modelID === ref.id)
+				)
+			: undefined;
+	const chosen = match(configured);
+	if (chosen)
+		return {
+			data: offered,
+			default: { id: chosen.id, providerID: chosen.providerID },
+			policy: onlyOpenwork ? 'openwork' : 'all'
+		};
 	let preferred =
 		d && typeof d.id === 'string' && typeof d.providerID === 'string'
 			? { id: d.id, providerID: d.providerID }
@@ -234,6 +256,8 @@ async function sessions() {
 				created: s.time?.created ?? 0,
 				updated: s.time?.updated ?? s.time?.created ?? 0,
 				worksIn: worksInOf(s),
+				tools: toolsOf(s),
+				cost: typeof s.cost === 'number' ? s.cost : 0,
 				model: s.model,
 				agent: s.agent ?? 'build',
 				busy,
@@ -295,6 +319,15 @@ export const GET: RequestHandler = async ({ url, request }) => {
 	if (action === 'openworkAttempt')
 		return json(await openworkAttempt(url.searchParams.get('attempt')), NO_STORE);
 	const { base, info } = await agentSession(url.searchParams.get('session'));
+	if (action === 'artifacts' || action === 'artifact') {
+		const directory = (info.location as { directory?: string } | undefined)?.directory ?? '';
+		const scratch = await scratchOf(directory).catch(() => error(404, 'Session folder not found.'));
+		if (action === 'artifacts') return json({ data: await listArtifacts(scratch) }, NO_STORE);
+		const html = await readArtifact(scratch, url.searchParams.get('path')).catch(() =>
+			error(404, 'Artifact not found.')
+		);
+		return json({ html }, NO_STORE);
+	}
 	if (action === 'snapshot') {
 		const [messages, permission, active, inbox] = await Promise.all([
 			read(`${base}/message?order=desc&limit=100`),
@@ -312,7 +345,11 @@ export const GET: RequestHandler = async ({ url, request }) => {
 					title: info.title,
 					model: info.model,
 					agent: info.agent,
-					worksIn: worksInOf(info)
+					worksIn: worksInOf(info),
+					tools: toolsOf(info),
+					cost: info.cost,
+					tokens: info.tokens,
+					time: info.time
 				},
 				busy: Boolean((active.data as ObjectValue | undefined)?.[info.id]),
 				inbox: inbox.data
@@ -377,14 +414,16 @@ export const POST: RequestHandler = async ({ request }) => {
 		if (!worksIn) error(400, 'Choose up to 16 containers by name.');
 		if (body.agent !== undefined && !AGENTS.includes(String(body.agent)))
 			error(400, 'Choose Build or Plan.');
+		const tools = validTools(body.tools);
+		if (!tools) error(400, 'Choose ask, allow or off for each tool source.');
 		const directory = await createScratch();
 		return json(
 			await read(
 				'/api/session',
 				send({
 					location: { directory },
-					metadata: agentMetadata(worksIn),
-					permissions: AGENT_RULES,
+					metadata: agentMetadata(worksIn, tools),
+					permissions: agentRules(tools),
 					...(body.agent ? { agent: body.agent } : {}),
 					...(body.model ? { model: modelRef(body.model) } : {})
 				})
@@ -399,7 +438,11 @@ export const POST: RequestHandler = async ({ request }) => {
 		return json(
 			await read(
 				`${base}/prompt`,
-				send({ id: messageId, text: body.text, files: [contextFile(worksInOf(info))] })
+				send({
+					id: messageId,
+					text: body.text,
+					files: [contextFile(worksInOf(info), toolsOf(info))]
+				})
 			)
 		);
 	}
@@ -422,7 +465,31 @@ export const POST: RequestHandler = async ({ request }) => {
 	if (body.action === 'worksIn') {
 		const worksIn = validWorksIn(body.worksIn);
 		if (!worksIn) error(400, 'Choose up to 16 containers by name.');
-		return json(await read(base, send({ metadata: agentMetadata(worksIn) }, 'PATCH')));
+		return json(
+			await read(
+				base,
+				send({ metadata: agentMetadata(worksIn, toolsOf(info), allowedOf(info)) }, 'PATCH')
+			)
+		);
+	}
+	if (body.action === 'tools') {
+		const tools = validTools(body.tools);
+		if (!tools || body.tools === undefined)
+			error(400, 'Choose ask, allow or off for each tool source.');
+		// Rebuild the rules: an Off source drops its session allows too, until it is on again.
+		const allowed = allowedOf(info);
+		return json(
+			await read(
+				base,
+				send(
+					{
+						metadata: agentMetadata(worksInOf(info), tools, allowed),
+						permissions: agentRules(tools, allowed)
+					},
+					'PATCH'
+				)
+			)
+		);
 	}
 	if (body.action === 'permission') {
 		const requestId = id(body.permission, PERMISSION_ID);
@@ -436,11 +503,18 @@ export const POST: RequestHandler = async ({ request }) => {
 			) as ObjectValue | undefined;
 			if (!asked) error(404, 'The request is no longer open.');
 			if (!sessionAllowable(asked.action)) error(400, 'This request can only be allowed once.');
-			const rules = [
-				...(info.permissions ?? AGENT_RULES),
-				{ action: asked.action, resource: '*', effect: 'allow' }
-			];
-			await read(base, send({ permissions: rules }, 'PATCH'));
+			const tools = toolsOf(info);
+			const allowed = [...new Set([...allowedOf(info), asked.action])];
+			await read(
+				base,
+				send(
+					{
+						metadata: agentMetadata(worksInOf(info), tools, allowed),
+						permissions: agentRules(tools, allowed)
+					},
+					'PATCH'
+				)
+			);
 		}
 		return json(
 			await read(

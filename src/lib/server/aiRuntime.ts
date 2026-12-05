@@ -8,7 +8,7 @@ import { aiDirectory } from './aiPaths.js';
 import { scratchOf } from './agentSessions.js';
 import { validAiId, type AiRequest } from './aiSessions.js';
 import { terminateTerminalTree } from './terminalProcesses.js';
-import { inlineConfig, withDefaultPlugins } from './aiConfig.js';
+import { freeModelsSwitch, inlineConfig, withDefaultPlugins, withModelPolicy } from './aiConfig.js';
 
 type State = 'starting' | 'ready' | 'failed' | 'stopped';
 type Runtime = {
@@ -252,10 +252,10 @@ export function startAi(mcp?: { url: string; token: string }) {
 			if (closing) return;
 			endpoint = `http://127.0.0.1:${port}`;
 			const configured = inlineConfig(process.env.OPENCODE_CONFIG_CONTENT);
-			const config: Record<string, unknown> = {
+			const config: Record<string, unknown> = withModelPolicy({
 				...configured,
 				plugins: withDefaultPlugins(configured.plugins)
-			};
+			});
 			if (mcp) {
 				// This directory is owned by this runtime only. Do not overwrite user configuration.
 				privateDirectory = await mkdtemp(join(storage, 'runtime-mcp-'));
@@ -289,7 +289,10 @@ export function startAi(mcp?: { url: string; token: string }) {
 					}
 				};
 			}
-			const mcpConfig: NodeJS.ProcessEnv = { OPENCODE_CONFIG_CONTENT: JSON.stringify(config) };
+			const mcpConfig: NodeJS.ProcessEnv = {
+				OPENCODE_CONFIG_CONTENT: JSON.stringify(config),
+				OPENCODE_DISABLE_FREE_MODELS: freeModelsSwitch()
+			};
 			if (closing) return;
 			const code = launch(
 				`${process.env.HOME}/.opencode/bin/opencode`,

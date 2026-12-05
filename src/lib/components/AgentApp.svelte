@@ -5,9 +5,15 @@
 -->
 <script lang="ts">
 	import { onMount } from 'svelte';
-	import { FolderClosed, MessageSquare, PanelLeftOpen, SquareTerminal } from 'lucide-svelte';
+	import {
+		ChartColumn,
+		FolderClosed,
+		MessageSquare,
+		PanelLeftOpen,
+		SquareTerminal
+	} from 'lucide-svelte';
 	import type { ContainerData } from '$lib/types';
-	import type { AgentContainer, AgentSession } from '$lib/chatTypes';
+	import { TOOL_DEFAULTS, usd, type AgentContainer, type AgentSession } from '$lib/chatTypes';
 	import { formatRemaining, useBrainAccess } from '$lib/brainAccess.svelte';
 	import { isAppContainer } from '$lib/devcontainerIdentity';
 	import NativeChat, { type AgentSpec } from './NativeChat.svelte';
@@ -30,8 +36,10 @@
 	let mode = $state<'chat' | 'tui'>('chat');
 	let terminalOpened = $state(false);
 	let rail = $state(true);
+	/** Session panel with usage, tools and artifacts */
+	let inspecting = $state(false);
 	let renaming = $state<string | null>(null);
-	let spec = $state<AgentSpec>({ worksIn: [], agent: 'build' });
+	let spec = $state<AgentSpec>({ worksIn: [], agent: 'build', tools: { ...TOOL_DEFAULTS } });
 	let granting = $state<ContainerData>();
 	let archived = $state<AgentSession>();
 	let listError = $state('');
@@ -256,6 +264,21 @@
 					}}><SquareTerminal size={14} /> TUI</button
 				>
 			</div>
+			{#if mode === 'chat'}
+				<button
+					type="button"
+					class="flex h-8 shrink-0 items-center gap-1.5 rounded-lg px-2 text-sm tabular-nums hover:bg-[#88c0d0]/15 {inspecting
+						? 'bg-[#88c0d0]/20'
+						: 'opacity-80'}"
+					aria-label="Session usage and tools"
+					aria-pressed={inspecting}
+					title="Session usage and tools"
+					onclick={() => (inspecting = !inspecting)}
+					><ChartColumn size={15} />{#if current?.cost}<span class="hidden lg:inline"
+							>{usd(current.cost)}</span
+						>{/if}</button
+				>
+			{/if}
 		</header>
 		{#if archived || listError}
 			<div class="mx-auto w-full max-w-3xl px-6 pt-3">
@@ -282,6 +305,7 @@
 					session={active}
 					visible={visible && mode === 'chat'}
 					{spec}
+					bind:inspecting
 					placeholder={first
 						? `Ask OpenCode to work in ${labelOf(first)}`
 						: current
@@ -291,7 +315,7 @@
 					onSpec={(patch) => (spec = { ...spec, ...patch })}
 					onCreated={(id) => {
 						active = id;
-						spec = { worksIn: [], agent: 'build' };
+						spec = { worksIn: [], agent: 'build', tools: { ...TOOL_DEFAULTS } };
 						void loadSessions();
 					}}
 					onChanged={() => void loadSessions()}

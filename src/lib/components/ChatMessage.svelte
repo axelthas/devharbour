@@ -7,9 +7,25 @@
 	/* eslint-disable svelte/no-at-html-tags -- markdown() sanitizes all rendered HTML. */
 	import { Marked } from 'marked';
 	import sanitizeHtml from 'sanitize-html';
-	import { Bot, Box, Check, ChevronRight, Lightbulb, Square, X } from 'lucide-svelte';
 	import {
+		Bot,
+		Box,
+		Check,
+		ChevronRight,
+		Code,
+		Eye,
+		Globe,
+		Layers,
+		Lightbulb,
+		Plug,
+		Square,
+		X
+	} from 'lucide-svelte';
+	import {
+		artifactOf,
 		devharbourTool,
+		progressOf,
+		tokenTotal,
 		stepOf,
 		targetOf,
 		type AgentStep,
@@ -25,13 +41,29 @@
 		modelName: (model: { id: string; providerID: string }) => string;
 		/** Container behind a DevHarbour grant target ID */
 		containerOf: (target: string) => { name: string; label: string } | undefined;
+		/** Open the session panel with usage */
+		onStats?: () => void;
+		/** Open an artifact of this session */
+		onOpenArtifact?: (path: string) => void;
+		/** The OpenWork Gateway MCP server name */
+		gateway?: string;
 	}
-	let { message, lead = false, modelName, containerOf }: Props = $props();
+	let {
+		message,
+		lead = false,
+		modelName,
+		containerOf,
+		onStats,
+		onOpenArtifact,
+		gateway = 'openwork-cloud'
+	}: Props = $props();
 
 	type Item =
 		| { kind: 'text' | 'reasoning'; key: string; text: string }
 		| { kind: 'runs'; key: string; target?: string; steps: AgentStep[] }
-		| { kind: 'tool'; key: string; name: string; status: string };
+		| { kind: 'tool'; key: string; name: string; status: string; arg: string; source: string }
+		| { kind: 'html'; key: string; text: string }
+		| { kind: 'artifact'; key: string; path: string; saves: number };
 
 	/** Escape text for the code block renderer. */
 	function escape(text: string): string {
@@ -112,35 +144,114 @@
 		setTimeout(() => (button.textContent = 'Copy'), 1400);
 	}
 
-	/** Group DevHarbour calls by container; output reads join the card of the command they read. */
+	/** Split reply text into Markdown and html code blocks; html blocks render as previews. */
+	function segments(text: string, key: string): Item[] {
+		const out: Item[] = [];
+		let at = 0;
+		for (const m of text.matchAll(/```html[^\n]*\n([\s\S]*?)```/g)) {
+			const before = text.slice(at, m.index);
+			if (before.trim()) out.push({ kind: 'text', key: `${key}-${at}`, text: before });
+			out.push({ kind: 'html', key: `${key}-h${m.index}`, text: m[1] });
+			at = (m.index ?? 0) + m[0].length;
+		}
+		const rest = text.slice(at);
+		if (rest.trim()) out.push({ kind: 'text', key: `${key}-${at}`, text: rest });
+		return out;
+	}
+	/** The first short string argument of a tool call, for its one-line summary. */
+	function argOf(part: ChatPart): string {
+		const input = (part.state?.input ?? {}) as Record<string, unknown>;
+		const value = Object.values(input).find((v) => typeof v === 'string' && v.trim());
+		return typeof value === 'string' ? value.replace(/\s+/g, ' ').slice(0, 160) : '';
+	}
+
+	/**
+	 * Group DevHarbour calls by container. A read_output call folds into the command it reads, by
+	 * execution or shell ID, so a long build is one row with a count, not one card per poll.
+	 */
 	function itemsOf(parts: ChatPart[]): Item[] {
 		const items: Item[] = [];
+		const executions: Record<string, AgentStep> = {};
+		const artifacts: Record<string, Extract<Item, { kind: 'artifact' }>> = {};
 		parts.forEach((part, index) => {
 			const key = `${message.id}-${index}`;
-			if (part.type === 'text' || part.type === 'reasoning') {
-				if (part.text?.trim()) items.push({ kind: part.type, key, text: part.text });
+			if (part.type === 'text') {
+				if (part.text?.trim()) items.push(...segments(part.text, key));
+				return;
+			}
+			if (part.type === 'reasoning') {
+				if (part.text?.trim()) items.push({ kind: 'reasoning', key, text: part.text });
 				return;
 			}
 			if (part.type !== 'tool') return;
+			const artifact = artifactOf(part);
+			if (artifact) {
+				const seen = artifacts[artifact];
+				if (seen) seen.saves += 1;
+				else
+					items.push((artifacts[artifact] = { kind: 'artifact', key, path: artifact, saves: 1 }));
+				return;
+			}
 			const tool = devharbourTool(part.name);
 			if (!tool) {
+				const name = part.name ?? 'Tool';
 				items.push({
 					kind: 'tool',
 					key,
-					name: part.name ?? 'Tool',
-					status: part.state?.status ?? 'starting'
+					name: name.startsWith(`${gateway}_`) ? name.slice(gateway.length + 1) : name,
+					status: part.state?.status ?? 'starting',
+					arg: argOf(part),
+					source: name.startsWith(`${gateway}_`)
+						? 'gateway'
+						: ['websearch', 'webfetch'].includes(name)
+							? 'web'
+							: 'other'
 				});
 				return;
 			}
+			const step = stepOf(part);
+			if (tool === 'read_output') {
+				const input = (part.state?.input ?? {}) as Record<string, unknown>;
+				const read =
+					typeof input.execution_id === 'string' ? executions[input.execution_id] : undefined;
+				if (read) {
+					read.reads += 1;
+					if (step.output && !step.running)
+						read.output = `${read.output}\n${step.output}`.trimStart();
+					read.running = step.running;
+					if (!step.running) {
+						read.still = step.still;
+						if (step.exit !== undefined) read.exit = step.exit;
+						read.failed = step.failed;
+					}
+					return;
+				}
+			}
+			if (step.exec) executions[step.exec] = step;
 			const target = targetOf(part);
 			const last = items[items.length - 1];
 			if (last?.kind === 'runs' && (target === undefined || last.target === target)) {
-				last.steps.push(stepOf(part));
+				last.steps.push(step);
 				last.target ??= target;
-			} else items.push({ kind: 'runs', key, target, steps: [stepOf(part)] });
+			} else items.push({ kind: 'runs', key, target, steps: [step] });
 		});
 		return items;
 	}
+	/** Wrap model HTML so it cannot load anything from the network. */
+	function sandboxed(html: string): string {
+		const csp = `<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data: blob:; style-src 'unsafe-inline'; script-src 'unsafe-inline'; font-src data:">`;
+		return `${csp}${html}`;
+	}
+	/** Duration as 21 s or 1 m 52 s. */
+	function duration(ms: number): string {
+		const s = Math.max(0, Math.round(ms / 1000));
+		return s < 60 ? `${s} s` : `${Math.floor(s / 60)} m ${s % 60} s`;
+	}
+	/** 8.2k or 1.3M tokens. */
+	function compact(n: number): string {
+		return n >= 1e6 ? `${(n / 1e6).toFixed(1)}M` : n >= 1e3 ? `${(n / 1e3).toFixed(1)}k` : `${n}`;
+	}
+	let htmlCode = $state<Record<string, boolean>>({});
 	const items = $derived(itemsOf(message.content ?? []));
 	const userText = $derived(message.text ?? '');
 	let openSteps = $state<Record<string, boolean>>({});
@@ -194,7 +305,7 @@
 				</div>
 			{:else if item.kind === 'runs'}
 				{@const container = item.target ? containerOf(item.target) : undefined}
-				{@const running = item.steps.some((step) => step.running)}
+				{@const running = item.steps.some((step) => step.running || step.still)}
 				<section
 					class="overflow-hidden rounded-xl border bg-white/40 dark:bg-[#2e3440]/40 {running
 						? 'border-[#88c0d0]/60'
@@ -236,18 +347,22 @@
 						<ul>
 							{#each item.steps as step (step.id)}
 								{@const tail = step.output.trimEnd().split('\n').slice(-3)}
+								{@const progress = step.running || step.still ? progressOf(step.output) : undefined}
 								<li class="border-t border-[#d8dee9] dark:border-[#434c5e]">
 									<button
 										type="button"
 										class="flex w-full items-center gap-2.5 px-3 py-2 text-left text-sm enabled:hover:bg-[#88c0d0]/10"
-										disabled={!step.output}
+										disabled={!step.output || step.shell}
 										title={step.goal}
 										aria-expanded={Boolean(openSteps[step.id])}
 										onclick={() => (openSteps[step.id] = !openSteps[step.id])}
 									>
 										<span class="grid size-4 shrink-0 place-items-center">
-											{#if step.running}<span
+											{#if step.shell}<span class="size-2 rounded-full bg-[#a3be8c]"></span>
+											{:else if step.running}<span
 													class="size-3.5 animate-spin rounded-full border-2 border-[#88c0d0]/30 border-t-[#88c0d0]"
+												></span>
+											{:else if step.still}<span class="agent-live size-2 rounded-full bg-[#88c0d0]"
 												></span>
 											{:else if step.failed}<X size={14} class="text-[#bf616a]" />
 											{:else}<Check size={14} class="text-[#a3be8c]" />{/if}
@@ -260,11 +375,34 @@
 													>$
 												</span>{/if}{step.command}</span
 										>
-										{#if step.exit !== undefined && step.exit !== 0}<span
+										{#if step.reads}<span
+												class="shrink-0 rounded-md bg-[#d8dee9]/70 px-1.5 text-xs tabular-nums dark:bg-[#4c566a]/70"
+												title="read_output calls folded into this command"
+												>read output ×{step.reads}</span
+											>{/if}
+										{#if step.shell}<span class="shrink-0 font-mono text-xs opacity-60"
+												>open · idle</span
+											>
+										{:else if progress}<span
+												class="shrink-0 font-mono text-xs tabular-nums opacity-70"
+												>{progress[0]}/{progress[1]}</span
+											>
+										{:else if step.still}<span class="shrink-0 text-xs opacity-70">running</span>
+										{:else if step.exit !== undefined && step.exit !== 0}<span
 												class="shrink-0 font-mono text-[#bf616a]">exit {step.exit}</span
 											>{/if}
 									</button>
-									{#if step.running && step.output}
+									{#if progress}
+										<div
+											class="mr-3 mb-1 ml-9 h-1 overflow-hidden rounded-full bg-[#d8dee9] dark:bg-[#434c5e]"
+										>
+											<div
+												class="h-full rounded-full bg-[#88c0d0] transition-[width] duration-500"
+												style:width="{(progress[0] / progress[1]) * 100}%"
+											></div>
+										</div>
+									{/if}
+									{#if (step.running || step.still) && step.output && !openSteps[step.id]}
 										<div
 											class="truncate pr-3 pb-2 pl-9 font-mono text-xs leading-5 opacity-70"
 											aria-live="polite"
@@ -284,20 +422,96 @@
 					{/if}
 				</section>
 			{:else if item.kind === 'tool'}
-				<p class="flex items-center gap-2 text-sm opacity-70">
-					{#if item.status === 'error'}<Square size={12} />{:else}<Check size={13} />{/if}
-					<span class="font-mono">{item.name}</span>
-					<span>{item.status === 'error' ? 'blocked or failed' : item.status}</span>
+				<p
+					class="flex items-center gap-2.5 rounded-xl border border-[#d8dee9] px-3 py-2 text-sm dark:border-[#434c5e]"
+					title={item.source === 'gateway' ? `OpenWork Gateway · ${gateway}` : undefined}
+				>
+					{#if item.source === 'web'}<Globe size={15} class="shrink-0 text-[#8fbcbb]" />
+					{:else if item.source === 'gateway'}<Plug size={15} class="shrink-0 text-[#b48ead]" />
+					{:else}<Square size={13} class="shrink-0 opacity-60" />{/if}
+					<span class="shrink-0 font-mono">{item.name}</span>
+					<span class="min-w-0 flex-1 truncate opacity-60">{item.arg}</span>
+					{#if item.status === 'error'}<X size={14} class="shrink-0 text-[#bf616a]" />
+					{:else if item.status === 'completed'}<Check size={14} class="shrink-0 text-[#a3be8c]" />
+					{:else}<span
+							class="size-3.5 shrink-0 animate-spin rounded-full border-2 border-[#88c0d0]/30 border-t-[#88c0d0]"
+						></span>{/if}
 				</p>
+			{:else if item.kind === 'html'}
+				<div
+					class="overflow-hidden rounded-xl border border-[#d8dee9] dark:border-[#434c5e]"
+					data-html-preview
+				>
+					<div
+						class="flex h-9 items-center gap-1 border-b border-[#d8dee9] pr-1.5 pl-3 text-xs dark:border-[#434c5e]"
+					>
+						<span class="font-mono opacity-70">html</span><span class="flex-1"></span>
+						<button
+							type="button"
+							class="flex h-7 items-center gap-1.5 rounded-md px-2 hover:bg-[#88c0d0]/15"
+							aria-pressed={!htmlCode[item.key]}
+							onclick={() => (htmlCode[item.key] = false)}><Eye size={13} />Preview</button
+						>
+						<button
+							type="button"
+							class="flex h-7 items-center gap-1.5 rounded-md px-2 hover:bg-[#88c0d0]/15"
+							aria-pressed={Boolean(htmlCode[item.key])}
+							onclick={() => (htmlCode[item.key] = true)}><Code size={13} />Code</button
+						>
+					</div>
+					{#if htmlCode[item.key]}
+						<pre class="tool-output m-0 rounded-none">{item.text}</pre>
+					{:else}
+						<iframe
+							title="HTML preview from OpenCode"
+							srcdoc={sandboxed(item.text)}
+							sandbox="allow-scripts"
+							class="block h-72 w-full resize-y border-0 bg-white"
+						></iframe>
+					{/if}
+				</div>
+			{:else if item.kind === 'artifact'}
+				<button
+					type="button"
+					class="flex w-full items-center gap-3 rounded-xl border border-[#d8dee9] p-3 text-left hover:border-[#b48ead]/60 hover:bg-[#b48ead]/10 dark:border-[#434c5e]"
+					onclick={() => onOpenArtifact?.(item.path)}
+				>
+					<span class="grid size-10 shrink-0 place-items-center rounded-lg bg-[#b48ead]/15"
+						><Layers size={18} class="text-[#b48ead]" /></span
+					>
+					<span class="min-w-0 flex-1">
+						<span class="block truncate font-medium"
+							>{item.path.split('/').slice(-2, -1)[0] ?? item.path}</span
+						>
+						<span class="block truncate font-mono text-xs opacity-60"
+							>{item.path} · {item.saves} {item.saves === 1 ? 'save' : 'saves'}</span
+						>
+					</span>
+					<span class="flex shrink-0 items-center gap-1 text-sm text-[#b48ead]"
+						>Open<ChevronRight size={15} /></span
+					>
+				</button>
 			{/if}
 		{/each}
 		{#if message.error}<p class="text-sm text-[#bf616a]">
 				{message.error.message ?? 'OpenCode encountered an error.'}
 			</p>{/if}
 		{#if message.model && message.time?.completed}
-			<p class="text-xs opacity-60">
-				{modelName(message.model)} · {message.agent === 'plan' ? 'Plan' : 'Build'}
-			</p>
+			<button
+				type="button"
+				class="text-xs tabular-nums opacity-60 hover:opacity-100"
+				title="Show session usage"
+				onclick={() => onStats?.()}
+			>
+				{modelName(message.model)} · {message.agent === 'plan'
+					? 'Plan'
+					: 'Build'}{#if message.time.created}
+					· {duration(
+						message.time.completed - message.time.created
+					)}{/if}{#if tokenTotal(message.tokens)}
+					· {compact(tokenTotal(message.tokens))} tokens{/if}{#if message.cost}
+					· ${message.cost.toFixed(2)}{/if}
+			</button>
 		{/if}
 	</article>
 {:else if message.type === 'idle' && message.outcome === 'failed'}
