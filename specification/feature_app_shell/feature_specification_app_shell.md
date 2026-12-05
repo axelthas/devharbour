@@ -125,7 +125,9 @@ request recovers. An expired session must link to sign-in instead of offering
 Retry. A failed write with an uncertain outcome must not be retried implicitly.
 
 The desktop toolbar must provide a Problems list for request failures recorded
-by its views. Dismissing a notice must not clear its history. The list must keep
+by its views. Selecting the bell must show the list below the toolbar, above
+the active app. Opening the list clears the unread badge but keeps the entries.
+Dismissing a notice must not clear its history. The list must keep
 at most 50 entries in memory and provide an explicit Clear action. It must not
 persist to disk or record terminal output or request headers.
 Local workspace action failures must appear as dismissible toasts, without

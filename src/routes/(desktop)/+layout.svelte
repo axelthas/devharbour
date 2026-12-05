@@ -1066,9 +1066,10 @@
 				{/if}
 			</nav>
 			<div class="flex min-w-0 flex-1 flex-col">
+				<!-- Toolbar popovers must extend below the header, above the active app. -->
 				<header
 					aria-label="App header"
-					class="flex h-14 shrink-0 items-center gap-1 overflow-hidden border-b border-[#d8dee9] bg-[#e5e9f0] px-3 dark:border-[#434c5e] dark:bg-[#3b4252]"
+					class="relative z-40 flex h-14 shrink-0 items-center gap-1 overflow-x-clip border-b border-[#d8dee9] bg-[#e5e9f0] px-3 dark:border-[#434c5e] dark:bg-[#3b4252]"
 				>
 					{#if appRoute && selected}
 						{@const graphic = serviceGraphic(

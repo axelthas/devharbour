@@ -26,9 +26,19 @@ test('dismissing a request failure leaves its details in Problems', async ({ pag
 	await expect(notice).toBeVisible();
 	await notice.getByRole('button', { name: 'Dismiss error' }).click();
 	await expect(notice).toHaveCount(0);
-	await page.getByRole('button', { name: /^Problems/ }).click();
+	await page.getByRole('button', { name: 'Problems, 1 new' }).click();
 	const history = page.getByRole('region', { name: 'Problems' });
-	await expect(history).toContainText('Fixture: containers unavailable.');
+	const entry = history.getByText('Fixture: containers unavailable.', { exact: false });
+	// Playwright's visibility check alone does not detect clipping by the toolbar.
+	await expect
+		.poll(() =>
+			entry.evaluate((element) => {
+				const { x, y, width, height } = element.getBoundingClientRect();
+				return element.contains(document.elementFromPoint(x + width / 2, y + height / 2));
+			})
+		)
+		.toBe(true);
+	await expect(page.getByRole('button', { name: 'Problems', exact: true })).toBeVisible();
 	await history.getByRole('button', { name: 'Clear history' }).click();
 	await page.getByRole('button', { name: /^Problems/ }).click();
 	await expect(history).toContainText('No problems recorded.');
