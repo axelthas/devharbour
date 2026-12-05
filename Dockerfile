@@ -68,7 +68,7 @@ RUN curl -fsSL https://cli.github.com/packages/githubcli-archive-keyring.gpg \
     && rm -rf /var/lib/apt/lists/*
 ENV NPM_CONFIG_PREFIX=/opt/dashboard-tools
 ENV PATH="/opt/dashboard-tools/bin:${PATH}"
-ARG OPENCODE_VERSION=2.3.0
+ARG OPENCODE_VERSION=2.4.4
 ARG OPENCHAMBER_VERSION=2.7.1
 # Seed a user-writable persistent installation at runtime, as dev-bootstrap does.
 RUN set -eu; \

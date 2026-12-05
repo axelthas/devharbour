@@ -125,7 +125,9 @@ request recovers. An expired session must link to sign-in instead of offering
 Retry. A failed write with an uncertain outcome must not be retried implicitly.
 
 The desktop toolbar must provide a Problems list for request failures recorded
-by its views. Dismissing a notice must not clear its history. The list must keep
+by its views. Selecting the bell must show the list below the toolbar, above
+the active app. Opening the list clears the unread badge but keeps the entries.
+Dismissing a notice must not clear its history. The list must keep
 at most 50 entries in memory and provide an explicit Clear action. It must not
 persist to disk or record terminal output or request headers.
 Local workspace action failures must appear as dismissible toasts, without
@@ -153,11 +155,140 @@ their source views. Leaving Activity must not cancel a run.
 
 ## Agent
 
-The Agent app must offer an explicit OpenCode TUI launch inside the main area. The OpenCode TUI
-viewer must use wterm, because xterm.js renders the OpenCode TUI incorrectly.
-It must reuse the existing authenticated AI launch API and persistent terminal.
-Opening the app must not grant MCP access or expose the OpenCode credential.
-Navigating away must not stop the OpenCode session.
+The Agent app is a session app. It shows every Agent session in a history rail
+and the selected session as Chat or as the OpenCode TUI. Opening the app must
+not grant MCP access or expose the OpenCode credential. Switching views,
+switching sessions or navigating away must not stop a session.
+
+### Sessions and history
+
+The history rail lists every Agent session of this DevHarbour, newest first.
+Sessions that wait for a permission answer come first, under Needs your answer.
+The other sessions group by the day of their last change: Today, Yesterday,
+Previous 7 days, then by month. A dot marks a running session. Search filters by
+title and container. The row menu renames a session, opens it in the TUI, or
+archives it. Archive offers Undo for 8 seconds. The rail polls the history every
+5 seconds while the app is visible.
+
+An Agent session is an OpenCode session that the dashboard created with the
+metadata `devharbour.agent = true`, in a scratch folder. Sessions of other
+clients are not listed and cannot be opened through the Agent API.
+
+### Session storage
+
+DevHarbour stores each session's private files and artifacts under
+`/dashboard-ai/agent` (mode 700). The OpenCode database stores conversation
+history. Both use the existing named AI volume mounted at `/dashboard-ai`.
+Restart, rebuild and update must reuse the same volume for an installed
+instance. The dashboard resolves the private folder before opening the TUI;
+the folder is not a user-facing workspace.
+
+### Works in
+
+A new session opens on "Start a conversation". The operator can send a message
+without choosing a container, or select one or more eligible running
+containers. A container without a DevHarbour grant offers Grant, which
+opens the same grant review as Brain. Brain and the Agent share one grant per
+container. Works in is stored in the session metadata and can change at any
+time. Each prompt carries it to the model as an inline context file, which the
+transcript does not show. Works in tells the agent where to work; the grant is
+the boundary. With no container, the session is a plain conversation.
+
+### Permissions
+
+Agent sessions deny tools by default. They allow `question` and restrict local
+file reads and edits to the session's `artifacts/` directory. They deny the local
+shell and subagents. The Session panel configures each source:
+
+| Source           | Default | Ask behavior                                                                                                          |
+| ---------------- | ------- | --------------------------------------------------------------------------------------------------------------------- |
+| DevHarbour MCP   | Ask     | Ask before executing a command, opening a shell or writing to stdin. Read-only calls do not prompt.                   |
+| OpenWork Gateway | Ask     | Ask before each Gateway call.                                                                                         |
+| Web              | Allow   | Ask before `websearch` or `webfetch` if switched to Ask. Web search also needs an available OpenCode search provider. |
+
+Off disables the source. Allow skips the session prompt but does not override
+server policies or container grants. For a pending request, the operator can
+allow once or deny. For DevHarbour requests, the operator can also allow that
+action for this session. The TUI uses the same session rules.
+
+### Chat
+
+Text and reasoning stream as events arrive. Reasoning folds to one line.
+Markdown is sanitized. Code blocks show their language and have a Copy button.
+A completed HTML code block offers Preview and Code views. The preview renders
+in a sandboxed frame with an opaque origin and a restrictive content policy.
+
+DevHarbour commands show in a card grouped by container. Output reads for the
+same execution fold into the command row. The row distinguishes the tool call
+from the command that it started, and shows the latest three output lines and a
+progress count if the output contains a build counter. An open shell shows as
+idle when it is ready. Reconnecting reloads the latest 100 messages. The
+operator can interrupt a session.
+
+The composer has Build and Plan, the model picker, the Tools button and Send.
+The Tools button and the usage button in the header open the Session panel.
+Assistant steps for one turn share a footer with duration, model and reported
+usage. The Session panel shows cost, tokens by type, context use, time and
+turns. Time and turn count reflect the messages loaded in the chat.
+
+### Artifacts
+
+The agent can save a self-contained HTML prototype to
+`artifacts/<name>/index.html` in its session folder. The chat and Session panel
+can open the prototype beside the conversation. The viewer offers Preview,
+Code, reload and width controls. A save replaces the file. The transcript can
+count saves but does not retain earlier versions. The bridge serves only the
+HTML text from the selected session. The viewer uses a sandboxed frame.
+
+### TUI
+
+The TUI view opens the selected session with `opencode --session` in its scratch
+folder, in wterm, because xterm.js renders the OpenCode TUI incorrectly. Each
+session keeps its TUI while the app runs. It reuses the authenticated AI launch
+API and persistent terminal.
+
+### Bridge
+
+The dashboard proxies only the operations needed for the history, models,
+snapshots, prompts, interrupts, renames, archives, Works in, agents, models and
+permission replies, session tools, artifact listing and reads, and a session-filtered event stream. The OpenCode server
+address and password remain on the dashboard server. Mutations use the
+dashboard authentication and same-origin policy. Model provider headers and
+bodies are not sent to the browser. OpenCode 2.4.4 or later in the v2 series is
+required.
+
+### OpenWork in OpenCode
+
+The DevHarbour OpenCode server must load the `opencode-openwork` plugin by default. DevHarbour adds
+it to the inline OpenCode configuration once, next to any inherited plugins. `AI_OPENWORK_PLUGIN=0`
+turns this off. OpenCode installs the package into its cache on first start, so that start needs
+network access.
+
+When the plugin is loaded and nobody has signed in, the Agent must show a sign-in panel above the
+composer. The model picker must also offer the sign-in. Sign-in uses the plugin's device-code
+method through the OpenCode server:
+
+1. The operator selects **Sign in to OpenWork**.
+2. DevHarbour shows the confirmation code and a link to the OpenWork sign-in page.
+3. The operator signs in, chooses the organization and approves the code on any device.
+4. DevHarbour polls the attempt. On completion it reloads OpenCode and loads the models again.
+
+OpenCode keeps the credential in the DevHarbour AI volume. The browser never receives it.
+
+The server defaults to the OpenWork Auto Router using the same model reference
+and provider policy as the dev-bootstrap OpenCode feature. The chat picker
+prefers that reference when it is available. Chat and TUI share the server.
+The server sets `OPENCODE_DISABLE_FREE_MODELS=1` by default.
+`AI_OPENWORK_ONLY=0` disables the OpenWork-only policy; set
+`OPENCODE_DISABLE_FREE_MODELS=0` separately to opt back into free models.
+
+### opencode in DevHarbour terminals
+
+The `opencode` command in DevHarbour terminals must attach to the DevHarbour OpenCode server with
+`--server` only for commands that accept it. Commands that only change local files or the binary
+(`plugin add`, `plugin remove`, `mcp add`, `debug paths`, `upgrade`, `uninstall`, `acp`, `pair`,
+`serve`, `service`) must run unchanged against the same home. After `plugin add`, `plugin remove`
+or `mcp add` succeeds, the command must reload the server so the change applies.
 
 ### OpenCode and DevHarbour MCP
 
@@ -170,9 +301,19 @@ container access is granted automatically. The existing external Brain MCP
 endpoint remains opt-in and its configuration is unchanged.
 
 OpenCode runs with the DevHarbour operator's local filesystem and Docker access.
-The MCP grants limit only calls made through MCP; they do not confine OpenCode's
-own tools. OpenCode may also honor project configuration that overrides its MCP
-entry. The operator must treat the Agent as having the same broad access as a
-local DevHarbour terminal. The MCP credential must not be sent to the browser,
-placed in a repository, or printed in logs. Native chat and tool approval UI
-are separate capabilities and are not implied by this connection.
+The Agent session rules close OpenCode's own tools in Agent sessions, but they
+do not confine other OpenCode sessions, such as a TUI that the operator opens
+in a workspace folder from a terminal. The MCP credential must not be sent to
+the browser, placed in a repository, or printed in logs.
+
+The volume also stores OpenCode configuration, credentials, data, state, cache
+and the installed executable. Startup links the OpenCode home and config to the
+mounted volume, following the dev-bootstrap OpenCode feature pattern. The
+registry default is `dashboard_ai`; a named managed instance can use a
+separate volume. Isolated test builds allocate a separate AI volume unless
+one is selected explicitly.
+
+The image seeds OpenCode 2.4.4 on a new AI volume. The existing persisted
+executable is not overwritten: for an older existing installation, update it
+explicitly and restart DevHarbour. Existing conversations and configuration
+remain in the AI volume.

@@ -5,8 +5,10 @@ import { randomBytes } from 'node:crypto';
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { aiDirectory } from './aiPaths.js';
+import { scratchOf } from './agentSessions.js';
 import { validAiId, type AiRequest } from './aiSessions.js';
 import { terminateTerminalTree } from './terminalProcesses.js';
+import { freeModelsSwitch, inlineConfig, withDefaultPlugins, withModelPolicy } from './aiConfig.js';
 
 type State = 'starting' | 'ready' | 'failed' | 'stopped';
 type Runtime = {
@@ -16,6 +18,7 @@ type Runtime = {
 	chamberPort: number;
 	open: (request: AiRequest) => Promise<{ path: string; terminalId?: string }>;
 	close: () => Promise<void>;
+	chatFetch: (path: string, init?: RequestInit) => Promise<Response>;
 };
 const shared = globalThis as typeof globalThis & { __dashboardAi?: Runtime };
 const storage = '/dashboard-ai';
@@ -92,6 +95,14 @@ export function openAi(request: AiRequest) {
 	return shared.__dashboardAi.open(request);
 }
 
+/** Call the owned loopback runtime without exposing its endpoint or password to the browser.
+ * Callers must construct an allowlisted API path and must never forward browser headers. */
+export function fetchAiChat(path: string, init?: RequestInit) {
+	const runtime = shared.__dashboardAi;
+	if (!runtime || runtime.state !== 'ready') throw new Error('AI services are not ready.');
+	return runtime.chatFetch(path, init);
+}
+
 /** Choose a host-loopback port without colliding with a host OpenCode instance. */
 async function availablePort(): Promise<number> {
 	const listener = createServer();
@@ -146,11 +157,27 @@ export function startAi(mcp?: { url: string; token: string }) {
 		state: 'starting',
 		message: '',
 		chamberPort: 0,
+		async chatFetch(path, init = {}) {
+			if (runtime.state !== 'ready' || !endpoint || !password)
+				throw new Error('AI services are not ready.');
+			if (!path.startsWith('/api/') || path.startsWith('//')) throw new Error('Invalid AI path.');
+			const target = new URL(path, endpoint);
+			if (target.origin !== endpoint) throw new Error('Invalid AI path.');
+			const headers = new Headers(init.headers);
+			headers.set(
+				'Authorization',
+				`Basic ${Buffer.from(`opencode:${password}`).toString('base64')}`
+			);
+			return fetch(target, { ...init, headers, redirect: 'error' });
+		},
 		async open(request) {
 			if (!validAiId(request.launch)) throw new Error('Invalid AI window identity.');
 			if (runtime.state !== 'ready')
 				throw new Error('AI services are not ready. Check container logs.');
-			const path = await aiDirectory(workspace(), request.path);
+			// An Agent session opens in its scratch folder, never in the workspace.
+			const path = request.session
+				? await scratchOf(request.path)
+				: await aiDirectory(workspace(), request.path);
 			const key = JSON.stringify({ ...request, path });
 			const existing = launches.get(request.launch);
 			if (existing) {
@@ -166,8 +193,11 @@ export function startAi(mcp?: { url: string; token: string }) {
 				if (runtime.state !== 'ready') throw new Error('AI services stopped during launch.');
 				const terminalId = `ai-${request.launch}`;
 				createPersistentSession(terminalId, undefined, path, {
-					name: `OpenCode: ${path.split('/').pop()}`,
-					executable: { file: '/opt/dashboard-tools/bin/opencode', args: [path] }
+					name: request.session ? 'OpenCode: Agent session' : `OpenCode: ${path.split('/').pop()}`,
+					executable: {
+						file: '/opt/dashboard-tools/bin/opencode',
+						args: request.session ? ['--session', request.session, path] : [path]
+					}
 				});
 				return { path, terminalId };
 			})();
@@ -221,22 +251,16 @@ export function startAi(mcp?: { url: string; token: string }) {
 			const port = await availablePort();
 			if (closing) return;
 			endpoint = `http://127.0.0.1:${port}`;
-			let mcpConfig: NodeJS.ProcessEnv = {};
+			const configured = inlineConfig(process.env.OPENCODE_CONFIG_CONTENT);
+			const config: Record<string, unknown> = withModelPolicy({
+				...configured,
+				plugins: withDefaultPlugins(configured.plugins)
+			});
 			if (mcp) {
 				// This directory is owned by this runtime only. Do not overwrite user configuration.
 				privateDirectory = await mkdtemp(join(storage, 'runtime-mcp-'));
 				const tokenFile = join(privateDirectory, 'token');
 				await writeFile(tokenFile, mcp.token, { mode: 0o600, flag: 'wx' });
-				let configured: Record<string, unknown>;
-				try {
-					configured = process.env.OPENCODE_CONFIG_CONTENT
-						? (JSON.parse(process.env.OPENCODE_CONFIG_CONTENT) as Record<string, unknown>)
-						: {};
-				} catch {
-					throw new Error('Invalid OpenCode inline configuration.');
-				}
-				if (!configured || typeof configured !== 'object' || Array.isArray(configured))
-					throw new Error('Invalid OpenCode inline configuration.');
 				const existing = configured.mcp;
 				if (
 					existing !== undefined &&
@@ -250,26 +274,25 @@ export function startAi(mcp?: { url: string; token: string }) {
 					(!servers || typeof servers !== 'object' || Array.isArray(servers))
 				)
 					throw new Error('Invalid OpenCode MCP server configuration.');
-				mcpConfig = {
-					OPENCODE_CONFIG_CONTENT: JSON.stringify({
-						...configured,
-						mcp: {
-							...existingMcp,
-							servers: {
-								...(servers ?? {}),
-								devharbour: {
-									type: 'remote',
-									url: mcp.url,
-									oauth: false,
-									protocol: 'legacy',
-									codemode: false,
-									headers: { Authorization: `Bearer {file:${tokenFile}}` }
-								}
-							}
+				config.mcp = {
+					...existingMcp,
+					servers: {
+						...(servers ?? {}),
+						devharbour: {
+							type: 'remote',
+							url: mcp.url,
+							oauth: false,
+							protocol: 'legacy',
+							codemode: false,
+							headers: { Authorization: `Bearer {file:${tokenFile}}` }
 						}
-					})
+					}
 				};
 			}
+			const mcpConfig: NodeJS.ProcessEnv = {
+				OPENCODE_CONFIG_CONTENT: JSON.stringify(config),
+				OPENCODE_DISABLE_FREE_MODELS: freeModelsSwitch()
+			};
 			if (closing) return;
 			const code = launch(
 				`${process.env.HOME}/.opencode/bin/opencode`,

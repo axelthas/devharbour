@@ -1,5 +1,5 @@
 /** Exercise the built-in dock destinations and desktop Problems with disposable requests. */
-import { expect, test } from '@playwright/test';
+import { expect, test, type Page } from '@playwright/test';
 import { loginTerminalTest } from './terminalFixtures';
 
 test('Activity and local Terminal open in the main area with no desktop drawer', async ({
@@ -26,13 +26,59 @@ test('dismissing a request failure leaves its details in Problems', async ({ pag
 	await expect(notice).toBeVisible();
 	await notice.getByRole('button', { name: 'Dismiss error' }).click();
 	await expect(notice).toHaveCount(0);
-	await page.getByRole('button', { name: /^Problems/ }).click();
+	await page.getByRole('button', { name: 'Problems, 1 new' }).click();
 	const history = page.getByRole('region', { name: 'Problems' });
-	await expect(history).toContainText('Fixture: containers unavailable.');
+	const entry = history.getByText('Fixture: containers unavailable.', { exact: false });
+	// Playwright's visibility check alone does not detect clipping by the toolbar.
+	await expect
+		.poll(() =>
+			entry.evaluate((element) => {
+				const { x, y, width, height } = element.getBoundingClientRect();
+				return element.contains(document.elementFromPoint(x + width / 2, y + height / 2));
+			})
+		)
+		.toBe(true);
+	await expect(page.getByRole('button', { name: 'Problems', exact: true })).toBeVisible();
 	await history.getByRole('button', { name: 'Clear history' }).click();
 	await page.getByRole('button', { name: /^Problems/ }).click();
 	await expect(history).toContainText('No problems recorded.');
 });
+
+/** Serve one Agent session from the chat bridge, so the TUI view has a session to open. */
+async function mockAgentSession(page: Page) {
+	await page.route('**/api/ai/chat**', (route) => {
+		const action = new URL(route.request().url()).searchParams.get('action');
+		if (action === 'sessions')
+			return route.fulfill({
+				json: {
+					data: [
+						{
+							id: 'ses_tui',
+							title: 'TUI fixture',
+							created: Date.now(),
+							updated: Date.now(),
+							worksIn: [],
+							agent: 'build',
+							busy: false,
+							asks: 0
+						}
+					]
+				}
+			});
+		if (action === 'models') return route.fulfill({ json: { data: [], default: null } });
+		if (action === 'snapshot')
+			return route.fulfill({
+				json: {
+					messages: [],
+					permissions: [],
+					inbox: [],
+					busy: false,
+					info: { id: 'ses_tui', worksIn: [] }
+				}
+			});
+		return route.fulfill({ status: 404, json: { message: 'Not in this fixture.' } });
+	});
+}
 
 test('OpenCode launch is explicit and a failed launch can be dismissed', async ({ page }) => {
 	await loginTerminalTest(page);
@@ -41,10 +87,13 @@ test('OpenCode launch is explicit and a failed launch can be dismissed', async (
 		attempts++;
 		return route.fulfill({ status: 503, json: { message: 'Fixture: OpenCode unavailable.' } });
 	});
+	await mockAgentSession(page);
 	await page.getByRole('link', { name: 'Agent' }).click();
+	await page.getByRole('button', { name: /^TUI fixture/ }).click();
+	await page.getByRole('button', { name: 'TUI', exact: true }).click();
 	await expect(page.getByRole('heading', { name: 'OpenCode TUI' })).toBeVisible();
 	expect(attempts).toBe(0);
-	await page.getByRole('button', { name: 'Open OpenCode' }).click();
+	await page.getByRole('button', { name: 'Open in TUI' }).click();
 	const notice = page.getByRole('alert').filter({ hasText: 'Fixture: OpenCode unavailable.' });
 	await expect(notice).toBeVisible();
 	expect(attempts).toBe(1);
@@ -96,8 +145,11 @@ test('the Agent app shows the OpenCode TUI in wterm', async ({ page }) => {
 	expect(created.ok()).toBe(true);
 	try {
 		await page.route('**/api/ai/open', (route) => route.fulfill({ json: { terminalId: id } }));
+		await mockAgentSession(page);
 		await page.getByRole('link', { name: 'Agent' }).click();
-		await page.getByRole('button', { name: 'Open OpenCode' }).click();
+		await page.getByRole('button', { name: /^TUI fixture/ }).click();
+		await page.getByRole('button', { name: 'TUI', exact: true }).click();
+		await page.getByRole('button', { name: 'Open in TUI' }).click();
 		await expect(page.locator('[data-agent-terminal] [data-terminal-engine]')).toHaveAttribute(
 			'data-terminal-engine',
 			'wterm'
