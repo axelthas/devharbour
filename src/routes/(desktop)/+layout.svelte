@@ -24,11 +24,14 @@
 		PinOff
 	} from 'lucide-svelte';
 	import { resolve } from '$app/paths';
-	import { Bot, Code, EyeOff as Unload, Files, ListChecks, Square } from 'lucide-svelte';
+	import { Bot, Code, EyeOff as Unload, Files, Globe, ListChecks, Square } from 'lucide-svelte';
 	import EditorApp from '$lib/components/EditorApp.svelte';
 	import EditorSessions from '$lib/components/EditorSessions.svelte';
 	import { EditorStore, type EditorTarget } from '$lib/editor.svelte';
 	import type { EditorSession } from '$lib/editorTypes';
+	import VscodeDevApp from '$lib/components/VscodeDevApp.svelte';
+	import { provideVscodeDev } from '$lib/vscodeDev.svelte';
+	import type { TunnelSession } from '$lib/vscodeDevTypes';
 	import AgentApp from '$lib/components/AgentApp.svelte';
 	import { goto } from '$app/navigation';
 	import { page } from '$app/state';
@@ -131,7 +134,10 @@
 	const containerEditorRoute = $derived(containerRoute && page.params.app === 'editor');
 	const workspaceEditorRoute = $derived(page.route.id === '/(desktop)/apps/devharbour/editor');
 	const editorRoute = $derived(containerEditorRoute || workspaceEditorRoute);
-	const terminalRoute = $derived(containerRoute && !containerEditorRoute);
+	const containerVscodeDevRoute = $derived(containerRoute && page.params.app === 'vscode-dev');
+	const terminalRoute = $derived(
+		containerRoute && !containerEditorRoute && !containerVscodeDevRoute
+	);
 	const localTerminalRoute = $derived(page.route.id === '/(desktop)/apps/devharbour/terminal');
 	const activityRoute = $derived(page.route.id === '/(desktop)/apps/devharbour/activity');
 	const agentRoute = $derived(page.route.id === '/(desktop)/apps/devharbour/agent');
@@ -140,7 +146,13 @@
 		if (agentRoute) agentOpened = true;
 	});
 	const inApp = $derived(
-		appRoute || terminalRoute || localTerminalRoute || activityRoute || agentRoute || editorRoute
+		appRoute ||
+			terminalRoute ||
+			localTerminalRoute ||
+			activityRoute ||
+			agentRoute ||
+			editorRoute ||
+			containerVscodeDevRoute
 	);
 	// Editors: one code-server per container, opened in the app area on an isolated origin.
 	const editors = new EditorStore();
@@ -183,6 +195,22 @@
 		await goto(resolve('/'), { noScroll: true });
 		editors.unload(session.id);
 	}
+	// vscode.dev: one VS Code tunnel per container. vscode.dev opens in a new tab, never in a frame.
+	const vscodeDev = provideVscodeDev();
+	const vscodeDevContainer = $derived(
+		containerVscodeDevRoute ? containers.find((c) => c.id === page.params.id) : undefined
+	);
+	const vscodeDevTunnel = $derived(
+		containerVscodeDevRoute ? vscodeDev.tunnelFor(page.params.id) : undefined
+	);
+
+	/** The vscode.dev route of the container of a tunnel. */
+	function tunnelHref(tunnel: TunnelSession) {
+		return resolve('/(desktop)/containers/[id]/[app]', {
+			id: tunnel.containerId.slice(0, 12),
+			app: 'vscode-dev'
+		});
+	}
 	const terminalContainer = $derived(
 		terminalRoute
 			? containers.find(
@@ -197,7 +225,15 @@
 	);
 	const selectedContainer = $derived(selected ? dockContainer(containers, selected) : undefined);
 	const activeContainer = $derived(
-		appRoute ? selectedContainer : containerEditorRoute ? editorContainer : terminalContainer
+		appRoute
+			? selectedContainer
+			: containerEditorRoute
+				? editorContainer
+				: containerVscodeDevRoute
+					? vscodeDevContainer?.state === 'running'
+						? vscodeDevContainer
+						: undefined
+					: terminalContainer
 	);
 	const selectedRevision = $derived(selected ? dockRevision(selectedContainer, selected.port) : '');
 	const selectedFrame = $derived(
@@ -531,7 +567,8 @@
 				refreshTerminalSessions(),
 				refreshNetworks(),
 				brainAccess.refresh(),
-				editors.refresh()
+				editors.refresh(),
+				vscodeDev.refresh()
 			]);
 			if (!stopped && workspaceError) await refreshWorkspaces().catch(() => {});
 			if (!stopped) timer = setTimeout(poll, 5000);
@@ -558,6 +595,16 @@
 		return () => clearInterval(timer);
 	});
 
+	// Read the start steps and the device code more often while a tunnel starts.
+	const tunnelStarting = $derived(
+		vscodeDev.status.tunnels.some((tunnel) => tunnel.state === 'starting')
+	);
+	$effect(() => {
+		if (!tunnelStarting) return;
+		const timer = setInterval(() => void vscodeDev.refresh(), 1500);
+		return () => clearInterval(timer);
+	});
+
 	async function refreshContainers() {
 		try {
 			await containerReads.run(
@@ -571,6 +618,7 @@
 			if (cause instanceof HttpError && cause.status === 401) {
 				dock.expire();
 				editors.expire();
+				vscodeDev.expired = true;
 			}
 			containerError = `Container status may be outdated. ${errorMessage(cause)}`;
 			throw cause;
@@ -1078,6 +1126,21 @@
 										data-sveltekit-noscroll
 										><Code size={17} />{#if dockExpanded}<span>Editor</span>{/if}</a
 									>
+									{#if vscodeDev.tunnelFor(group.container.id)}<a
+											href={resolve('/(desktop)/containers/[id]/[app]', {
+												id: group.container.id,
+												app: 'vscode-dev'
+											})}
+											class="dock-control"
+											class:dock-app={dockExpanded}
+											aria-label={`vscode.dev: ${group.name}`}
+											title={`vscode.dev tunnel · ${group.name}`}
+											aria-current={containerVscodeDevRoute && page.params.id === key
+												? 'page'
+												: undefined}
+											data-sveltekit-noscroll
+											><Globe size={17} />{#if dockExpanded}<span>vscode.dev</span>{/if}</a
+										>{/if}
 									{#if toolAvailability.get(key)}<a
 											href={terminalHref(group.container, 'opencode')}
 											class="dock-control"
@@ -1186,6 +1249,15 @@
 								{/if}
 							</p>
 						</div>
+					{:else if containerVscodeDevRoute}
+						<Globe size={19} />
+						<div class="min-w-0">
+							<h1 class="font-semibold">vscode.dev</h1>
+							<p class="truncate text-xs opacity-70">
+								{vscodeDevContainer?.projectName ?? vscodeDevTunnel?.title ?? 'Unavailable'}
+								{#if vscodeDevTunnel?.state === 'running'}· tunnel {vscodeDevTunnel.name} as {vscodeDevTunnel.user}{/if}
+							</p>
+						</div>
 					{:else if agentRoute}
 						<Bot size={19} />
 						<div class="min-w-0">
@@ -1243,6 +1315,17 @@
 					{/if}
 					<div class="min-w-2 flex-1"></div>
 					{#if activeContainer}<BrainAccessButton container={activeContainer} />{/if}
+					{#if containerEditorRoute && vscodeDev.status.enabled && page.params.id}<a
+							class="dock-action"
+							href={resolve('/(desktop)/containers/[id]/[app]', {
+								id: page.params.id,
+								app: 'vscode-dev'
+							})}
+							data-sveltekit-noscroll
+							aria-label="vscode.dev"
+							title="Open this container in vscode.dev through a VS Code tunnel"
+							><Globe size={15} /><span class="hidden xl:inline">vscode.dev</span></a
+						>{/if}
 					{#if editorRoute && editorSession}
 						{#if editorFrame?.direct}<!-- eslint-disable svelte/no-navigation-without-resolve -- The server-validated editor origin. --><a
 								class="dock-action"
@@ -1604,6 +1687,16 @@
 									folder={editorFolder}
 									visible={editorRoute}
 								/>
+								{#if containerVscodeDevRoute && page.params.id}
+									<VscodeDevApp
+										store={vscodeDev}
+										container={page.params.id}
+										title={vscodeDevContainer?.projectName ??
+											vscodeDevTunnel?.title ??
+											'the container'}
+										running={vscodeDevContainer?.state === 'running'}
+									/>
+								{/if}
 								<AppTerminals
 									{containers}
 									container={terminalContainer}
@@ -1677,13 +1770,16 @@
 						/>
 					</aside>
 				</div>
-				{#if editors.status.sessions.length}
+				{#if editors.status.sessions.length || vscodeDev.status.tunnels.length}
 					<EditorSessions
 						sessions={editors.status.sessions}
 						version={editors.status.version}
 						loaded={editors.frames.map((frame) => frame.session)}
 						onShow={(session) => void goto(editorHref(session), { noScroll: true })}
 						onStop={(session) => void stopEditorSession(session)}
+						tunnels={vscodeDev.status.tunnels}
+						onShowTunnel={(tunnel) => void goto(tunnelHref(tunnel), { noScroll: true })}
+						onStopTunnel={(tunnel) => void vscodeDev.stop(tunnel.containerId.slice(0, 12))}
 					/>
 				{/if}
 			</div>

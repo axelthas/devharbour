@@ -11,6 +11,11 @@
 		"strict": true,
 		"sourceMap": false
 	},
-	"include": ["src/server.ts", "src/lib/server/terminal.ts", "src/lib/server/editor/workspace.ts"],
+	"include": [
+		"src/server.ts",
+		"src/lib/server/terminal.ts",
+		"src/lib/server/editor/workspace.ts",
+		"src/lib/server/vscodeDev/tunnels.ts"
+	],
 	"exclude": ["node_modules"]
 }

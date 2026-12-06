@@ -1,5 +1,12 @@
 <script lang="ts">
-	import { ChevronDown, Code, PanelsTopLeft, SquareCode, TerminalSquare } from 'lucide-svelte';
+	import {
+		ChevronDown,
+		Code,
+		Globe,
+		PanelsTopLeft,
+		SquareCode,
+		TerminalSquare
+	} from 'lucide-svelte';
 	import { resolve } from '$app/paths';
 	import { generateId } from '$lib';
 	import { launchServiceChoice, useDockLaunch } from '$lib/dockLaunch';
@@ -7,6 +14,7 @@
 	import { page } from '$app/state';
 	import type { ContainerData, ServiceAccess, ServicePortPolicy } from '$lib/types';
 	import { buildOpenWithVscodeUri } from '$lib/vscode';
+	import { useVscodeDev } from '$lib/vscodeDev.svelte';
 	import {
 		containerOpenCodeBlocker,
 		containerOpenCodeCommand,
@@ -88,6 +96,8 @@
 			? resolve('/(desktop)/containers/[id]/[app]', { id: container.id, app: 'editor' })
 			: `${resolve('/apps/devharbour/editor')}?${new URLSearchParams({ folder: path })}`
 	);
+	// vscode.dev through a VS Code tunnel, when the deployment enables it.
+	const vscodeDev = useVscodeDev();
 	const terminalHint = $derived(commandHint(shellBlocker));
 	const tuiHint = $derived(commandHint(openCodeBlocker));
 
@@ -197,6 +207,18 @@
 			<Code size={15} /><span class="menu-text">VS Code</span>
 			{#if container}<span class="menu-hint" aria-hidden="true">{where}</span>{/if}
 		</a>
+		{#if vscodeDev?.status.enabled && container && inContainer}
+			<a
+				role="menuitem"
+				tabindex="-1"
+				href={resolve('/(desktop)/containers/[id]/[app]', { id: container.id, app: 'vscode-dev' })}
+				data-sveltekit-noscroll
+				onclick={close}
+			>
+				<Globe size={15} class="text-[#b48ead]" /><span class="menu-text">vscode.dev</span>
+				<span class="menu-hint" aria-hidden="true">through a tunnel</span>
+			</a>
+		{/if}
 		<button
 			role="menuitem"
 			tabindex="-1"

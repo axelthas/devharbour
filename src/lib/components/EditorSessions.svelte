@@ -1,10 +1,12 @@
 <script lang="ts">
 	/**
 	 * "Where editors run": one lane per editor session with its route from the browser
-	 * to code-server, its runtime source, its state and its Stop control.
+	 * to code-server, its runtime source, its state and its Stop control, and one lane per
+	 * VS Code tunnel with its route through the Microsoft tunnel service.
 	 */
-	import { Box, ChevronDown, Code, Container, Files, Square } from 'lucide-svelte';
+	import { Box, ChevronDown, Code, Container, Files, Globe, Square } from 'lucide-svelte';
 	import type { EditorSession } from '$lib/editorTypes';
+	import type { TunnelSession } from '$lib/vscodeDevTypes';
 
 	interface Props {
 		sessions: EditorSession[];
@@ -13,8 +15,22 @@
 		loaded: string[];
 		onShow: (session: EditorSession) => void;
 		onStop: (session: EditorSession) => void;
+		/** VS Code tunnels for vscode.dev. */
+		tunnels?: TunnelSession[];
+		onShowTunnel?: (tunnel: TunnelSession) => void;
+		onStopTunnel?: (tunnel: TunnelSession) => void;
 	}
-	let { sessions, version, loaded, onShow, onStop }: Props = $props();
+	let {
+		sessions,
+		version,
+		loaded,
+		onShow,
+		onStop,
+		tunnels = [],
+		onShowTunnel,
+		onStopTunnel
+	}: Props = $props();
+	const count = $derived(sessions.length + tunnels.length);
 
 	const OPEN_KEY = 'devharbour-editor-sessions-open';
 	let open = $state(true);
@@ -45,6 +61,14 @@
 		const seconds = String(Math.floor((left % 60_000) / 1000)).padStart(2, '0');
 		return `Idle · stops in about ${minutes}:${seconds}`;
 	}
+
+	/** State text of one tunnel. */
+	function tunnelText(tunnel: TunnelSession): string {
+		if (tunnel.state === 'starting')
+			return tunnel.steps.find((step) => step.state === 'active')?.text ?? 'Starting';
+		if (tunnel.state === 'failed') return 'Did not start';
+		return tunnel.connected ? 'Connected' : 'No connection to the tunnel service';
+	}
 </script>
 
 <section
@@ -60,7 +84,7 @@
 		<ChevronDown size={15} class="transition-transform {open ? '' : '-rotate-90'}" />
 		<span class="font-semibold">Where editors run</span>
 		<span class="rounded bg-[#eceff4] px-1.5 text-xs tabular-nums dark:bg-[#2e3440]"
-			>{sessions.length} {sessions.length === 1 ? 'session' : 'sessions'}</span
+			>{count} {count === 1 ? 'session' : 'sessions'}</span
 		>
 		<span class="ml-auto hidden text-xs opacity-70 md:inline">code-server {version}</span>
 	</button>
@@ -108,6 +132,41 @@
 							aria-label={`Stop the editor of ${session.title}`}
 							title="Stop code-server in this container"
 							onclick={() => onStop(session)}><Square size={12} />Stop</button
+						>
+					</span>
+				</li>
+			{/each}
+			{#each tunnels as tunnel (tunnel.id)}
+				<li class="flex flex-wrap items-center gap-x-4 gap-y-1 px-3 py-2">
+					<span class="flex min-w-0 items-center gap-2">
+						<Globe size={16} class="shrink-0 text-[#b48ead]" />
+						<span class="truncate font-semibold">{tunnel.title}</span>
+					</span>
+					<span class="min-w-0 truncate text-xs opacity-80">
+						Browser → vscode.dev (your GitHub sign-in) → Microsoft dev tunnels → VS Code Server in
+						<span class="font-mono">{tunnel.containerName}</span>
+						{#if tunnel.user}as <span class="font-mono">{tunnel.user}</span>{/if}
+					</span>
+					<span
+						class="rounded border border-[#4c566a]/40 px-1.5 font-mono text-xs"
+						title="Name of the tunnel in the GitHub account">{tunnel.name}</span
+					>
+					<span class="ml-auto flex shrink-0 items-center gap-2">
+						<span class="text-xs {tunnel.state === 'failed' ? 'text-[#bf616a]' : 'opacity-80'}"
+							>{tunnelText(tunnel)}</span
+						>
+						<button
+							type="button"
+							class="flex items-center gap-1 rounded-lg border border-[#4c566a]/40 px-2 py-1 text-xs hover:bg-[#81a1c1]/20"
+							aria-label={`Show the tunnel of ${tunnel.title}`}
+							onclick={() => onShowTunnel?.(tunnel)}><Globe size={13} />Show</button
+						>
+						<button
+							type="button"
+							class="flex items-center gap-1 rounded-lg border border-[#4c566a]/40 px-2 py-1 text-xs text-[#bf616a] hover:bg-[#bf616a]/15"
+							aria-label={`Stop the tunnel of ${tunnel.title}`}
+							title="Stop the VS Code tunnel in this container"
+							onclick={() => onStopTunnel?.(tunnel)}><Square size={12} />Stop</button
 						>
 					</span>
 				</li>

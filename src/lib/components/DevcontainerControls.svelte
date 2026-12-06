@@ -1,9 +1,20 @@
 <script lang="ts">
-	import { Code, Hammer, Network, Play, RotateCw, SquareCode, Square, Trash2 } from 'lucide-svelte';
+	import {
+		Code,
+		Globe,
+		Hammer,
+		Network,
+		Play,
+		RotateCw,
+		SquareCode,
+		Square,
+		Trash2
+	} from 'lucide-svelte';
 	import { resolve } from '$app/paths';
 	import { buildOpenWithVscodeUri } from '$lib/vscode';
 	import type { ContainerData } from '$lib/types';
 	import type { ContainerActions } from '$lib/containerActions.svelte';
+	import { useVscodeDev } from '$lib/vscodeDev.svelte';
 
 	interface Props {
 		container: ContainerData;
@@ -26,6 +37,8 @@
 	const hostPath = $derived(container.localWorkspacePath ?? '');
 	const vscodeHref = $derived(buildOpenWithVscodeUri(hostPath, container, vscodeSshHost));
 	const vscodeAvailable = $derived(running || Boolean(hostPath));
+	// The vscode.dev control exists only when the deployment enables VS Code tunnels.
+	const vscodeDev = useVscodeDev();
 </script>
 
 <div
@@ -70,6 +83,15 @@
 			title="No host folder is known for this stopped container"
 			aria-label={`Open ${container.projectName} in VS Code`}
 			class="control"><Code size={14} /><span>VS Code</span></button
+		>
+	{/if}
+	{#if vscodeDev?.status.enabled && running}
+		<a
+			href={resolve('/(desktop)/containers/[id]/[app]', { id: container.id, app: 'vscode-dev' })}
+			data-sveltekit-noscroll
+			aria-label={`Open ${container.projectName} in vscode.dev`}
+			title="vscode.dev: VS Code Server in this container, through a VS Code tunnel"
+			class="control"><Globe size={14} /><span>vscode.dev</span></a
 		>
 	{/if}
 	{#if running}

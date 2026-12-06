@@ -12,13 +12,11 @@
 import { randomBytes, timingSafeEqual } from 'node:crypto';
 import { createReadStream } from 'node:fs';
 import { createServer, type AddressInfo, type Server, type Socket } from 'node:net';
-import docker from '../docker.js';
 import type { EditorKind, EditorSession, EditorStepState } from '../../editorTypes.js';
 import { execCapture, execDetached, execPipe, type ExecOptions } from './exec.js';
+import { ProvideError, providePart } from './provide.js';
 import {
-	EDITOR_ROOT,
 	editorArch,
-	emptyEntriesTar,
 	runtimeArchive,
 	runtimeMarker,
 	runtimePath,
@@ -65,9 +63,9 @@ interface Internal {
 class StartError extends Error {}
 
 const shared = globalThis as typeof globalThis & {
-	__devharbourEditors?: { sessions: Map<string, Internal>; fills: Map<string, Promise<void>> };
+	__devharbourEditors?: { sessions: Map<string, Internal> };
 };
-const state = (shared.__devharbourEditors ??= { sessions: new Map(), fills: new Map() });
+const state = (shared.__devharbourEditors ??= { sessions: new Map() });
 
 /** Minutes without a connection after which code-server stops itself. */
 export function editorIdleMinutes(): number {
@@ -142,113 +140,24 @@ function step(session: Internal, index: number, text?: string) {
 	}));
 }
 
-/** Run one fill of a container or a volume at a time. */
-function once(key: string, work: () => Promise<void>): Promise<void> {
-	const running = state.fills.get(key);
-	if (running) return running;
-	const result = work().finally(() => state.fills.delete(key));
-	state.fills.set(key, result);
-	return result;
-}
-
-/** The part of a Docker container that accepts a tar archive. */
-interface ArchiveTarget {
-	putArchive(file: NodeJS.ReadableStream | Buffer, options: { path: string }): Promise<unknown>;
-}
-
-/** Extract the release archive and then the completion marker into `target`. */
-async function extractRuntime(target: ArchiveTarget, archive: string, arch: EditorArch) {
-	await target.putArchive(createReadStream(archive), { path: EDITOR_ROOT });
-	await target.putArchive(emptyEntriesTar([{ name: runtimeMarker(arch), mode: 0o644 }]), {
-		path: EDITOR_ROOT
-	});
-}
-
-/** Copy the runtime into the file system of one container. No command runs in it. */
-async function fillContainer(containerId: string, archive: string, arch: EditorArch) {
-	const container = docker.getContainer(containerId);
-	await container.putArchive(
-		emptyEntriesTar([
-			{ name: 'opt/', mode: 0o755 },
-			{ name: 'opt/devharbour/', mode: 0o755 },
-			{ name: 'opt/devharbour/editor/', mode: 0o755 }
-		]),
-		{ path: '/' }
-	);
-	await extractRuntime(container, archive, arch);
-}
-
-/** Fill a runtime volume through a helper container that is created and never started. */
-async function fillVolume(volume: string, image: string, archive: string, arch: EditorArch) {
-	const helper = await docker.createContainer({
-		Image: image,
-		Entrypoint: ['true'],
-		Cmd: [],
-		NetworkDisabled: true,
-		Labels: { 'devharbour.editor': 'runtime-helper' },
-		HostConfig: { Binds: [`${volume}:${EDITOR_ROOT}`] }
-	});
-	try {
-		await extractRuntime(helper, archive, arch);
-	} finally {
-		await helper.remove({ force: true }).catch(() => {});
-	}
-}
-
-/** Make the runtime available in the container and report how. */
+/** Make the code-server runtime available in the container and report how. */
 async function provideRuntime(session: Internal, arch: EditorArch): Promise<'mounted' | 'copied'> {
-	const { spec } = session;
-	const marker = `${EDITOR_ROOT}/${runtimeMarker(arch)}`;
-	const info = await docker.getContainer(spec.containerId).inspect();
-	const mount = (info.Mounts ?? []).find((item) => item.Destination === EDITOR_ROOT);
-	const present = async () =>
-		(await execCapture(spec.containerId, ['sh', '-c', 'test -e "$0"', marker], asUser(spec)))
-			.code === 0;
-	if (await present()) {
-		step(
-			session,
-			1,
-			mount ? 'Editor runtime found (read-only mount)' : 'Editor runtime found (copied earlier)'
-		);
-		return mount ? 'mounted' : 'copied';
-	}
-	if (mount && (mount.Type !== 'volume' || !mount.Name))
-		throw new StartError(`Another mount occupies ${EDITOR_ROOT} in this container.`);
-	step(session, 1, 'Download the editor runtime');
-	const archive = await runtimeArchive(arch).catch((cause) => {
-		console.error('[editor] Runtime download failed:', cause instanceof Error ? cause.message : '');
-		throw new StartError(
-			'Cannot download the editor runtime. Check the network access of DevHarbour.'
-		);
-	});
-	try {
-		if (mount?.Name) {
-			step(session, 1, 'Fill the editor runtime volume');
-			await once(`volume:${mount.Name}:${arch}`, () =>
-				fillVolume(mount.Name as string, info.Image, archive, arch)
-			);
-		} else {
-			step(session, 1, 'Copy the editor runtime into the container');
-			await once(`container:${spec.containerId}`, () =>
-				fillContainer(spec.containerId, archive, arch)
-			);
+	const part = {
+		label: 'editor runtime',
+		marker: runtimeMarker(arch),
+		archive: async () => {
+			const path = await runtimeArchive(arch);
+			return () => createReadStream(path);
 		}
-	} catch (cause) {
-		console.error('[editor] Runtime copy failed:', cause instanceof Error ? cause.message : '');
-		throw new StartError(
-			'Cannot copy the editor runtime into this container. Its file system may be read-only or full.'
+	};
+	try {
+		return await providePart(session.spec.containerId, part, asUser(session.spec), (text) =>
+			step(session, 1, text)
 		);
+	} catch (cause) {
+		if (cause instanceof ProvideError) throw new StartError(cause.message);
+		throw cause;
 	}
-	if (!(await present()))
-		throw new StartError('The editor runtime is incomplete in this container.');
-	step(
-		session,
-		1,
-		mount
-			? 'Editor runtime volume filled (read-only mount)'
-			: 'Editor runtime copied into the container'
-	);
-	return mount ? 'mounted' : 'copied';
 }
 
 /** True when a process accepts connections on the session socket. */

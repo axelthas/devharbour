@@ -27,7 +27,7 @@ export const EDITOR_ROOT = '/opt/devharbour/editor';
 export const EDITOR_VOLUME = 'devharbour-editor';
 
 const shared = globalThis as typeof globalThis & {
-	__devharbourEditorArchives?: Map<EditorArch, Promise<string>>;
+	__devharbourEditorArchives?: Map<string, Promise<string>>;
 };
 
 /** Map `uname -m` output to a release architecture. */
@@ -58,13 +58,8 @@ function archiveUrl(arch: EditorArch): string {
 	return `https://github.com/coder/code-server/releases/download/v${CODE_SERVER_VERSION}/${file}`;
 }
 
-/** Use the data volume in production and a temporary directory in development. */
-async function cacheDirectory(): Promise<string> {
-	const candidates = [
-		process.env.EDITOR_CACHE_DIR,
-		'/data/editor',
-		join(tmpdir(), 'devharbour-editor')
-	];
+/** Return the first directory of the list that exists or can be created, and is writable. */
+export async function writableDirectory(candidates: (string | undefined)[]): Promise<string> {
 	for (const candidate of candidates) {
 		if (!candidate) continue;
 		try {
@@ -75,7 +70,16 @@ async function cacheDirectory(): Promise<string> {
 			// Try the next location.
 		}
 	}
-	throw new Error('No writable directory for the editor runtime.');
+	throw new Error('No writable directory.');
+}
+
+/** Use the data volume in production and a temporary directory in development. */
+function cacheDirectory(): Promise<string> {
+	return writableDirectory([
+		process.env.EDITOR_CACHE_DIR,
+		'/data/editor',
+		join(tmpdir(), 'devharbour-editor')
+	]);
 }
 
 /** Hash a file without loading it into memory. */
@@ -85,18 +89,18 @@ async function sha256(path: string): Promise<string> {
 	return hash.digest('hex');
 }
 
-/** Download the archive to a temporary file, verify it, then publish it by rename. */
-async function download(arch: EditorArch, target: string): Promise<void> {
+/** Download a file to a temporary path, verify it, then publish it by rename. */
+async function download(url: string, checksum: string, target: string): Promise<void> {
 	const temporary = `${target}.${process.pid}.tmp`;
 	try {
-		const response = await fetch(archiveUrl(arch), { redirect: 'follow' });
+		const response = await fetch(url, { redirect: 'follow' });
 		if (!response.ok || !response.body) throw new Error('Download failed');
 		await pipeline(
 			Readable.fromWeb(response.body as Parameters<typeof Readable.fromWeb>[0]),
 			createWriteStream(temporary, { mode: 0o600 })
 		);
-		if ((await sha256(temporary)) !== ARCHIVE_SHA256[arch])
-			throw new Error('The downloaded editor runtime has an unexpected checksum.');
+		if ((await sha256(temporary)) !== checksum)
+			throw new Error('The download has an unexpected checksum.');
 		await rename(temporary, target);
 	} finally {
 		await rm(temporary, { force: true });
@@ -104,27 +108,36 @@ async function download(arch: EditorArch, target: string): Promise<void> {
 }
 
 /**
- * Return the path of the verified release archive. One download runs per architecture
- * and per process; a failed attempt can be repeated.
+ * Return the path of a verified download in the cache. `file` is its name there. One
+ * download runs per file and per process; a failed attempt can be repeated.
  */
-export function runtimeArchive(arch: EditorArch): Promise<string> {
+export function verifiedArchive(file: string, url: string, checksum: string): Promise<string> {
 	const archives = (shared.__devharbourEditorArchives ??= new Map());
-	const existing = archives.get(arch);
+	const existing = archives.get(file);
 	if (existing) return existing;
 	const result = (async () => {
-		const target = join(await cacheDirectory(), `${runtimeDirectory(arch)}.tar.gz`);
+		const target = join(await cacheDirectory(), file);
 		try {
-			if ((await sha256(target)) === ARCHIVE_SHA256[arch]) return target;
+			if ((await sha256(target)) === checksum) return target;
 			await rm(target, { force: true });
 		} catch {
-			// No cached archive yet.
+			// No cached file yet.
 		}
-		await download(arch, target);
+		await download(url, checksum, target);
 		return target;
 	})();
-	archives.set(arch, result);
-	result.catch(() => archives.delete(arch));
+	archives.set(file, result);
+	result.catch(() => archives.delete(file));
 	return result;
+}
+
+/** Return the path of the verified code-server release archive. */
+export function runtimeArchive(arch: EditorArch): Promise<string> {
+	return verifiedArchive(
+		`${runtimeDirectory(arch)}.tar.gz`,
+		archiveUrl(arch),
+		ARCHIVE_SHA256[arch]
+	);
 }
 
 /** One 512-byte ustar header. Only the fields that Docker reads are set. */
@@ -133,7 +146,8 @@ function tarHeader(
 	directory: boolean,
 	mode: number,
 	owner: number,
-	group: number
+	group: number,
+	size = 0
 ): Buffer {
 	const header = Buffer.alloc(512);
 	const octal = (value: number, length: number) =>
@@ -142,7 +156,7 @@ function tarHeader(
 	header.write(octal(mode, 8), 100, 8, 'ascii');
 	header.write(octal(owner, 8), 108, 8, 'ascii');
 	header.write(octal(group, 8), 116, 8, 'ascii');
-	header.write(octal(0, 12), 124, 12, 'ascii');
+	header.write(octal(size, 12), 124, 12, 'ascii');
 	header.write(octal(Math.floor(Date.now() / 1000), 12), 136, 12, 'ascii');
 	header.write('        ', 148, 8, 'ascii');
 	header.write(directory ? '5' : '0', 156, 1, 'ascii');
@@ -175,4 +189,23 @@ export function emptyEntriesTar(entries: TarEntry[]): Buffer {
 		);
 	});
 	return Buffer.concat([...blocks, Buffer.alloc(1024)]);
+}
+
+/** Build a tar archive of one directory that holds one file. Both belong to root. */
+export function singleFileTar(
+	directory: string,
+	name: string,
+	content: Buffer,
+	mode: number
+): Buffer {
+	const path = `${directory}/${name}`;
+	if (Buffer.byteLength(path) >= 100 || path.startsWith('/'))
+		throw new Error('Invalid archive entry.');
+	return Buffer.concat([
+		tarHeader(`${directory}/`, true, 0o755, 0, 0),
+		tarHeader(path, false, mode, 0, 0, content.length),
+		content,
+		Buffer.alloc((512 - (content.length % 512)) % 512),
+		Buffer.alloc(1024)
+	]);
 }
