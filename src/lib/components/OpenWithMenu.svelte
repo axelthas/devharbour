@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { ChevronDown, Code, PanelsTopLeft, TerminalSquare } from 'lucide-svelte';
+	import { ChevronDown, Code, PanelsTopLeft, SquareCode, TerminalSquare } from 'lucide-svelte';
 	import { resolve } from '$app/paths';
 	import { generateId } from '$lib';
 	import { launchServiceChoice, useDockLaunch } from '$lib/dockLaunch';
@@ -82,6 +82,12 @@
 			: aiDisabled
 	);
 	const where = $derived(inContainer ? 'in container' : 'host');
+	// Editor in DevHarbour: code-server in the running container, or the workspace editor on the folder.
+	const editorHref = $derived(
+		container && inContainer
+			? resolve('/(desktop)/containers/[id]/[app]', { id: container.id, app: 'editor' })
+			: `${resolve('/apps/devharbour/editor')}?${new URLSearchParams({ folder: path })}`
+	);
 	const terminalHint = $derived(commandHint(shellBlocker));
 	const tuiHint = $derived(commandHint(openCodeBlocker));
 
@@ -167,8 +173,8 @@
 	label={`Open with: ${name}`}
 	menuLabel={`Open ${name} with`}
 	title={`Open ${container ? name : path} with…`}
-	width={container ? 248 : 176}
-	height={caption ? 204 : 172}
+	width={container ? 248 : 200}
+	height={caption ? 240 : 208}
 	disabled={unavailable}
 	triggerClass="flex items-center gap-1.5 rounded-lg px-2 py-1.5 text-xs font-semibold whitespace-nowrap text-[#4c566a] hover:bg-[#e5e9f0] disabled:cursor-not-allowed disabled:opacity-50 dark:text-[#d8dee9] dark:hover:bg-[#434c5e]"
 >
@@ -179,6 +185,14 @@
 		{#if caption}
 			<span class="menu-caption">{caption}</span>
 		{/if}
+		<!-- eslint-disable svelte/no-navigation-without-resolve -- the path is resolved; the query holds the folder -->
+		<a role="menuitem" tabindex="-1" href={editorHref} data-sveltekit-noscroll onclick={close}>
+			<SquareCode size={15} class="text-[#88c0d0]" /><span class="menu-text">Editor</span>
+			<span class="menu-hint" aria-hidden="true"
+				>{inContainer ? 'in container' : container ? 'files only' : 'in DevHarbour'}</span
+			>
+		</a>
+		<!-- eslint-enable svelte/no-navigation-without-resolve -->
 		<a role="menuitem" tabindex="-1" href={vscodeHref} rel="external" onclick={close}>
 			<Code size={15} /><span class="menu-text">VS Code</span>
 			{#if container}<span class="menu-hint" aria-hidden="true">{where}</span>{/if}

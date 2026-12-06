@@ -1,5 +1,6 @@
 <script lang="ts">
-	import { Code, Hammer, Network, Play, RotateCw, Square, Trash2 } from 'lucide-svelte';
+	import { Code, Hammer, Network, Play, RotateCw, SquareCode, Square, Trash2 } from 'lucide-svelte';
+	import { resolve } from '$app/paths';
 	import { buildOpenWithVscodeUri } from '$lib/vscode';
 	import type { ContainerData } from '$lib/types';
 	import type { ContainerActions } from '$lib/containerActions.svelte';
@@ -31,6 +32,23 @@
 	class="flex flex-wrap items-center gap-1 text-xs"
 	aria-label={`Controls for ${container.projectName}`}
 >
+	{#if running}
+		<a
+			href={resolve('/(desktop)/containers/[id]/[app]', { id: container.id, app: 'editor' })}
+			data-sveltekit-noscroll
+			aria-label={`Open the editor of ${container.projectName} in DevHarbour`}
+			title="Editor in DevHarbour: code-server in this container"
+			class="control"><SquareCode size={14} /><span>Editor</span></a
+		>
+	{:else}
+		<button
+			type="button"
+			disabled
+			title="Start the container first"
+			aria-label={`Open the editor of ${container.projectName} in DevHarbour`}
+			class="control"><SquareCode size={14} /><span>Editor</span></button
+		>
+	{/if}
 	{#if vscodeAvailable}
 		<!-- eslint-disable svelte/no-navigation-without-resolve -- vscode is an external application protocol -->
 		<a

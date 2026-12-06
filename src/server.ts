@@ -16,6 +16,11 @@ import { allocateServePort, createServeConfigClient } from './lib/server/tailsca
 import { startTailscaleServices, tailscaleSettings } from './lib/server/tailscaleServiceRuntime.js';
 import { installShutdown } from './lib/server/shutdown.js';
 import { startAi, inspectAi } from './lib/server/aiRuntime.js';
+import {
+	closeEditorBridges,
+	editorUpstreamHeaders,
+	inspectEditor
+} from './lib/server/editor/sessions.js';
 import { createBrainServer } from './lib/server/brain/gateway.js';
 import { startLocalAiMcp } from './lib/server/brain/local.js';
 import { stopAllExecutions } from './lib/server/brain/executions.js';
@@ -47,20 +52,24 @@ const tailscaleRuntime =
 				client: tailscaleClient,
 				allocate: allocateServePort,
 				inspect: (id) => {
-					const local = inspectAi(id);
+					const local = inspectEditor(id) ?? inspectAi(id);
 					return local ? Promise.resolve(local) : docker.getContainer(id).inspect();
 				},
 				authenticated: isCookieHeaderAuthenticated,
 				ports: resolveServicePorts(),
+				// An editor session is a DevHarbour-owned HTTP bridge on loopback.
+				upstreamHeaders: editorUpstreamHeaders,
 				resolveProtocol: async (info, port, policy) =>
-					serviceProtocol(
-						info,
-						port,
-						policy,
-						parseServiceProxyPorts(process.env.SERVICE_PROXY_PORTS)[port],
-						await readServiceOverrides(),
-						await readDockPromotions().catch(() => new Set<string>())
-					)
+					inspectEditor(info.Id)
+						? 'http'
+						: serviceProtocol(
+								info,
+								port,
+								policy,
+								parseServiceProxyPorts(process.env.SERVICE_PROXY_PORTS)[port],
+								await readServiceOverrides(),
+								await readDockPromotions().catch(() => new Set<string>())
+							)
 			})
 		: null;
 let ai: ReturnType<typeof startAi> = null;
@@ -92,6 +101,8 @@ const brainServer = brain ? createBrainServer(brain) : null;
 let funnel: Awaited<ReturnType<typeof startBrainFunnel>> | null = null;
 /** Close only the owned Funnel and all local resources, including on failed startup. */
 async function closeResources() {
+	// Editors keep running in their containers and stop when their idle time ends.
+	closeEditorBridges();
 	if (brainServer) {
 		brainServer.closeAllConnections();
 		await new Promise<void>((resolve) => brainServer.close(() => resolve()));

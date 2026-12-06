@@ -6,7 +6,8 @@ const PUBLIC_PATHS = new Set(['/login', '/robots.txt']);
 /** Prevent an embedded service from navigating its frame into the operator UI. */
 function protectDocument(response: Response, route: string | null): Response {
 	// The dock wrapper sets a stricter per-service frame-src and allows only this parent.
-	if (route === '/api/services/dock/[serviceRef]/[port]') return response;
+	if (route === '/api/services/dock/[serviceRef]/[port]' || route === '/api/editor/[id]/frame')
+		return response;
 	if (!response.headers.get('content-type')?.startsWith('text/html')) return response;
 	const headers = new Headers(response.headers);
 	headers.append('content-security-policy', "frame-ancestors 'none'");

@@ -251,6 +251,21 @@ async function until(check) {
 	assert.fail('Condition did not become true');
 }
 
+test('an owned service gets its key header on the loopback hop, and a client cannot set it', async (t) => {
+	const runtime = await fixture(t, {
+		upstreamHeaders: (service) =>
+			service === id ? { 'x-devharbour-editor-key': 'owned-key' } : undefined
+	});
+	const origin = await launchTailscaleService(id, '4096');
+	const host = new URL(origin).host;
+	const response = await fetchLocal(runtime.port, '/editor', {
+		host,
+		'x-devharbour-editor-key': 'forged'
+	});
+	assert.equal(response.status, 200);
+	assert.equal(runtime.received.at(-1).headers['x-devharbour-editor-key'], 'owned-key');
+});
+
 test('a local service approval is scoped and rechecked on every request', async (t) => {
 	let approved = false;
 	const runtime = await fixture(t, {

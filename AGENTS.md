@@ -58,6 +58,7 @@ npm run test             # deployment + unit + e2e combined
 - **Authentication**: Required shared password creates opaque, process-local sessions; `src/hooks.server.ts` gates HTTP and `src/lib/server/terminal.ts` gates WebSocket upgrades
 - **Deployment**: Multi-stage Docker build. The build image runs `npm run build && npm run build:server`; the runtime image starts the custom Node server on port 3000.
 - **Server entry point**: `src/server.ts` creates the HTTP server, attaches the terminal WebSocket handler, and listens on `PORT`
+- **Editor**: code-server on demand in a container, reached through `docker exec` and a Tailscale service origin; see [specification/feature_editor/feature_specification_editor.md](specification/feature_editor/feature_specification_editor.md). Modules in `src/lib/server/editor/` that `src/server.ts` imports use relative `.js` imports only. `node scripts/tests/editor-smoke.mjs` (after `npm run build:server`) needs Docker.
 - **Brain shell access**: Opt-in MCP endpoint on its own listener. The operator grants ClickUp Brain shell access to individual containers; see [specification/feature_brain_access/feature_specification_brain_access.md](specification/feature_brain_access/feature_specification_brain_access.md)
 
 ### Environment variables
@@ -75,6 +76,7 @@ npm run test             # deployment + unit + e2e combined
 | `SERVICE_PROXY_ENABLED`    | (empty)                          | Set to `1` to enable the opt-in service gateway                          |
 | `SERVICE_PROXY_HOST`       | (empty)                          | Operator-owned host route for gateway upstreams                          |
 | `SERVICE_PROXY_PORTS`      | (empty)                          | `port:http\|https\|off` policy overrides                                 |
+| `EDITOR_IDLE_MINUTES`      | `30`                             | Minutes without a connection after which an editor stops (5 to 720)      |
 | `BRAIN_MCP_TOKEN`          | (empty)                          | Bearer token that enables the Brain MCP endpoint (32 to 512 characters)  |
 | `BRAIN_MCP_TOKEN_FILE`     | (empty)                          | Absolute path of a file with the token; use instead of `BRAIN_MCP_TOKEN` |
 | `BRAIN_MCP_PORT`           | `3100`                           | Port of the dedicated Brain MCP listener                                 |

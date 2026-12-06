@@ -12,6 +12,7 @@ work log or a list of implementation steps.
 - [Brain shell access over MCP](feature_brain_access/feature_specification_brain_access.md)
 - [Compose sandboxes](feature_compose_sandbox/feature_specification_compose_sandbox.md)
 - [Compose instances](feature_compose_instances/feature_specification_compose_instances.md)
+- [Editor](feature_editor/feature_specification_editor.md)
 - [Git ref menu](feature_git_refs/feature_specification_git_refs.md)
 - [Managed Settings and recreation](feature_settings/feature_specification_settings.md)
 - [Service identity and launch](feature_service_identity/feature_specification_service_identity.md)

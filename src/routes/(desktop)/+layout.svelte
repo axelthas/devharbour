@@ -24,7 +24,11 @@
 		PinOff
 	} from 'lucide-svelte';
 	import { resolve } from '$app/paths';
-	import { Bot, ListChecks } from 'lucide-svelte';
+	import { Bot, Code, EyeOff as Unload, Files, ListChecks, Square } from 'lucide-svelte';
+	import EditorApp from '$lib/components/EditorApp.svelte';
+	import EditorSessions from '$lib/components/EditorSessions.svelte';
+	import { EditorStore, type EditorTarget } from '$lib/editor.svelte';
+	import type { EditorSession } from '$lib/editorTypes';
 	import AgentApp from '$lib/components/AgentApp.svelte';
 	import { goto } from '$app/navigation';
 	import { page } from '$app/state';
@@ -123,7 +127,11 @@
 	const dock = new AppDock();
 	const selected = $derived(dockService(page.params.serviceRef, page.params.port));
 	const appRoute = $derived(page.route.id === '/(desktop)/apps/[serviceRef]/[port]');
-	const terminalRoute = $derived(page.route.id === '/(desktop)/containers/[id]/[app]');
+	const containerRoute = $derived(page.route.id === '/(desktop)/containers/[id]/[app]');
+	const containerEditorRoute = $derived(containerRoute && page.params.app === 'editor');
+	const workspaceEditorRoute = $derived(page.route.id === '/(desktop)/apps/devharbour/editor');
+	const editorRoute = $derived(containerEditorRoute || workspaceEditorRoute);
+	const terminalRoute = $derived(containerRoute && !containerEditorRoute);
 	const localTerminalRoute = $derived(page.route.id === '/(desktop)/apps/devharbour/terminal');
 	const activityRoute = $derived(page.route.id === '/(desktop)/apps/devharbour/activity');
 	const agentRoute = $derived(page.route.id === '/(desktop)/apps/devharbour/agent');
@@ -132,8 +140,49 @@
 		if (agentRoute) agentOpened = true;
 	});
 	const inApp = $derived(
-		appRoute || terminalRoute || localTerminalRoute || activityRoute || agentRoute
+		appRoute || terminalRoute || localTerminalRoute || activityRoute || agentRoute || editorRoute
 	);
+	// Editors: one code-server per container, opened in the app area on an isolated origin.
+	const editors = new EditorStore();
+	const editorContainer = $derived(
+		containerEditorRoute
+			? containers.find((c) => c.id === page.params.id && c.state === 'running')
+			: undefined
+	);
+	const editorTarget = $derived<EditorTarget | null>(
+		containerEditorRoute && page.params.id
+			? { container: page.params.id }
+			: workspaceEditorRoute
+				? { workspace: true }
+				: null
+	);
+	const editorFolder = $derived(
+		workspaceEditorRoute ? (page.url.searchParams.get('folder') ?? undefined) : undefined
+	);
+	const editorSession = $derived(editors.sessionFor(editorTarget));
+	const editorFrame = $derived(editors.frameOf(editorSession?.id));
+
+	/** The route of a session: its container, or the workspace editor. */
+	function editorHref(session: EditorSession) {
+		return session.kind === 'workspace'
+			? resolve('/apps/devharbour/editor')
+			: resolve('/(desktop)/containers/[id]/[app]', {
+					id: session.containerId.slice(0, 12),
+					app: 'editor'
+				});
+	}
+
+	/** Leave the editor route first, so the route does not start the editor again. */
+	async function stopEditorSession(session: EditorSession) {
+		if (editorSession?.id === session.id) await goto(resolve('/'), { noScroll: true });
+		await editors.stop(session.id);
+	}
+
+	/** Remove the frame and return Home. code-server keeps running until its idle time ends. */
+	async function unloadEditor(session: EditorSession) {
+		await goto(resolve('/'), { noScroll: true });
+		editors.unload(session.id);
+	}
 	const terminalContainer = $derived(
 		terminalRoute
 			? containers.find(
@@ -147,7 +196,9 @@
 			: undefined
 	);
 	const selectedContainer = $derived(selected ? dockContainer(containers, selected) : undefined);
-	const activeContainer = $derived(appRoute ? selectedContainer : terminalContainer);
+	const activeContainer = $derived(
+		appRoute ? selectedContainer : containerEditorRoute ? editorContainer : terminalContainer
+	);
 	const selectedRevision = $derived(selected ? dockRevision(selectedContainer, selected.port) : '');
 	const selectedFrame = $derived(
 		dock.frames.find((frame) => frame.key === selected?.ref && frame.revision === selectedRevision)
@@ -479,7 +530,8 @@
 				refreshContainers(),
 				refreshTerminalSessions(),
 				refreshNetworks(),
-				brainAccess.refresh()
+				brainAccess.refresh(),
+				editors.refresh()
 			]);
 			if (!stopped && workspaceError) await refreshWorkspaces().catch(() => {});
 			if (!stopped) timer = setTimeout(poll, 5000);
@@ -496,6 +548,16 @@
 		};
 	});
 
+	// Read the start steps every second while an editor starts.
+	const editorStarting = $derived(
+		editors.status.sessions.some((session) => session.state === 'starting')
+	);
+	$effect(() => {
+		if (!editorStarting) return;
+		const timer = setInterval(() => void editors.refresh(), 1000);
+		return () => clearInterval(timer);
+	});
+
 	async function refreshContainers() {
 		try {
 			await containerReads.run(
@@ -506,7 +568,10 @@
 				}
 			);
 		} catch (cause) {
-			if (cause instanceof HttpError && cause.status === 401) dock.expire();
+			if (cause instanceof HttpError && cause.status === 401) {
+				dock.expire();
+				editors.expire();
+			}
 			containerError = `Container status may be outdated. ${errorMessage(cause)}`;
 			throw cause;
 		}
@@ -902,6 +967,16 @@
 							><Terminal size={17} />{#if dockExpanded}<span>Terminal</span>{/if}</a
 						>
 						<a
+							href={resolve('/apps/devharbour/editor')}
+							class="dock-control"
+							class:dock-app={dockExpanded}
+							aria-current={workspaceEditorRoute ? 'page' : undefined}
+							title="Editor for the local workspaces"
+							aria-label="Workspace Editor"
+							data-sveltekit-noscroll
+							><Files size={17} />{#if dockExpanded}<span>Editor</span>{/if}</a
+						>
+						<a
 							href={resolve('/apps/devharbour/agent')}
 							class="dock-control"
 							class:dock-app={dockExpanded}
@@ -987,6 +1062,21 @@
 										aria-current={terminalKey === `${key}:terminal` ? 'page' : undefined}
 										data-sveltekit-noscroll
 										><Terminal size={17} />{#if dockExpanded}<span>Terminal</span>{/if}</a
+									>
+									<a
+										href={resolve('/(desktop)/containers/[id]/[app]', {
+											id: group.container.id,
+											app: 'editor'
+										})}
+										class="dock-control"
+										class:dock-app={dockExpanded}
+										aria-label={`Editor: ${group.name}`}
+										title={`Editor · ${group.name}`}
+										aria-current={containerEditorRoute && page.params.id === key
+											? 'page'
+											: undefined}
+										data-sveltekit-noscroll
+										><Code size={17} />{#if dockExpanded}<span>Editor</span>{/if}</a
 									>
 									{#if toolAvailability.get(key)}<a
 											href={terminalHref(group.container, 'opencode')}
@@ -1083,6 +1173,19 @@
 								{selectedContainer?.projectName ?? 'Unavailable'} · {selected.port}
 							</p>
 						</div>
+					{:else if editorRoute}
+						{#if workspaceEditorRoute}<Files size={19} />{:else}<Code size={19} />{/if}
+						<div class="min-w-0">
+							<h1 class="font-semibold">Editor</h1>
+							<p class="truncate text-xs opacity-70">
+								{#if workspaceEditorRoute}
+									Workspace · {editorFolder ?? data.workspaceRoot}
+								{:else}
+									{editorContainer?.projectName ?? editorSession?.title ?? 'Unavailable'}
+									{#if editorSession?.state === 'running'}· code-server as {editorSession.user}{/if}
+								{/if}
+							</p>
+						</div>
 					{:else if agentRoute}
 						<Bot size={19} />
 						<div class="min-w-0">
@@ -1140,6 +1243,33 @@
 					{/if}
 					<div class="min-w-2 flex-1"></div>
 					{#if activeContainer}<BrainAccessButton container={activeContainer} />{/if}
+					{#if editorRoute && editorSession}
+						{#if editorFrame?.direct}<!-- eslint-disable svelte/no-navigation-without-resolve -- The server-validated editor origin. --><a
+								class="dock-action"
+								aria-label="Open in new tab"
+								title="Open in new tab"
+								href={editorFrame.direct}
+								target="_blank"
+								rel="noopener noreferrer"
+								><ExternalLink size={15} /><span class="hidden xl:inline">Open in new tab</span></a
+							><!-- eslint-enable svelte/no-navigation-without-resolve -->{/if}
+						{#if editorFrame}<button
+								type="button"
+								class="dock-action"
+								aria-label="Unload editor"
+								title="Unload the frame. The editor keeps running until its idle time ends."
+								onclick={() => void unloadEditor(editorSession)}
+								><Unload size={16} /><span class="hidden xl:inline">Unload</span></button
+							>{/if}
+						<button
+							type="button"
+							class="dock-action text-[#bf616a]"
+							aria-label="Stop editor"
+							title="Stop code-server in this container"
+							onclick={() => void stopEditorSession(editorSession)}
+							><Square size={14} /><span class="hidden xl:inline">Stop editor</span></button
+						>
+					{/if}
 					{#if appRoute && selected && selectedContainer}
 						<button
 							type="button"
@@ -1468,6 +1598,12 @@
 									>
 										<AgentApp {containers} visible={agentRoute} />
 									</div>{/if}
+								<EditorApp
+									store={editors}
+									target={editorTarget}
+									folder={editorFolder}
+									visible={editorRoute}
+								/>
 								<AppTerminals
 									{containers}
 									container={terminalContainer}
@@ -1541,6 +1677,15 @@
 						/>
 					</aside>
 				</div>
+				{#if editors.status.sessions.length}
+					<EditorSessions
+						sessions={editors.status.sessions}
+						version={editors.status.version}
+						loaded={editors.frames.map((frame) => frame.session)}
+						onShow={(session) => void goto(editorHref(session), { noScroll: true })}
+						onStop={(session) => void stopEditorSession(session)}
+					/>
+				{/if}
 			</div>
 		</div>
 

@@ -58,6 +58,11 @@ type Options = {
 		port: string,
 		policy?: 'http' | 'https' | 'off'
 	) => Promise<'http' | 'https' | 'off' | undefined>;
+	/**
+	 * Extra headers for the loopback hop to a service that DevHarbour owns, by full
+	 * service ID. They replace request headers of the same name.
+	 */
+	upstreamHeaders?: (id: string) => Record<string, string> | undefined;
 	/** Only tests override the cadence; production reconciles every five seconds. */
 	reconcileMs?: number;
 };
@@ -574,7 +579,10 @@ export async function startTailscaleServices(options: Options): Promise<Runtime>
 			port: entry.hostPort,
 			method: request.method,
 			path: request.url,
-			headers: requestHeaders(request, entry, origin)
+			headers: {
+				...requestHeaders(request, entry, origin),
+				...(options.upstreamHeaders?.(entry.id) ?? {})
+			}
 		});
 	}
 

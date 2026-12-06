@@ -87,6 +87,8 @@ export async function listDashboardContainers(): Promise<ContainerData[]> {
 		const rawName = c.Names?.[0] ?? c.Id;
 		const image = c.Image ?? '';
 		const labels = c.Labels ?? {};
+		// The workspace editor companion and its helper are parts of DevHarbour, not services.
+		if (labels['devharbour.editor']) continue;
 		const composeProject = labels['com.docker.compose.project'] ?? undefined;
 		const sandboxTag = labels[SANDBOX_TAG_LABEL];
 		// Instance labels count only when they name this container's own project.
