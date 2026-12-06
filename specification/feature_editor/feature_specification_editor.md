@@ -24,8 +24,11 @@ illustrates the layout; its data is simulated.
   local repository or workspace folder open `/apps/devharbour/editor`. code-server runs
   in a companion container from the DevHarbour image. The companion has the workspace
   root, no Docker socket, no DevHarbour credentials and no published port. The editor
-  runs as the operator's numeric user. For a repository with a devcontainer this editor
-  has the files but not the tools of the devcontainer.
+  runs as the operator's numeric user. The companion does not run the DevHarbour
+  entrypoint, so DevHarbour gives that user an account with the operator's name, a home
+  directory and the zsh configuration of the image. Git refuses a user ID without an
+  account. For a repository with a devcontainer this editor has the files but not the
+  tools of the devcontainer.
 
 ### Runtime
 

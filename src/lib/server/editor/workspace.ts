@@ -2,10 +2,12 @@
  * The workspace editor companion. It is one container from the image of this DevHarbour,
  * with the workspace root, the read-only editor runtime and a home volume. It has no Docker
  * socket, no DevHarbour credentials and no published port. The editor runs in it as the
- * operator's numeric user, so files keep their owner.
+ * operator's numeric user, so files keep their owner. The companion does not run the
+ * DevHarbour entrypoint, so this module gives that user an account.
  */
 import { createHash } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
+import { userInfo } from 'node:os';
 import docker from '../docker.js';
 import { dashboardDockerId, instanceHostPath } from '../composeInstanceHostPath.js';
 import { execCapture } from './exec.js';
@@ -18,8 +20,46 @@ const HOME_VOLUME = 'devharbour-editor-home';
 export const EDITOR_LABEL = 'devharbour.editor';
 const SIGNATURE_LABEL = 'devharbour.editor.signature';
 
+/**
+ * Root script of the companion. `$0` is the home directory, `$1` the UID, `$2` the GID and
+ * `$3` the account name. It does what the DevHarbour entrypoint does for the operator: a
+ * group and an account for the numeric user, the home directory, and the history directory
+ * that the zsh configuration of the image names. Git refuses a UID that has no account.
+ * The script never changes an account of the image. It uses `editor-<uid>` when the name
+ * belongs to another account or when `useradd` refuses the name.
+ */
+const PREPARE = [
+	'set -eu',
+	'add() { useradd --no-create-home --uid "$1" --gid "$2" --home-dir "$0" --shell /bin/zsh "$3"; }',
+	'getent group "$2" >/dev/null 2>&1 || groupadd --gid "$2" "editor-$2"',
+	'if ! getent passwd "$1" >/dev/null 2>&1; then',
+	'name="$3"',
+	'if getent passwd "$name" >/dev/null 2>&1; then name="editor-$1"; fi',
+	'add "$1" "$2" "$name" || add "$1" "$2" "editor-$1"',
+	'fi',
+	'mkdir -p "$0" /dashboard-history',
+	'chown "$1:$2" "$0" /dashboard-history'
+].join('\n');
+
+/** Editor-user script: copy the shell configuration of the image into a home without one. */
+const SHELL_FILES =
+	'for name in .zshrc .bashrc; do ' +
+	'[ -e "$HOME/$name" ] || [ -L "$HOME/$name" ] || cp "/opt/dashboard-shell/$name" "$HOME/$name"; ' +
+	'done';
+
 /** A refusal with a message that is safe to show to the operator. */
 export class WorkspaceEditorError extends Error {}
+
+/** Account name for the editor user: the operator's name in this DevHarbour, or `editor`. */
+function accountName(): string {
+	try {
+		const name = userInfo().username;
+		if (/^[a-zA-Z_][a-zA-Z0-9_-]{0,31}$/.test(name)) return name;
+	} catch {
+		// This process has no account, for example in a development container.
+	}
+	return 'editor';
+}
 
 /** Find this DevHarbour container and the Docker-host path of the workspace root. */
 async function selfContainer(workspaceRoot: string) {
@@ -78,21 +118,28 @@ export async function workspaceEditorSpec(workspaceRoot: string): Promise<Editor
 		current = await created.inspect();
 	}
 	if (!current.State.Running) await docker.getContainer(current.Id).start();
-	// The home volume starts as root-owned. Give it to the editor user once per start.
+	// The home volume starts as root-owned, and the image has no account for the editor user.
+	// The script changes nothing when both are in place, so it runs before every start.
 	const prepared = await execCapture(
 		current.Id,
-		['sh', '-c', 'mkdir -p "$0" && chown "$1" "$0"', HOME, `${uid}:${gid}`],
+		['sh', '-c', PREPARE, HOME, String(uid), String(gid), accountName()],
 		{ user: '0:0' }
 	);
-	if (prepared.code !== 0)
-		throw new WorkspaceEditorError('The workspace editor cannot prepare its home directory.');
+	if (prepared.code !== 0) {
+		console.error('[editor] Workspace account failed:', prepared.stderr.trim().slice(0, 500));
+		throw new WorkspaceEditorError('The workspace editor cannot prepare its user account.');
+	}
+	const user = `${uid}:${gid}`;
+	const env = [`HOME=${HOME}`];
+	// Without a configuration, zsh starts its first-run questions in the editor terminal.
+	await execCapture(current.Id, ['sh', '-c', SHELL_FILES], { user, env }).catch(() => undefined);
 	return {
 		kind: 'workspace',
 		containerId: current.Id,
 		containerName: name,
 		title: 'Workspace',
-		user: `${uid}:${gid}`,
-		env: [`HOME=${HOME}`],
+		user,
+		env,
 		folder: workspaceRoot,
 		extensions: []
 	};
