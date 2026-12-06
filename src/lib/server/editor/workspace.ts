@@ -76,6 +76,34 @@ async function selfContainer(workspaceRoot: string) {
 }
 
 /**
+ * Give the numeric user an account, a home directory and a shell configuration in the
+ * companion. The scripts change nothing when all three are in place, so the caller runs
+ * this step before every start. Return the exec user and environment of the editor.
+ */
+export async function prepareWorkspaceUser(
+	containerId: string,
+	uid: number,
+	gid: number,
+	name: string
+): Promise<{ user: string; env: string[] }> {
+	// The home volume starts as root-owned, and the image has no account for the editor user.
+	const prepared = await execCapture(
+		containerId,
+		['sh', '-c', PREPARE, HOME, String(uid), String(gid), name],
+		{ user: '0:0' }
+	);
+	if (prepared.code !== 0) {
+		console.error('[editor] Workspace account failed:', prepared.stderr.trim().slice(0, 500));
+		throw new WorkspaceEditorError('The workspace editor cannot prepare its user account.');
+	}
+	const user = `${uid}:${gid}`;
+	const env = [`HOME=${HOME}`];
+	// Without a configuration, zsh starts its first-run questions in the editor terminal.
+	await execCapture(containerId, ['sh', '-c', SHELL_FILES], { user, env }).catch(() => undefined);
+	return { user, env };
+}
+
+/**
  * Create or reuse the companion, start it, and return the editor specification for it.
  * A companion from another image, workspace or user is replaced.
  */
@@ -118,21 +146,7 @@ export async function workspaceEditorSpec(workspaceRoot: string): Promise<Editor
 		current = await created.inspect();
 	}
 	if (!current.State.Running) await docker.getContainer(current.Id).start();
-	// The home volume starts as root-owned, and the image has no account for the editor user.
-	// The script changes nothing when both are in place, so it runs before every start.
-	const prepared = await execCapture(
-		current.Id,
-		['sh', '-c', PREPARE, HOME, String(uid), String(gid), accountName()],
-		{ user: '0:0' }
-	);
-	if (prepared.code !== 0) {
-		console.error('[editor] Workspace account failed:', prepared.stderr.trim().slice(0, 500));
-		throw new WorkspaceEditorError('The workspace editor cannot prepare its user account.');
-	}
-	const user = `${uid}:${gid}`;
-	const env = [`HOME=${HOME}`];
-	// Without a configuration, zsh starts its first-run questions in the editor terminal.
-	await execCapture(current.Id, ['sh', '-c', SHELL_FILES], { user, env }).catch(() => undefined);
+	const { user, env } = await prepareWorkspaceUser(current.Id, uid, gid, accountName());
 	return {
 		kind: 'workspace',
 		containerId: current.Id,

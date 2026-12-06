@@ -11,6 +11,6 @@
 		"strict": true,
 		"sourceMap": false
 	},
-	"include": ["src/server.ts", "src/lib/server/terminal.ts"],
+	"include": ["src/server.ts", "src/lib/server/terminal.ts", "src/lib/server/editor/workspace.ts"],
 	"exclude": ["node_modules"]
 }

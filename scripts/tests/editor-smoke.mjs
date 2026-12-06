@@ -4,7 +4,9 @@
  * It starts disposable containers, runs editor sessions in them through the compiled
  * session module, and talks to code-server through the loopback bridge. It checks the
  * copied runtime, the runtime volume, the bridge key, a WebSocket upgrade, reuse of a
- * live editor, Open VSX installation, the Alpine refusal and Stop.
+ * live editor, Open VSX installation, the Alpine refusal and Stop. With
+ * EDITOR_SMOKE_WORKSPACE_IMAGE (a DevHarbour image) it also checks the user account of
+ * the workspace editor.
  *
  * Usage: npm run build:server && node scripts/tests/editor-smoke.mjs
  * Needs: Docker, the images ubuntu:latest and alpine (any tag), and network access for
@@ -19,6 +21,8 @@ const moduleUrl =
 	process.env.EDITOR_MODULE_URL ??
 	new URL('../../build/lib/server/editor/sessions.js', import.meta.url).href;
 const editor = await import(moduleUrl);
+const workspace = await import(new URL('./workspace.js', moduleUrl).href);
+const WORKSPACE_IMAGE = process.env.EDITOR_SMOKE_WORKSPACE_IMAGE;
 const GLIBC_IMAGE = process.env.EDITOR_SMOKE_IMAGE ?? 'ubuntu:latest';
 const MUSL_IMAGE = process.env.EDITOR_SMOKE_MUSL_IMAGE ?? 'alpine:3.16.3';
 const PREFIX = `dh-editor-smoke-${process.pid}`;
@@ -32,7 +36,8 @@ function docker(...args) {
 
 /** Start one disposable container that only sleeps, and return its full ID. */
 function startContainer(name, image, extra = []) {
-	const id = docker('run', '-d', '--name', `${PREFIX}-${name}`, ...extra, image, 'sleep', '3600');
+	const command = extra.includes('--entrypoint') ? ['3600'] : ['sleep', '3600'];
+	const id = docker('run', '-d', '--name', `${PREFIX}-${name}`, ...extra, image, ...command);
 	containers.push(id);
 	return id;
 }
@@ -206,6 +211,36 @@ try {
 	assert.equal(musl.state, 'failed');
 	assert.match(musl.message, /Alpine/);
 	assert.equal(editor.inspectEditor(musl.id), undefined, 'a failed session is no service');
+
+	if (WORKSPACE_IMAGE) {
+		console.log('6. User account of the workspace editor');
+		const companionId = startContainer('workspace', WORKSPACE_IMAGE, ['--entrypoint', 'sleep']);
+		const asUser = (user, ...command) =>
+			docker('exec', '--user', user, '--env', 'HOME=/home/editor', companionId, ...command);
+		assert.throws(() => asUser('4242:4343', 'ssh', '-V'), 'the image has no account for the user');
+		const account = await workspace.prepareWorkspaceUser(companionId, 4242, 4343, 'operator');
+		assert.deepEqual(account, { user: '4242:4343', env: ['HOME=/home/editor'] });
+		assert.equal(asUser(account.user, 'id', '-un'), 'operator');
+		assert.equal(asUser(account.user, 'stat', '-c', '%u:%g', '/home/editor'), '4242:4343');
+		asUser(account.user, 'test', '-f', '/home/editor/.zshrc');
+		// OpenSSH stops with "No user exists for uid" when the user ID has no account.
+		asUser(account.user, 'ssh', '-V');
+		asUser(account.user, 'zsh', '-ic', 'true');
+		await workspace.prepareWorkspaceUser(companionId, 4242, 4343, 'operator');
+		assert.equal(
+			asUser('0', 'getent', 'passwd', '4242').split(':')[0],
+			'operator',
+			'a second run changes nothing'
+		);
+		await workspace.prepareWorkspaceUser(companionId, 4243, 4343, 'operator');
+		assert.equal(
+			asUser('4243:4343', 'id', '-un'),
+			'editor-4243',
+			'a name of another account is not reused'
+		);
+	} else {
+		console.log('6. Skipped: set EDITOR_SMOKE_WORKSPACE_IMAGE to a DevHarbour image.');
+	}
 
 	console.log('Editor smoke test passed.');
 } finally {
