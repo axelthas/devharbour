@@ -290,6 +290,12 @@ The `opencode` command in DevHarbour terminals must attach to the DevHarbour Ope
 `serve`, `service`) must run unchanged against the same home. After `plugin add`, `plugin remove`
 or `mcp add` succeeds, the command must reload the server so the change applies.
 
+### Workspace AI launch actions
+
+Local Workspaces opens OpenCode TUI and OpenChamber from each row's **Open with**
+menu. There is no separate AI folder browser. Old folder browser links return
+to Home without launching a tool.
+
 ### OpenCode and DevHarbour MCP
 
 When the built-in OpenCode runtime is enabled, DevHarbour must provide its MCP

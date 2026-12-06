@@ -16,6 +16,16 @@ test('Activity and local Terminal open in the main area with no desktop drawer',
 	await expect(page.getByRole('button', { name: 'Toggle terminal drawer' })).toHaveCount(0);
 });
 
+test('old AI folder links return to Home without exposing a folder browser', async ({ page }) => {
+	await loginTerminalTest(page);
+	await page.goto('/ai?path=%2Fworkspaces%2Fold-bookmark');
+	await expect(page).toHaveURL('/');
+	await expect(page.getByRole('heading', { name: 'Local Workspaces' })).toBeVisible();
+	await expect(page.getByRole('link', { name: 'AI folders' })).toHaveCount(0);
+	const invalid = await page.request.get('/ai?tool=opencode');
+	expect(invalid.status()).toBe(400);
+});
+
 test('Home shows apply progress and failures but stays quiet after success', async ({ page }) => {
 	await loginTerminalTest(page);
 	const operation = { id: 'fixture-apply', phase: 'health', message: 'Checking fixture readiness' };

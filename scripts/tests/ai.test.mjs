@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { pathToFileURL } from 'node:url';
 import { spawn, spawnSync } from 'node:child_process';
-import { aiDirectory, aiFolders } from '../../src/lib/server/aiPaths.ts';
+import { aiDirectory } from '../../src/lib/server/aiPaths.ts';
 import { validAiId } from '../../src/lib/server/aiSessions.ts';
 import {
 	dashboardDraftDirectory,
@@ -24,7 +24,7 @@ async function temporary(work) {
 	}
 }
 
-test('directories include ordinary folders, spaces, Unicode and safe links; escapes fail', async () => {
+test('directory validation accepts spaces, Unicode and safe links; escapes fail', async () => {
 	await temporary(async (root) => {
 		const workspace = join(root, 'workspace');
 		const folder = join(workspace, 'plain Ísland folder');
@@ -42,11 +42,6 @@ test('directories include ordinary folders, spaces, Unicode and safe links; esca
 			'../workspace'
 		])
 			await assert.rejects(aiDirectory(workspace, path));
-		assert.deepEqual(
-			(await aiFolders(workspace)).children.map((entry) => entry.name),
-			['plain Ísland folder', 'safe']
-		);
-		assert.equal((await aiFolders(workspace)).parent, null);
 	});
 });
 

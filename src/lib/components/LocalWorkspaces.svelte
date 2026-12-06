@@ -36,7 +36,6 @@
 	import OpenWithMenu from './OpenWithMenu.svelte';
 	import WorkspaceMoreMenu from './WorkspaceMoreMenu.svelte';
 	import ComposeSandboxPanel from './ComposeSandboxPanel.svelte';
-	import { resolve } from '$app/paths';
 	import TerminalTab from './TerminalTab.svelte';
 	import GitRefMenu from './GitRefMenu.svelte';
 	import type { RefTarget } from '$lib/gitRefs';
@@ -409,9 +408,6 @@
 	<div class="mb-4 flex items-center gap-2 border-b border-[#d8dee9] pb-2 dark:border-[#4c566a]">
 		<FolderGit2 size={20} class="text-[#a3be8c] dark:text-[#a3be8c]" />
 		<h2 class="text-xl font-extrabold text-[#2e3440] dark:text-[#eceff4]">Local Workspaces</h2>
-		<a href={resolve('/ai')} class="text-sm text-[#5e81ac] underline dark:text-[#88c0d0]"
-			>AI folders</a
-		>
 		<span class="ml-1 text-sm font-medium text-[#4c566a] dark:text-[#d8dee9]/60"
 			>({workspaceRoot})</span
 		>
