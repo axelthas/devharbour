@@ -80,8 +80,9 @@ illustrates the layout; its data is simulated.
 - The Editor without Tailscale service origins, and the phone layout.
 - Microsoft C/C++ (`ms-vscode.cpptools`) and its `cppdbg` debugger. Its license does not
   permit use in code-server.
-- **Proposed:** opening a container in vscode.dev through `code tunnel`, tracked in
-  [PR #87](https://github.com/axelthas/devharbour/pull/87). It is not implemented.
+- **Proposed:** opening a container in vscode.dev through `code tunnel`. See the
+  [vscode.dev tunnel specification](../feature_vscode_dev/feature_specification_vscode_dev.md)
+  and [issue #88](https://github.com/axelthas/devharbour/issues/88). It is not implemented.
 
 ## Verification
 

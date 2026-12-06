@@ -17,6 +17,7 @@ work log or a list of implementation steps.
 - [Managed Settings and recreation](feature_settings/feature_specification_settings.md)
 - [Service identity and launch](feature_service_identity/feature_specification_service_identity.md)
 - [Terminal engine switcher](feature_terminal_engines/feature_specification_terminal_engines.md)
+- [vscode.dev tunnel](feature_vscode_dev/feature_specification_vscode_dev.md) (proposed)
 
 Use the [project README](../README.md) for operator instructions, the
 [architecture reference](../ARCHITECTURE.md) for system structure, and the
