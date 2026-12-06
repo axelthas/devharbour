@@ -295,7 +295,7 @@
 			</div>
 		</div>
 	</header>
-	<SettingsBanner initial={snapshot} />
+	<SettingsBanner initial={snapshot} showSuccess />
 	<div
 		class="layout"
 		bind:this={splitArea}

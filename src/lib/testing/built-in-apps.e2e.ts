@@ -16,6 +16,27 @@ test('Activity and local Terminal open in the main area with no desktop drawer',
 	await expect(page.getByRole('button', { name: 'Toggle terminal drawer' })).toHaveCount(0);
 });
 
+test('Home shows apply progress and failures but stays quiet after success', async ({ page }) => {
+	await loginTerminalTest(page);
+	const operation = { id: 'fixture-apply', phase: 'health', message: 'Checking fixture readiness' };
+	await page.route('**/api/settings/apply', (route) => route.fulfill({ json: { operation } }));
+	await page.route('**/api/settings', (route) =>
+		route.fulfill({ json: { available: true, pending: false } })
+	);
+	await page.reload();
+	const banner = page.getByTestId('settings-status-banner');
+	await expect(banner).toContainText('Checking fixture readiness');
+	operation.phase = 'failed';
+	operation.message = 'Fixture readiness failed';
+	await expect(banner).toContainText(operation.message);
+	operation.phase = 'succeeded';
+	await expect(banner).toHaveCount(0);
+	const polled = page.waitForResponse((response) => response.url().endsWith('/api/settings'));
+	await page.reload();
+	await polled;
+	await expect(banner).toHaveCount(0);
+});
+
 test('dismissing a request failure leaves its details in Problems', async ({ page }) => {
 	await loginTerminalTest(page);
 	await page.route('**/api/containers', (route) =>

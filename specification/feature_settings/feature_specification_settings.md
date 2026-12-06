@@ -39,6 +39,8 @@ A managed instance records desired settings separately from what it has applied.
 5. The operation records redacted progress and the outcome. The CLI advances
    last-applied state only after readiness. Failure leaves desired settings saved
    but not applied. Use the reported recovery guidance or retry from the host.
+   Settings can show the successful result. Dashboard views show progress,
+   failures, and pending changes, but not a previous successful apply.
 
 All current Settings fields use the **Recreate** apply policy. Recreation retains
 named volumes but replaces the writable container layer and ends dashboard login

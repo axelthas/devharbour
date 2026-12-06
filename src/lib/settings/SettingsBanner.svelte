@@ -7,8 +7,9 @@
 	import type { ApplyOperation, SettingsSnapshot } from './types';
 	interface Props {
 		initial?: SettingsSnapshot | null;
+		showSuccess?: boolean;
 	}
-	let { initial = null }: Props = $props();
+	let { initial = null, showSuccess = false }: Props = $props();
 	let snapshot = $state<SettingsSnapshot | null>(null);
 	let operation = $state<ApplyOperation | null>(null);
 	let interrupted = $state(false);
@@ -17,8 +18,13 @@
 	const steps = ['queued', 'validate', 'image', 'recreate', 'health', 'succeeded'];
 	const pending = $derived((snapshot ?? initial)?.pending ?? false);
 	const active = $derived(!!operation && !['succeeded', 'failed'].includes(operation.phase));
+	const success = $derived(showSuccess && operation?.phase === 'succeeded' && !pending);
 	const show = $derived(
-		active || interrupted || login || pending || (operation && dismissed !== operation.id)
+		active ||
+			interrupted ||
+			login ||
+			pending ||
+			((success || operation?.phase === 'failed') && dismissed !== operation?.id)
 	);
 	/** Do not read the config through its lock while the independent CLI holds it. */
 	async function refresh() {
@@ -67,10 +73,7 @@
 		data-testid="settings-status-banner"
 	>
 		<div class="summary">
-			{#if active}<LoaderCircle
-					size={20}
-					class="animate-spin"
-				/>{:else if operation?.phase === 'succeeded' && !snapshot?.pending}<Check
+			{#if active}<LoaderCircle size={20} class="animate-spin" />{:else if success}<Check
 					size={20}
 				/>{:else}<AlertTriangle size={20} />{/if}
 			<div>
@@ -116,7 +119,7 @@
 			{#if login}<a href={`${resolve('/login')}?next=${encodeURIComponent(resolve('/settings'))}`}
 					>Sign in again</a
 				>{/if}
-			{#if operation?.targetUrl && (interrupted || login || operation.phase === 'succeeded')}<a
+			{#if operation?.targetUrl && (interrupted || login || success)}<a
 					href={operation.targetUrl}
 					target="_blank"
 					rel="noopener noreferrer">Open configured address</a
