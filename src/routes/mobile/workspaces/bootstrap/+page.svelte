@@ -1,13 +1,17 @@
 <script lang="ts">
 	/**
-	 * Dev Bootstrap: its version and source ref, updates, and new workspaces from presets.
+	 * Dev Bootstrap: guided setup of a new workspace, the guided runs, commands from presets,
+	 * the version and source ref, and updates. Without a tool, the page offers the install.
 	 * The ref sheet is the same as on a repository page: search, branches and tags.
 	 * Update runs the provider update command, so the page has no separate pull.
 	 * Every run opens its own terminal and continues on the host if the phone leaves.
 	 * Preset editing stays on the desktop dashboard.
 	 */
 	import {
+		Ban,
 		Check,
+		Download,
+		FolderPlus,
 		GitBranch,
 		Loader2,
 		Package,
@@ -20,6 +24,7 @@
 	import { resolve } from '$app/paths';
 	import { errorMessage, RequestError, requestJson } from '$lib/requests';
 	import { useMobileDashboard } from '$lib/mobile/dashboard.svelte';
+	import { runStateLabel, type GuidedStatus } from '$lib/guidedBootstrap';
 	import type {
 		BootstrapPreset,
 		BootstrapProvider,
@@ -30,6 +35,7 @@
 	import MChip from '$lib/components/mobile/MChip.svelte';
 	import MConfirm from '$lib/components/mobile/MConfirm.svelte';
 	import MGroup from '$lib/components/mobile/MGroup.svelte';
+	import MInstallBootstrapSheet from '$lib/components/mobile/MInstallBootstrapSheet.svelte';
 	import MNavBar from '$lib/components/mobile/MNavBar.svelte';
 	import MRow from '$lib/components/mobile/MRow.svelte';
 	import MNewWorkspaceSheet from '$lib/components/mobile/MNewWorkspaceSheet.svelte';
@@ -40,6 +46,11 @@
 	let info = $state<BootstrapToolInfo | null>(null);
 	let provider = $state<BootstrapProvider | null>(null);
 	let presets = $state<BootstrapPreset[]>([]);
+	/** Guided setup support of the installed tool, and the guided runs. */
+	let guided = $state<GuidedStatus | null>(null);
+	let installOpen = $state(false);
+	const guidedHref = resolve('/mobile/workspaces/bootstrap/guided');
+	const GUIDED_POLL_MS = 3000;
 	let loading = $state(true);
 	let error = $state('');
 	let busy = $state<'checkout' | null>(null);
@@ -75,6 +86,7 @@
 			info = nextInfo;
 			provider = providers[0] ?? null;
 			presets = nextPresets;
+			await loadGuided();
 		} catch (cause) {
 			error = errorMessage(cause);
 		} finally {
@@ -83,6 +95,22 @@
 	}
 	$effect(() => {
 		void load();
+	});
+
+	/** Read guided setup support and the guided runs. A failure hides both. */
+	async function loadGuided() {
+		try {
+			guided = await requestJson<GuidedStatus>('/api/bootstrap/guided');
+		} catch {
+			guided = null;
+		}
+	}
+
+	// Follow the guided runs while one is running.
+	$effect(() => {
+		if (!guided?.runs.some((run) => run.state === 'running')) return;
+		const timer = setInterval(() => void loadGuided(), GUIDED_POLL_MS);
+		return () => clearInterval(timer);
 	});
 
 	/** Open the ref sheet and read the branches and tags of the bootstrap checkout. */
@@ -154,6 +182,11 @@
 		<div class="flex flex-wrap items-baseline gap-2">
 			<h2 class="font-mono text-[30px] font-bold">{info.version ?? 'unknown'}</h2>
 			{#if currentRef}<MChip tone="border-m-brain/50 text-m-brain">{currentRef}</MChip>{/if}
+			{#if guided?.available}
+				<MChip tone="border-m-run/50 text-m-run">API v{guided.catalog?.schema_version}</MChip>
+			{:else if guided && guided.reason !== 'not_installed'}
+				<MChip tone="border-m-warn/50 text-m-warn">no API</MChip>
+			{/if}
 		</div>
 	{:else if loading}
 		<p role="status" class="mt-2 text-[16px] text-m-dim">Reading the installation…</p>
@@ -171,6 +204,104 @@
 		action="Retry"
 		onAction={() => void load()}
 	/>
+{/if}
+
+{#if info?.installed}
+	{#if guided && !guided.available && guided.reason !== 'not_installed'}
+		<MBanner
+			icon={TriangleAlert}
+			tone="bg-m-warn/15 text-m-warn"
+			title={guided.reason === 'error'
+				? 'Guided setup is not available'
+				: 'Guided setup needs a newer Dev Bootstrap'}
+			detail={guided.message}
+			action={provider && guided.reason !== 'error' ? 'Update' : undefined}
+			onAction={update}
+			testid="guided-unavailable"
+		/>
+	{/if}
+	<MGroup title="New workspace">
+		<MRow
+			title="Guided setup"
+			subtitle="Solution, version, projects and features"
+			tone="bg-m-frost/15 text-m-frost"
+			href={guidedHref}
+			disabled={!guided?.available}
+			chevron
+			testid="guided-new"
+		>
+			{#snippet icon()}<FolderPlus size={18} />{/snippet}
+		</MRow>
+	</MGroup>
+	{#if guided?.runs.length}
+		<MGroup title="Guided runs" footer="A run continues on the host when the phone leaves.">
+			{#each guided.runs as run (run.id)}
+				<MRow
+					title={run.folder}
+					mono
+					subtitle="{run.solutionName} · {runStateLabel(run)}"
+					tone={run.state === 'running'
+						? 'bg-m-frost/15 text-m-frost'
+						: run.state === 'finished'
+							? 'bg-m-run/15 text-m-run'
+							: run.state === 'failed'
+								? 'bg-m-stop/15 text-m-stop'
+								: 'bg-m-warn/15 text-m-warn'}
+					href="{guidedHref}?run={encodeURIComponent(run.id)}"
+					chevron
+					testid="guided-run"
+				>
+					{#snippet icon()}
+						{#if run.state === 'running'}
+							<Loader2 size={17} class="animate-spin" />
+						{:else if run.state === 'finished'}
+							<Check size={17} />
+						{:else if run.state === 'cancelled'}
+							<Ban size={17} />
+						{:else}
+							<TriangleAlert size={17} />
+						{/if}
+					{/snippet}
+				</MRow>
+			{/each}
+		</MGroup>
+	{/if}
+{:else if info && !loading}
+	<MGroup footer="Dev Bootstrap creates workspaces from a solution.">
+		<MRow
+			title="Install Dev Bootstrap"
+			subtitle="Checks the host, then runs the installer in a terminal"
+			tone="bg-m-frost/15 text-m-frost"
+			onclick={() => (installOpen = true)}
+			chevron
+			testid="install-open"
+		>
+			{#snippet icon()}<Download size={18} />{/snippet}
+		</MRow>
+	</MGroup>
+{/if}
+
+{#if presets.length}
+	<MGroup
+		title="Run a command"
+		footer="Each run opens its own terminal. Edit presets on the desktop dashboard."
+	>
+		{#each presets as item (item.id)}
+			<MRow
+				title={item.name}
+				subtitle={item.command}
+				onclick={() => (preset = item)}
+				chevron
+				testid="bootstrap-preset"
+			>
+				{#snippet icon()}<Play size={17} />{/snippet}
+			</MRow>
+		{/each}
+	</MGroup>
+{:else if !loading}
+	<p class="px-8 py-6 text-center text-[15px] text-m-dim">
+		No presets. Add them on the desktop dashboard.
+	</p>
 {/if}
 
 {#if info?.installed}
@@ -200,29 +331,6 @@
 			</MRow>
 		{/if}
 	</MGroup>
-{/if}
-
-{#if presets.length}
-	<MGroup
-		title="New workspace"
-		footer="Each run opens its own terminal. Edit presets on the desktop dashboard."
-	>
-		{#each presets as item (item.id)}
-			<MRow
-				title={item.name}
-				subtitle={item.command}
-				onclick={() => (preset = item)}
-				chevron
-				testid="bootstrap-preset"
-			>
-				{#snippet icon()}<Play size={17} />{/snippet}
-			</MRow>
-		{/each}
-	</MGroup>
-{:else if !loading}
-	<p class="px-8 py-6 text-center text-[15px] text-m-dim">
-		No presets. Add them on the desktop dashboard.
-	</p>
 {/if}
 
 <MSheet
@@ -302,3 +410,5 @@
 	{presets}
 	initial={preset}
 />
+
+<MInstallBootstrapSheet open={installOpen} onClose={() => (installOpen = false)} />

@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
+	phaseStateOf,
+	refChoices,
 	parseEventLines,
 	phaseLabel,
 	reduceEvents,
@@ -120,5 +122,50 @@ describe('parseEventLines and reduceEvents', () => {
 		});
 		expect(reduceEvents(events, { exitCode: 137, cancelRequested: true }).state).toBe('cancelled');
 		expect(reduceEvents([], { exitCode: 3, cancelRequested: false }).state).toBe('stale');
+	});
+});
+
+describe('refChoices', () => {
+	const refs = {
+		default_branch: 'main',
+		release_branches: ['releases/25.1', 'releases/24.1'],
+		tags: ['26.0.65', '26.0.64', '25.1.9'].map((name) => ({ name, date: null }))
+	};
+
+	it('lists the default branch with an empty value, then branches and tags', () => {
+		const choices = refChoices(refs, '', 2);
+		expect(choices.def).toEqual([{ value: '', name: 'main', kind: 'default' }]);
+		expect(choices.release.map((c) => c.value)).toEqual(['releases/25.1', 'releases/24.1']);
+		expect(choices.tags.map((c) => c.value)).toEqual(['26.0.65', '26.0.64']);
+		expect(choices.hiddenTags).toBe(1);
+		expect(choices.custom).toEqual([]);
+	});
+
+	it('matches every word and offers a typed name that is not listed', () => {
+		const choices = refChoices(refs, '26 64', 60);
+		expect(choices.tags.map((c) => c.value)).toEqual(['26.0.64']);
+		expect(choices.def).toEqual([]);
+		expect(refChoices(refs, 'feature/x', 60).custom).toEqual([
+			{ value: 'feature/x', name: 'feature/x', kind: 'custom' }
+		]);
+		expect(refChoices(refs, '26.0.65', 60).custom).toEqual([]);
+		expect(refChoices(refs, '-bad', 60).custom).toEqual([]);
+	});
+});
+
+describe('phaseStateOf', () => {
+	const at = (state: 'running' | 'finished' | 'failed' | 'cancelled') => ({
+		state,
+		phase: 'clone_projects',
+		phasesDone: ['prepare_configuration']
+	});
+
+	it('marks the phases of a running, failed, cancelled and finished run', () => {
+		expect(phaseStateOf(at('running'), 'prepare_configuration')).toBe('done');
+		expect(phaseStateOf(at('running'), 'clone_projects')).toBe('now');
+		expect(phaseStateOf(at('running'), 'write_version_files')).toBe('todo');
+		expect(phaseStateOf(at('failed'), 'clone_projects')).toBe('bad');
+		expect(phaseStateOf(at('cancelled'), 'clone_projects')).toBe('cut');
+		expect(phaseStateOf(at('finished'), 'write_version_files')).toBe('done');
 	});
 });

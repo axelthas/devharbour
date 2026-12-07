@@ -5,7 +5,7 @@
 	 * lines while the operator is at the bottom.
 	 */
 	import { Ban, Check, Download, Loader, Terminal, X } from 'lucide-svelte';
-	import { phaseLabel, type GuidedRunSnapshot } from '$lib/guidedBootstrap';
+	import { phaseLabel, phaseStateOf, type GuidedRunSnapshot } from '$lib/guidedBootstrap';
 
 	interface Props {
 		run: GuidedRunSnapshot;
@@ -15,18 +15,6 @@
 
 	let log = $state<HTMLPreElement>();
 	let follow = true;
-
-	type PhaseState = 'done' | 'now' | 'bad' | 'cut' | 'todo';
-
-	/** State of one phase from the events. */
-	function phaseState(phase: string): PhaseState {
-		if (run.phasesDone.includes(phase)) return 'done';
-		if (run.state === 'finished') return 'done';
-		if (phase !== run.phase) return 'todo';
-		if (run.state === 'running') return 'now';
-		if (run.state === 'cancelled') return 'cut';
-		return 'bad';
-	}
 
 	const cloning = $derived(run.phase === 'clone_projects' && run.project ? run.project : null);
 	const stepText = $derived(
@@ -59,7 +47,7 @@
 		</div>
 		<ol class="py-1" aria-label="Phases">
 			{#each run.phases as phase, i (phase)}
-				{@const state = phaseState(phase)}
+				{@const state = phaseStateOf(run, phase)}
 				<li class="px-3 py-1.5" data-state={state}>
 					<div
 						class="flex items-center gap-2 text-xs {state === 'todo'

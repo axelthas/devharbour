@@ -100,40 +100,49 @@ npm run test             # deployment + unit + e2e combined
 
 ### Route structure
 
-| Route                                          | Purpose                                                                                      |
-| ---------------------------------------------- | -------------------------------------------------------------------------------------------- |
-| `/`                                            | Main dashboard: SSR loads containers via `+page.server.ts`, polls `/api/containers` every 5s |
-| `/service`                                     | Identity-validated service viewer; SSR load decides the iframe target                        |
-| `/service-proxy/[id]/[port]/`                  | Opt-in authenticated streaming gateway to a running container web service                    |
-| `/demo/playwright`                             | Playwright test target page                                                                  |
-| `/healthz`                                     | Public production readiness (GET or HEAD)                                                    |
-| `/api/containers` (GET)                        | Returns devcontainers and eligible Docker services as JSON                                   |
-| `/api/containers/[id]/[action]` (POST)         | Executes `start`, `stop`, `restart`, or `delete` on a container                              |
-| `/api/presets` (GET)                           | Returns bootstrap presets from `PRESETS_FILE`                                                |
-| `/api/workspaces` (GET, DELETE)                | Returns discovered local workspaces or removes a workspace directory with `path` in the body |
-| `/api/bootstrap` (GET)                         | Returns active bootstrap provider install status, current branch or tag, and version         |
-| `/api/bootstrap/providers` (GET)               | Returns configured bootstrap providers and fallback provider info                            |
-| `/api/bootstrap/run` (POST)                    | Starts a bootstrap run for a preset or custom command                                        |
-| `/api/bootstrap/branches` (GET)                | Returns the refs of the active bootstrap provider repository, as `/api/repos/branches` does  |
-| `/api/bootstrap/fetch` (POST)                  | Fetches all remotes of the active bootstrap provider repository and prunes deleted branches  |
-| `/api/bootstrap/checkout` (POST)               | Checks out a local branch, remote branch or tag in the active bootstrap provider repository  |
-| `/api/repos/branches` (GET)                    | Returns local/remote branches and tags (newest first) and the current ref of a repository    |
-| `/api/repos/checkout` (POST)                   | Checks out a local branch, remote branch or tag in a repository path                         |
-| `/api/repos/fetch` (POST)                      | Fetches all remotes of a repository path and prunes deleted remote-tracking branches         |
-| `/api/repos/pull` (POST)                       | Fast-forwards the current branch of a repository path from its upstream                      |
-| `/api/compose/tags` (GET)                      | Registry tags for the selected registry images of a Compose selection                        |
-| `/api/compose/remove` (GET, POST)              | Sandbox removal preview with token; removal keeps volumes, images and shared networks        |
-| `/api/devcontainer/build` (POST)               | Starts a devcontainer build session for a repository                                         |
-| `/api/terminal` (WebSocket)                    | PTY terminal sessions via upgrade on the HTTP server                                         |
-| `/api/brain` (GET)                             | Brain endpoint status, grants checked against Docker, recent commands, and activity          |
-| `/api/brain/targets/[id]` (GET)                | Preview of a grant: user, start directory, and reach. Grants nothing                         |
-| `/api/brain/grants` (POST, DELETE)             | Grants one reviewed container run, or revokes every grant                                    |
-| `/api/brain/grants/[id]` (DELETE, PATCH)       | Revokes one grant and stops its commands, or extends it by `minutes` from its current end    |
-| `/api/brain/grants/[id]/time-request` (DELETE) | Dismisses Brain's pending request for more time                                              |
-| `/api/brain/executions/[id]` (GET, DELETE)     | Reads retained output from a cursor, or stops the command                                    |
-| `/api/brain/executions/[id]` (PATCH)           | Gives terminal input to the operator (`controller: "operator"`) or back to Brain             |
-| `/api/brain/terminal` (WebSocket)              | Live output of one Brain command for its drawer tab; operator keys after Take over           |
-| `POST /mcp` on `BRAIN_MCP_PORT`                | MCP endpoint for Brain; bearer token, separate listener                                      |
+| Route                                                  | Purpose                                                                                           |
+| ------------------------------------------------------ | ------------------------------------------------------------------------------------------------- |
+| `/`                                                    | Main dashboard: SSR loads containers via `+page.server.ts`, polls `/api/containers` every 5s      |
+| `/service`                                             | Identity-validated service viewer; SSR load decides the iframe target                             |
+| `/service-proxy/[id]/[port]/`                          | Opt-in authenticated streaming gateway to a running container web service                         |
+| `/demo/playwright`                                     | Playwright test target page                                                                       |
+| `/healthz`                                             | Public production readiness (GET or HEAD)                                                         |
+| `/api/containers` (GET)                                | Returns devcontainers and eligible Docker services as JSON                                        |
+| `/api/containers/[id]/[action]` (POST)                 | Executes `start`, `stop`, `restart`, or `delete` on a container                                   |
+| `/api/presets` (GET)                                   | Returns bootstrap presets from `PRESETS_FILE`                                                     |
+| `/api/workspaces` (GET, DELETE)                        | Returns discovered local workspaces or removes a workspace directory with `path` in the body      |
+| `/api/bootstrap` (GET)                                 | Returns active bootstrap provider install status, current branch or tag, and version              |
+| `/api/bootstrap/providers` (GET)                       | Returns configured bootstrap providers and fallback provider info                                 |
+| `/api/bootstrap/run` (POST)                            | Starts a bootstrap run for a preset or custom command                                             |
+| `/api/bootstrap/branches` (GET)                        | Returns the refs of the active bootstrap provider repository, as `/api/repos/branches` does       |
+| `/api/bootstrap/fetch` (POST)                          | Fetches all remotes of the active bootstrap provider repository and prunes deleted branches       |
+| `/api/bootstrap/checkout` (POST)                       | Checks out a local branch, remote branch or tag in the active bootstrap provider repository       |
+| `/api/bootstrap/guided` (GET)                          | Returns guided setup support (`devbootstrap api catalog`), the workspace root and the guided runs |
+| `/api/bootstrap/guided/describe` (POST)                | Returns `devbootstrap api describe` for a solution and ref, with a folder suggestion              |
+| `/api/bootstrap/guided/folder` (GET)                   | Returns whether a folder name below the workspace root is absent, empty, in use or invalid        |
+| `/api/bootstrap/guided/plan` (POST)                    | Builds the request on the server and returns the plan of `devbootstrap api plan`                  |
+| `/api/bootstrap/guided/runs` (GET, POST)               | Lists the guided runs; POST starts `devbootstrap api apply` for a plan that the server made       |
+| `/api/bootstrap/guided/runs/[id]` (GET, DELETE)        | Returns one guided run with its progress; DELETE forgets an ended run and keeps its folder        |
+| `/api/bootstrap/guided/runs/[id]/cancel` (POST)        | Sends SIGTERM to a guided run; Dev Bootstrap keeps the files that it wrote                        |
+| `/api/bootstrap/guided/runs/[id]/remove-folder` (POST) | Removes the folder of a failed or cancelled guided run                                            |
+| `/api/bootstrap/install` (GET, POST)                   | Returns the install checks; POST runs the bundled Dev Bootstrap installer in a terminal session   |
+| `/api/repos/branches` (GET)                            | Returns local/remote branches and tags (newest first) and the current ref of a repository         |
+| `/api/repos/checkout` (POST)                           | Checks out a local branch, remote branch or tag in a repository path                              |
+| `/api/repos/fetch` (POST)                              | Fetches all remotes of a repository path and prunes deleted remote-tracking branches              |
+| `/api/repos/pull` (POST)                               | Fast-forwards the current branch of a repository path from its upstream                           |
+| `/api/compose/tags` (GET)                              | Registry tags for the selected registry images of a Compose selection                             |
+| `/api/compose/remove` (GET, POST)                      | Sandbox removal preview with token; removal keeps volumes, images and shared networks             |
+| `/api/devcontainer/build` (POST)                       | Starts a devcontainer build session for a repository                                              |
+| `/api/terminal` (WebSocket)                            | PTY terminal sessions via upgrade on the HTTP server                                              |
+| `/api/brain` (GET)                                     | Brain endpoint status, grants checked against Docker, recent commands, and activity               |
+| `/api/brain/targets/[id]` (GET)                        | Preview of a grant: user, start directory, and reach. Grants nothing                              |
+| `/api/brain/grants` (POST, DELETE)                     | Grants one reviewed container run, or revokes every grant                                         |
+| `/api/brain/grants/[id]` (DELETE, PATCH)               | Revokes one grant and stops its commands, or extends it by `minutes` from its current end         |
+| `/api/brain/grants/[id]/time-request` (DELETE)         | Dismisses Brain's pending request for more time                                                   |
+| `/api/brain/executions/[id]` (GET, DELETE)             | Reads retained output from a cursor, or stops the command                                         |
+| `/api/brain/executions/[id]` (PATCH)                   | Gives terminal input to the operator (`controller: "operator"`) or back to Brain                  |
+| `/api/brain/terminal` (WebSocket)                      | Live output of one Brain command for its drawer tab; operator keys after Take over                |
+| `POST /mcp` on `BRAIN_MCP_PORT`                        | MCP endpoint for Brain; bearer token, separate listener                                           |
 
 ### Key files
 
@@ -145,6 +154,11 @@ npm run test             # deployment + unit + e2e combined
 | `src/lib/server/workspaces.ts`            | Scans `WORKSPACE_ROOT` for task/repo pairs with `.devcontainer`                                |
 | `src/lib/server/bootstrap.ts`             | Loads bootstrap providers and resolves the active provider                                     |
 | `src/lib/server/bootstrapRuns.ts`         | Tracks bootstrap run sessions in memory                                                        |
+| `src/lib/server/devbootstrapApi.ts`       | Runs `devbootstrap api` (catalog, describe, plan) and validates the request input              |
+| `src/lib/server/guidedRuns.ts`            | Runs `devbootstrap api apply` as a tracked bootstrap run and reads its events                  |
+| `src/lib/server/bootstrapInstall.ts`      | Install checks and the installer session for Dev Bootstrap                                     |
+| `src/lib/guidedBootstrap.ts`              | Client-safe types and pure helpers of guided setup                                             |
+| `src/lib/guidedSetup.svelte.ts`           | State and actions of one guided setup, shared by the desktop dialog and the mobile screen      |
 | `src/lib/server/devcontainerBuilds.ts`    | Tracks active devcontainer build sessions in memory                                            |
 | `src/lib/types.ts`                        | Shared interfaces: `ContainerData`, `LocalWorkspaceData`, `BootstrapPreset`, `TerminalSession` |
 | `src/lib/portConfig.ts`                   | Port-to-label/icon mapping for known services                                                  |

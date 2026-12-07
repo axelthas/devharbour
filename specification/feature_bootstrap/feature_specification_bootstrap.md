@@ -49,9 +49,11 @@ with the workspace data.
 
 ## Proposed: guided bootstrap
 
-**Desktop: implemented. Mobile: proposed.** Design: [guided bootstrap mockup](mockups/guided-bootstrap.md). The implementation is the authority where the two differ.
+**Desktop and mobile: implemented.** Design: [guided bootstrap mockup](mockups/guided-bootstrap.md). The implementation is the authority where the two differ.
 
 Desktop screenshots with demo data: [Configure](guided-configure.png), [Review](guided-review.png), [Run](guided-run.png).
+
+The desktop dialog and the mobile screen render the same setup state (`src/lib/guidedSetup.svelte.ts`), so both follow the same rules. On mobile, **Guided setup** on the Dev Bootstrap page opens one pushed screen with the four steps; sheets hold the versions, projects and features. The address of the screen holds the run (`?run=<id>`), so a reload opens the run again. The Dev Bootstrap page lists the guided runs. Mobile asks before it removes a folder.
 
 When the installed Dev Bootstrap answers `devbootstrap api catalog` with schema 1, DevHarbour offers **New workspace**, a guided setup next to the existing Run command:
 
@@ -61,7 +63,7 @@ When the installed Dev Bootstrap answers `devbootstrap api catalog` with schema 
 4. **Run.** `apply` runs the unchanged plan. Progress must come from its JSON Lines events. Closing the view must not cancel the run. Cancel sends SIGTERM.
 5. **Result.** On `finished`, the workspace appears in Local Workspaces. On `step_failed` or `cancelled`, Dev Bootstrap keeps the files and DevHarbour must ask before it removes the folder. On `plan_stale`, nothing was written and DevHarbour must plan again.
 
-A tool without the API keeps the current preset and custom-command behavior. When no tool is installed, the strip offers Install Dev Bootstrap.
+A tool without the API keeps the current preset and custom-command behavior. When no tool is installed, the strip and the mobile Dev Bootstrap page offer Install Dev Bootstrap.
 
 ## Out of scope
 

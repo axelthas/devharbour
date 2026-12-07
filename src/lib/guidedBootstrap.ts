@@ -452,6 +452,108 @@ export function inputFromRequest(request: DbPlanRequest): GuidedPlanInput {
 	};
 }
 
+/** Clock time of an ISO timestamp, for example 14:02. */
+export function time(iso: string | undefined): string {
+	return iso
+		? new Date(iso).toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' })
+		: '';
+}
+
+/** Elapsed time from an ISO timestamp to a clock value in milliseconds. */
+export function duration(from: string, to: number): string {
+	const seconds = Math.max(0, Math.round((to - Date.parse(from)) / 1000));
+	const minutes = Math.floor(seconds / 60);
+	return minutes ? `${minutes} min ${seconds % 60} s` : `${seconds} s`;
+}
+
+/** Display word for the kind of a resolved ref. */
+export function refKindLabel(kind: string | null | undefined): string {
+	return kind === 'tag' ? 'tag' : kind === 'default_branch' ? 'default branch' : 'branch';
+}
+
+/** Short state of a guided run, for a chip or a list row. */
+export function runStateLabel(run: Pick<GuidedRunSnapshot, 'state' | 'phase' | 'phases'>): string {
+	if (run.state === 'running')
+		return run.phase
+			? `phase ${run.phases.indexOf(run.phase) + 1} of ${run.phases.length}`
+			: 'starting';
+	if (run.state === 'finished') return 'ready';
+	if (run.state === 'stale') return 'plan out of date';
+	return run.state;
+}
+
+/** State of one phase of a run: finished, in progress, failed, cut by a cancellation, or not started. */
+export type PhaseState = 'done' | 'now' | 'bad' | 'cut' | 'todo';
+
+/** State of one phase from the progress of its run. */
+export function phaseStateOf(
+	run: Pick<GuidedProgress, 'phase' | 'phasesDone' | 'state'>,
+	phase: string
+): PhaseState {
+	if (run.phasesDone.includes(phase) || run.state === 'finished') return 'done';
+	if (phase !== run.phase) return 'todo';
+	if (run.state === 'running') return 'now';
+	return run.state === 'cancelled' ? 'cut' : 'bad';
+}
+
+/** One choice of a version picker. `value` is the ref of the request: empty for the default branch. */
+export interface RefChoice {
+	value: string;
+	name: string;
+	kind: 'default' | 'branch' | 'tag' | 'custom';
+	date?: string | null;
+}
+
+/** The choices of a version picker, in sections. */
+export interface RefChoices {
+	def: RefChoice[];
+	release: RefChoice[];
+	tags: RefChoice[];
+	/** Matching tags that the tag limit left out. */
+	hiddenTags: number;
+	/** The typed name, when it is a valid ref name that the lists do not have. */
+	custom: RefChoice[];
+}
+
+/**
+ * The choices of a version picker for a search text: the default branch, the release
+ * branches and the newest matching tags. Every word of the search text must match.
+ */
+export function refChoices(refs: DbRefs, query: string, tagLimit: number): RefChoices {
+	const words = query.trim().toLowerCase().split(/\s+/).filter(Boolean);
+	const matches = (name: string) => words.every((w) => name.toLowerCase().includes(w));
+	const allTags = refs.tags.filter((t) => matches(t.name));
+	const typed = query.trim();
+	const known =
+		typed === refs.default_branch ||
+		refs.release_branches.includes(typed) ||
+		refs.tags.some((t) => t.name === typed);
+	return {
+		def: matches(refs.default_branch)
+			? [{ value: '', name: refs.default_branch, kind: 'default' }]
+			: [],
+		release: refs.release_branches
+			.filter(matches)
+			.map((name) => ({ value: name, name, kind: 'branch' })),
+		tags: allTags
+			.slice(0, tagLimit)
+			.map((t) => ({ value: t.name, name: t.name, kind: 'tag', date: t.date })),
+		hiddenTags: Math.max(0, allTags.length - tagLimit),
+		custom:
+			typed && !known && validRefName(typed) ? [{ value: typed, name: typed, kind: 'custom' }] : []
+	};
+}
+
+/** Short date of an ISO timestamp, for example 1 Dec 2026. */
+export function dateLabel(date: string | null | undefined): string {
+	if (!date) return '';
+	return new Date(date).toLocaleDateString(undefined, {
+		day: 'numeric',
+		month: 'short',
+		year: 'numeric'
+	});
+}
+
 /** Short form of a `sha256:` plan ID for display. */
 export function shortPlanId(planId: string): string {
 	const hash = planId.replace(/^sha256:/, '');

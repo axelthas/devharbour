@@ -7,7 +7,13 @@
 	 */
 	import { tick } from 'svelte';
 	import { Check, ChevronDown, GitBranch, Loader, Search, Tag } from 'lucide-svelte';
-	import { validRefName, type DbRefKind, type DbRefs } from '$lib/guidedBootstrap';
+	import {
+		dateLabel,
+		refChoices,
+		type DbRefKind,
+		type DbRefs,
+		type RefChoice
+	} from '$lib/guidedBootstrap';
 
 	interface Props {
 		refs: DbRefs;
@@ -29,36 +35,9 @@
 	let root = $state<HTMLDivElement>();
 	let list = $state<HTMLDivElement>();
 
-	interface Item {
-		/** Value for `describe --ref`. The default branch is the empty string. */
-		value: string;
-		name: string;
-		kind: 'default' | 'branch' | 'tag' | 'custom';
-		date?: string | null;
-	}
+	type Item = RefChoice;
 
-	const words = $derived(query.trim().toLowerCase().split(/\s+/).filter(Boolean));
-	const matches = (name: string) => words.every((w) => name.toLowerCase().includes(w));
-	const sections = $derived.by(() => {
-		const def: Item[] = matches(refs.default_branch)
-			? [{ value: '', name: refs.default_branch, kind: 'default' }]
-			: [];
-		const release: Item[] = refs.release_branches
-			.filter(matches)
-			.map((name) => ({ value: name, name, kind: 'branch' }));
-		const allTags = refs.tags.filter((t) => matches(t.name));
-		const tags: Item[] = allTags
-			.slice(0, TAG_LIMIT)
-			.map((t) => ({ value: t.name, name: t.name, kind: 'tag', date: t.date }));
-		const typed = query.trim();
-		const known =
-			typed === refs.default_branch ||
-			refs.release_branches.includes(typed) ||
-			refs.tags.some((t) => t.name === typed);
-		const custom: Item[] =
-			typed && !known && validRefName(typed) ? [{ value: typed, name: typed, kind: 'custom' }] : [];
-		return { def, release, tags, hiddenTags: allTags.length - tags.length, custom };
-	});
+	const sections = $derived(refChoices(refs, query, TAG_LIMIT));
 	const items = $derived([
 		...sections.def,
 		...sections.release,
@@ -71,15 +50,6 @@
 		selectedKind === 'tag' ? 'tag' : selectedKind === 'default_branch' ? 'default branch' : 'branch'
 	);
 	const selectedDate = $derived(refs.tags.find((t) => t.name === selected)?.date ?? null);
-
-	function formatDate(date: string | null | undefined): string {
-		if (!date) return '';
-		return new Date(date).toLocaleDateString(undefined, {
-			day: 'numeric',
-			month: 'short',
-			year: 'numeric'
-		});
-	}
 
 	function toggle() {
 		if (disabled) return;
@@ -164,7 +134,7 @@
 					{item.kind === 'custom' ? `Use branch "${item.name}"` : item.name}
 				</span>
 				<span class="shrink-0 text-[10px] text-[#4c566a] dark:text-[#d8dee9]/50">
-					{formatDate(item.date)}
+					{dateLabel(item.date)}
 				</span>
 				{#if current}<Check size={12} class="shrink-0 text-[#a3be8c]" />{:else}<span
 						class="w-3 shrink-0"
@@ -198,7 +168,7 @@
 				: 'bg-[#81a1c1]/20 text-[#5e81ac] dark:text-[#88c0d0]'}">{kindLabel}</span
 		>
 		<span class="ml-auto shrink-0 text-[11px] text-[#4c566a] dark:text-[#d8dee9]/50">
-			{formatDate(selectedDate)}
+			{dateLabel(selectedDate)}
 		</span>
 		<ChevronDown size={14} class="shrink-0 text-[#4c566a] dark:text-[#d8dee9]/60" />
 	</button>

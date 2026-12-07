@@ -30,7 +30,7 @@
 	import { generateId } from '$lib/index';
 	import { BOOTSTRAP_REF_API, type RefTarget } from '$lib/gitRefs';
 	import type { BootstrapToolInfo, BootstrapProvider } from '$lib/types';
-	import type { GuidedRunSnapshot, GuidedStatus } from '$lib/guidedBootstrap';
+	import { runStateLabel, type GuidedStatus } from '$lib/guidedBootstrap';
 	import GuidedBootstrap from './GuidedBootstrap.svelte';
 	import InstallBootstrapDialog from './InstallBootstrapDialog.svelte';
 	import GitRefMenu from './GitRefMenu.svelte';
@@ -97,17 +97,6 @@
 		const timer = setInterval(() => void fetchGuided(), 3000);
 		return () => clearInterval(timer);
 	});
-
-	/** Short state of a guided run for its chip. */
-	function runLabel(run: GuidedRunSnapshot): string {
-		if (run.state === 'running')
-			return run.phase
-				? `phase ${run.phases.indexOf(run.phase) + 1} of ${run.phases.length}`
-				: 'starting';
-		if (run.state === 'finished') return 'ready';
-		if (run.state === 'stale') return 'plan out of date';
-		return run.state;
-	}
 
 	const guidedReady = $derived(!!guided?.available && !!guided.catalog);
 	const guidedHint = $derived(
@@ -311,7 +300,7 @@
 							size={11}
 						/>{:else if run.state === 'failed'}<X size={11} />{:else}<Ban size={11} />{/if}
 					<span class="max-w-[180px] truncate font-mono">{run.folder}</span>
-					<span class="opacity-80">· {runLabel(run)}</span>
+					<span class="opacity-80">· {runStateLabel(run)}</span>
 				</button>
 			{/each}
 
