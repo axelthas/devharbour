@@ -41,6 +41,20 @@ with the workspace data.
 - Bootstrap commands are operator-controlled inputs. Use trusted presets and
   providers. Do not use a real operator workspace for validation.
 
+## Proposed: guided bootstrap
+
+**Proposed.** Design: [guided bootstrap mockup](mockups/guided-bootstrap.md). This section is not current behavior.
+
+When the installed Dev Bootstrap answers `devbootstrap api catalog` with schema 1, DevHarbour offers **New workspace**, a guided setup next to the existing Run command:
+
+1. **Solution.** The list comes from `catalog`. A solution status from the solution metadata is shown and does not block.
+2. **Configure.** `describe` returns refs, projects, pinned versions, optional features and defaults. DevHarbour must call it again when the version changes. The configuration repository must stay selected. The folder must be a simple name below the workspace root that is absent or empty.
+3. **Review.** `plan` returns the request, effects and warnings. DevHarbour must show them unchanged before the operator starts.
+4. **Run.** `apply` runs the unchanged plan. Progress must come from its JSON Lines events. Closing the view must not cancel the run. Cancel sends SIGTERM.
+5. **Result.** On `finished`, the workspace appears in Local Workspaces. On `step_failed` or `cancelled`, Dev Bootstrap keeps the files and DevHarbour must ask before it removes the folder. On `plan_stale`, nothing was written and DevHarbour must plan again.
+
+A tool without the API keeps the current preset and custom-command behavior. When no tool is installed, the strip offers Install Dev Bootstrap.
+
 ## Out of scope
 
 This feature does not define the Dev Container terminal engine switcher or remote
