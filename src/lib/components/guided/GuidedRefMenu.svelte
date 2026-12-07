@@ -182,7 +182,7 @@
 		aria-haspopup="listbox"
 		aria-expanded={open}
 		data-testid="guided-ref"
-		class="flex w-full items-center gap-2 rounded-lg border border-[#d8dee9] bg-[#eceff4] px-3 py-2 text-left text-sm text-[#2e3440] transition-colors hover:border-[#88c0d0] disabled:opacity-60 dark:border-[#4c566a] dark:bg-[#2e3440] dark:text-[#eceff4]"
+		class="flex w-full items-center gap-2 rounded-lg border border-[#d8dee9] bg-white px-3 py-2 text-left text-xs text-[#2e3440] transition-colors hover:border-[#88c0d0] disabled:opacity-60 dark:border-[#4c566a] dark:bg-[#2e3440] dark:text-[#eceff4]"
 	>
 		{#if busy}
 			<Loader size={14} class="shrink-0 animate-spin text-[#88c0d0]" />
@@ -225,7 +225,7 @@
 					placeholder="Search branches and tags"
 					autocomplete="off"
 					spellcheck="false"
-					class="min-w-0 flex-1 bg-transparent text-xs text-[#2e3440] outline-none placeholder:text-[#4c566a]/70 dark:text-[#eceff4] dark:placeholder:text-[#d8dee9]/40"
+					class="min-w-0 flex-1 border-0 bg-transparent p-0 text-xs text-[#2e3440] outline-none placeholder:text-[#4c566a]/70 focus:ring-0 dark:text-[#eceff4] dark:placeholder:text-[#d8dee9]/40"
 				/>
 			</label>
 			<div

@@ -14,7 +14,6 @@
 		Loader,
 		Lock,
 		ShieldCheck,
-		Terminal,
 		X
 	} from 'lucide-svelte';
 	import { errorMessage, requestJson } from '$lib/requests';
@@ -113,6 +112,7 @@
 	title="Install Dev Bootstrap"
 	subtitle="Runs in the DevHarbour container as the dashboard user"
 	icon={Download}
+	size="compact"
 	{onClose}
 	{info}
 	{actions}
@@ -171,11 +171,10 @@
 							>
 						</dd>
 					</div>
-					<p class="flex items-center gap-1 text-[11px] {ui.dim}">
-						<Terminal size={11} />Runs the bundled installer and
-						<code class={ui.code}>install.sh</code> in a terminal. Update changes the version later.
-					</p>
 				</dl>
+				<p class="px-3 pb-3 text-[11px] {ui.dim}">
+					The installer runs in a terminal. Update changes the version later.
+				</p>
 			</div>
 			<div class={ui.box}>
 				<div class={ui.boxHead}>

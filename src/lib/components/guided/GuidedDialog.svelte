@@ -10,6 +10,11 @@
 		title: string;
 		subtitle: string;
 		icon: typeof Box;
+		/**
+		 * `wide` keeps one size for every step, so the dialog does not jump between steps.
+		 * `compact` follows its content.
+		 */
+		size?: 'wide' | 'compact';
 		/** 1-based step for the rail. 0 hides the rail. */
 		step?: number;
 		/** The current step ended badly: the rail marks it red. */
@@ -25,6 +30,7 @@
 		title,
 		subtitle,
 		icon: Icon,
+		size = 'wide',
 		step = 0,
 		bad = false,
 		summary = [],
@@ -50,7 +56,9 @@
 	role="presentation"
 >
 	<div
-		class="flex max-h-[min(860px,calc(100vh-2rem))] w-full max-w-5xl flex-col overflow-hidden rounded-2xl border border-[#d8dee9] bg-[#eceff4] shadow-2xl dark:border-[#4c566a] dark:bg-[#2e3440]"
+		class="flex w-full flex-col {size === 'wide'
+			? 'h-[min(700px,calc(100vh-2rem))] max-w-[1080px]'
+			: 'max-h-[calc(100vh-2rem)] max-w-3xl'} overflow-hidden rounded-2xl border border-[#d8dee9] bg-[#eceff4] shadow-2xl dark:border-[#4c566a] dark:bg-[#2e3440]"
 		role="dialog"
 		aria-modal="true"
 		aria-label={title}
@@ -80,7 +88,7 @@
 		<div class="flex min-h-0 flex-1">
 			{#if step > 0}
 				<nav
-					class="hidden w-48 shrink-0 flex-col gap-1 border-r border-[#d8dee9] px-3 py-4 md:flex dark:border-[#4c566a]"
+					class="hidden w-44 shrink-0 flex-col gap-1 border-r border-[#d8dee9] px-3 py-4 md:flex dark:border-[#4c566a]"
 					aria-label="Steps"
 				>
 					{#each STEPS as label, i (label)}
@@ -130,7 +138,7 @@
 					{/if}
 				</nav>
 			{/if}
-			<section class="min-h-0 min-w-0 flex-1 overflow-y-auto px-5 py-4">
+			<section class="flex min-h-0 min-w-0 flex-1 flex-col overflow-y-auto px-5 py-4">
 				{@render children()}
 			</section>
 		</div>

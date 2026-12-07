@@ -49,7 +49,9 @@ with the workspace data.
 
 ## Proposed: guided bootstrap
 
-**Proposed.** Design: [guided bootstrap mockup](mockups/guided-bootstrap.md). This section is not current behavior.
+**Desktop: implemented. Mobile: proposed.** Design: [guided bootstrap mockup](mockups/guided-bootstrap.md). The implementation is the authority where the two differ.
+
+Desktop screenshots with demo data: [Configure](guided-configure.png), [Review](guided-review.png), [Run](guided-run.png).
 
 When the installed Dev Bootstrap answers `devbootstrap api catalog` with schema 1, DevHarbour offers **New workspace**, a guided setup next to the existing Run command:
 

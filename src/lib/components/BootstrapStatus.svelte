@@ -19,8 +19,8 @@
 		Check,
 		CircleAlert,
 		Download,
+		FolderPlus,
 		Loader,
-		Play,
 		RefreshCw,
 		RotateCcw,
 		Settings,
@@ -325,7 +325,7 @@
 					class="flex items-center gap-1.5 rounded-lg bg-[#88c0d0] px-3 py-1.5 text-xs font-semibold text-[#2e3440] transition-colors hover:bg-[#81a1c1] disabled:cursor-not-allowed disabled:opacity-50"
 					type="button"
 				>
-					<Play size={12} />
+					<FolderPlus size={12} />
 					New workspace
 				</button>
 				{#if onBootstrap}

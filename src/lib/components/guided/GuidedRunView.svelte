@@ -47,8 +47,10 @@
 	});
 </script>
 
-<div class="grid min-h-0 gap-3 md:grid-cols-[300px_1fr]">
-	<div class="rounded-lg border border-[#d8dee9] bg-white dark:border-[#4c566a] dark:bg-[#3b4252]">
+<div class="grid min-h-0 flex-1 gap-4 lg:grid-cols-[280px_minmax(0,1fr)]">
+	<div
+		class="self-start rounded-lg border border-[#d8dee9] bg-white dark:border-[#4c566a] dark:bg-[#3b4252]"
+	>
 		<div
 			class="flex items-center border-b border-[#d8dee9] px-3 py-2 text-[11px] font-semibold tracking-wide text-[#4c566a] uppercase dark:border-[#4c566a] dark:text-[#d8dee9]/70"
 		>
@@ -133,7 +135,7 @@
 			onscroll={onScroll}
 			role="log"
 			aria-label="Dev Bootstrap output"
-			class="h-72 min-h-0 overflow-auto rounded-lg border border-[#4c566a] bg-[#2e3440] p-3 font-mono text-[11px] leading-relaxed whitespace-pre-wrap text-[#d8dee9]">{run.log ||
+			class="min-h-48 flex-1 overflow-auto rounded-lg border border-[#4c566a] bg-[#2e3440] p-3 font-mono text-[11px] leading-relaxed whitespace-pre-wrap text-[#d8dee9]">{run.log ||
 				'Waiting for output…'}</pre>
 	</div>
 </div>

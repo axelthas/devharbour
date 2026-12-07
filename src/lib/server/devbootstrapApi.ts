@@ -296,11 +296,9 @@ export async function describeSolution(
 	const destinationName = validFolderName(description.defaults?.destination_name ?? '')
 		? description.defaults.destination_name
 		: `git.${id}`;
-	const suggestedFolder = suggestFolder(
-		destinationName,
-		description.selected_ref?.name ?? version,
-		(name) => names.has(name)
-	);
+	// Dev Bootstrap reports the default branch with an empty name.
+	const versionName = description.selected_ref?.name || description.refs?.default_branch || version;
+	const suggestedFolder = suggestFolder(destinationName, versionName, (name) => names.has(name));
 	return {
 		description,
 		workspaceRoot: WORKSPACE_ROOT,

@@ -77,6 +77,8 @@
 
 	let described = $state<GuidedDescription | null>(null);
 	let describing = $state(false);
+	/** The version that `describe` is reading. */
+	let pendingRef = $state('');
 	let describeError = $state('');
 	let describeController: AbortController | undefined;
 
@@ -116,6 +118,10 @@
 	);
 	const solution = $derived(catalog.solutions.find((s) => s.id === solutionId));
 	const description = $derived(described?.description);
+	/** Name of the described version. Dev Bootstrap reports the default branch with an empty name. */
+	const refName = $derived(
+		description?.selected_ref?.name || description?.refs?.default_branch || 'default branch'
+	);
 	const solutionMatches = $derived.by(() => {
 		const words = query.trim().toLowerCase().split(/\s+/).filter(Boolean);
 		return catalog.solutions.filter((s) =>
@@ -129,6 +135,8 @@
 			? allProjects.map((p) => p.name)
 			: allProjects.filter((p) => p.required || projects!.includes(p.name)).map((p) => p.name)
 	);
+	const allSelected = $derived(selectedProjects.length === allProjects.length);
+	const hasPins = $derived(allProjects.some((p) => p.version));
 	const excludedSet = $derived(new Set(excluded));
 	const keptByDependency = $derived(requiredByKept(description?.features ?? [], excludedSet));
 	const featureCount = $derived(description?.features.length ?? 0);
@@ -163,7 +171,8 @@
 		const items: { label: string; value: string }[] = [];
 		const name = solution?.display_name ?? run?.solutionName;
 		if (step !== 'solution' && name) items.push({ label: 'Solution', value: name });
-		const version = run && step === 'run' ? run.ref : description?.selected_ref?.name;
+		const version =
+			run && step === 'run' ? run.ref || 'default branch' : description ? refName : '';
 		if (step !== 'solution' && version) items.push({ label: 'Version', value: version });
 		const where = run && step === 'run' ? run.folder : folder;
 		if (step !== 'solution' && where) items.push({ label: 'Folder', value: where });
@@ -179,6 +188,7 @@
 		const controller = new AbortController();
 		describeController = controller;
 		describing = true;
+		pendingRef = nextRef;
 		describeError = '';
 		try {
 			const data = await requestJson<GuidedDescription>('/api/bootstrap/guided/describe', {
@@ -486,7 +496,7 @@
 	}
 
 	const modeOptions = $derived<{ value: PackageMode | null; label: string }[]>([
-		{ value: null, label: `Auto · ${description?.defaults.mode ?? 'tool default'}` },
+		{ value: null, label: 'Auto' },
 		{ value: 'snapshot', label: 'Snapshot' },
 		{ value: 'release', label: 'Release' }
 	]);
@@ -523,24 +533,32 @@
 
 {#snippet info()}
 	{#if step === 'solution'}
-		<Package size={12} />catalog · {catalog.solutions.length} solutions · schema {catalog.schema_version}
+		<Package size={12} class="shrink-0" />{catalog.solutions.length} solutions from the installed tool
 	{:else if step === 'configure' && description?.selected_ref}
-		<Package size={12} />describe · {description.solution.id} @ {description.selected_ref.name} · commit
-		{description.selected_ref.commit.slice(0, 7)}
+		<Package size={12} class="shrink-0" />
+		<span class="truncate"
+			>{description.solution.id} at {refName} · commit
+			<span class="font-mono">{description.selected_ref.commit.slice(0, 7)}</span></span
+		>
 	{:else if step === 'configure'}
-		<Globe size={12} />Reads the configuration repository
+		<Globe size={12} class="shrink-0" />Reading the configuration repository
 	{:else if step === 'review' && plan}
-		<ShieldCheck size={12} />Plan <code class={ui.code}>{shortPlanId(plan.plan_id)}</code> ·
-		{time(plan.created_at)}
+		<ShieldCheck size={12} class="shrink-0" />Plan
+		<span class="font-mono">{shortPlanId(plan.plan_id)}</span> · {time(plan.created_at)}
 	{:else if step === 'run' && run}
 		{#if run.state === 'running'}
-			<Clock size={12} />Started {time(run.createdAt)} · {duration(run.createdAt, now)}
+			<Clock size={12} class="shrink-0" />Started {time(run.createdAt)} ·
+			<span class="tabular-nums">{duration(run.createdAt, now)}</span>
 		{:else if run.state === 'stale'}
-			<ShieldCheck size={12} />apply exit code {run.exitCode ?? 3}
+			<ShieldCheck size={12} class="shrink-0" />Dev Bootstrap exit code {run.exitCode ?? 3}
 		{:else}
-			<Folder size={12} /><span class="truncate font-mono">{run.destination}</span>
+			<Folder size={12} class="shrink-0" /><span class="truncate font-mono">{run.destination}</span>
 		{/if}
 	{/if}
+{/snippet}
+
+{#snippet spinnerOr(busy: boolean, Icon: typeof Play)}
+	{#if busy}<Loader size={12} class="animate-spin" />{:else}<Icon size={12} />{/if}
 {/snippet}
 
 {#snippet actions()}
@@ -560,17 +578,11 @@
 	{:else if step === 'review'}
 		<button type="button" class={ui.ghost} onclick={goConfigure}>Back</button>
 		<button type="button" class={ui.primary} disabled={!plan || !!acting} onclick={start}>
-			{#if acting === 'start'}<Loader size={12} class="animate-spin" />{:else}<Play
-					size={12}
-				/>{/if}
-			Start bootstrap
+			{@render spinnerOr(acting === 'start', Play)}Start bootstrap
 		</button>
 	{:else if run?.state === 'running'}
 		<button type="button" class={ui.danger} disabled={!!acting} onclick={cancelRun}>
-			{#if acting === 'cancel'}<Loader size={12} class="animate-spin" />{:else}<Ban
-					size={12}
-				/>{/if}
-			Cancel run
+			{@render spinnerOr(acting === 'cancel', Ban)}Cancel run
 		</button>
 		<button type="button" class={ui.secondary} onclick={close}>
 			<Minimize2 size={12} />Continue in background
@@ -584,38 +596,28 @@
 			Back to configure
 		</button>
 		<button type="button" class={ui.primary} disabled={!!acting} onclick={reviewStale}>
-			{#if acting === 'again'}<Loader size={12} class="animate-spin" />{:else}<RefreshCw
-					size={12}
-				/>{/if}
-			Review new plan
+			{@render spinnerOr(acting === 'again', RefreshCw)}Review new plan
 		</button>
 	{:else if run}
-		<button type="button" class={ui.ghost} disabled={!!acting} onclick={dismiss}>Keep folder</button
-		>
+		<button type="button" class={ui.ghost} disabled={!!acting} onclick={dismiss}>
+			{run.folderExists ? 'Keep folder' : 'Close'}
+		</button>
 		{#if run.folderExists}
-			{#if run.state === 'cancelled'}
-				<button
-					type="button"
-					class={ui.danger}
-					disabled={!!acting}
-					onclick={() => removeFolder(false)}
-				>
-					{#if acting === 'remove'}<Loader size={12} class="animate-spin" />{:else}<Trash2
-							size={12}
-						/>{/if}
-					Remove folder
-				</button>
-			{/if}
+			<button
+				type="button"
+				class={ui.danger}
+				disabled={!!acting}
+				onclick={() => removeFolder(false)}
+			>
+				{@render spinnerOr(acting === 'remove', Trash2)}Remove folder
+			</button>
 			<button
 				type="button"
 				class={ui.primary}
 				disabled={!!acting}
 				onclick={() => removeFolder(true)}
 			>
-				{#if acting === 'again'}<Loader size={12} class="animate-spin" />{:else}<Trash2
-						size={12}
-					/>{/if}
-				Remove folder and start again
+				{@render spinnerOr(acting === 'again', RefreshCw)}Remove folder and start again
 			</button>
 		{:else}
 			<button
@@ -635,7 +637,7 @@
 {#snippet statusChip(status: string | null)}
 	{#if status}
 		<span
-			class="{ui.chip} {status === 'issues' || status === 'experimental'
+			class="{ui.chip} shrink-0 {status === 'issues' || status === 'experimental'
 				? 'bg-[#ebcb8b]/25 text-[#a07e2c] dark:text-[#ebcb8b]'
 				: 'bg-[#bf616a]/15 text-[#bf616a]'}">{status}</span
 		>
@@ -654,46 +656,50 @@
 	{actions}
 >
 	{#if step === 'solution'}
-		<h3 class="text-base font-bold {ui.text}">Choose a solution</h3>
-		<p class="mb-3 text-xs {ui.dim}">
-			{catalog.solutions.length} solutions in Dev Bootstrap {catalog.tool.version}. The list comes
-			from the installed tool.
-		</p>
-		<label class="{ui.control} mb-3">
-			<Search size={14} class="shrink-0 opacity-60" />
-			<input
-				bind:value={query}
-				type="search"
-				placeholder="Search solutions"
-				aria-label="Search solutions"
-				class="min-w-0 flex-1 bg-transparent outline-none"
-			/>
-		</label>
-		<div class="grid gap-2 sm:grid-cols-2 lg:grid-cols-3" role="listbox" aria-label="Solutions">
+		<div class="mb-3 flex flex-wrap items-end gap-3">
+			<div class="min-w-0 flex-1">
+				<h3 class="text-base font-bold {ui.text}">Choose a solution</h3>
+				<p class="text-xs {ui.dim}">Dev Bootstrap sets up one workspace folder for the solution.</p>
+			</div>
+			<label class="{ui.control} w-64! py-1.5!">
+				<Search size={13} class="shrink-0 opacity-60" />
+				<input
+					bind:value={query}
+					type="search"
+					placeholder="Search solutions"
+					aria-label="Search solutions"
+					class={ui.input}
+				/>
+			</label>
+		</div>
+		<div
+			class="grid content-start gap-2 sm:grid-cols-2 lg:grid-cols-3"
+			role="listbox"
+			aria-label="Solutions"
+		>
 			{#each solutionMatches as item (item.id)}
+				{@const on = item.id === solutionId}
 				<button
 					type="button"
 					role="option"
-					aria-selected={item.id === solutionId}
+					aria-selected={on}
 					data-testid="guided-solution"
 					onclick={() => (solutionId = item.id)}
 					ondblclick={() => chooseSolution(item.id)}
 					title={item.message ?? item.id}
-					class="flex flex-col items-start gap-0.5 rounded-lg border px-3 py-2.5 text-left transition-colors {item.id ===
-					solutionId
+					class="flex min-w-0 items-center gap-3 rounded-lg border px-3 py-2.5 text-left transition-colors {on
 						? 'border-[#88c0d0] bg-[#88c0d0]/15'
-						: 'border-[#d8dee9] bg-white hover:border-[#88c0d0]/60 dark:border-[#4c566a] dark:bg-[#3b4252]'} {item.status
-						? 'opacity-80'
-						: ''}"
+						: 'border-[#d8dee9] bg-white hover:border-[#88c0d0]/70 dark:border-[#4c566a] dark:bg-[#3b4252] dark:hover:border-[#88c0d0]/70'}"
 				>
-					<span class="flex w-full items-center gap-2">
-						<b class="truncate text-sm {ui.text}">{item.display_name}</b>
-						<span class="ml-auto">{@render statusChip(item.status)}</span>
+					<span class="min-w-0 flex-1">
+						<span class="block truncate text-sm font-semibold {ui.text}">{item.display_name}</span>
+						<span class="block truncate font-mono text-[11px] {ui.dim}">{item.id}</span>
 					</span>
-					<span class="font-mono text-[11px] {ui.dim}">{item.id}</span>
+					{@render statusChip(item.status)}
+					{#if on}<Check size={14} class="shrink-0 text-[#5e81ac] dark:text-[#88c0d0]" />{/if}
 				</button>
 			{:else}
-				<p class="text-xs italic {ui.dim}">No solution matches "{query}"</p>
+				<p class="text-xs italic {ui.dim}">No solution matches "{query}".</p>
 			{/each}
 		</div>
 		{#if solution?.status}
@@ -701,15 +707,14 @@
 				<GuidedBanner
 					icon={CircleAlert}
 					tone="warn"
-					title="{solution.display_name} has {solution.status}"
+					title="{solution.display_name} is marked {solution.status}"
 				>
-					{solution.message ?? ''} The status comes from the solution metadata and does not block the
-					run.
+					{solution.message ?? ''} The status does not block the run.
 				</GuidedBanner>
 			</div>
 		{/if}
 	{:else if step === 'configure'}
-		{#if !described}
+		{#if !described || !description}
 			<h3 class="text-base font-bold {ui.text}">{solution?.display_name ?? solutionId}</h3>
 			<p class="mb-3 text-xs {ui.dim}">
 				Reading the configuration repository at {ref || 'the default branch'}.
@@ -725,16 +730,22 @@
 				</GuidedBanner>
 			{:else}
 				<GuidedBanner icon={Loader} spin tone="info" title="Reading solution details">
-					Dev Bootstrap clones the configuration repository into a temporary folder and removes it
-					afterwards. This takes a few seconds.
+					Dev Bootstrap reads the configuration repository from a temporary clone. This takes a few
+					seconds.
 				</GuidedBanner>
-				<div class="mt-4 grid gap-3 md:grid-cols-2" aria-hidden="true">
-					{#each ['Version', 'Projects'] as label (label)}
-						<div class="{ui.box} p-3">
-							<p class="mb-2 text-[11px] font-semibold uppercase {ui.dim}">{label}</p>
-							{#each [80, 60, 72, 50] as width (width)}
+				<div
+					class="mt-4 grid min-h-0 flex-1 gap-5 lg:grid-cols-[320px_minmax(0,1fr)]"
+					aria-hidden="true"
+				>
+					{#each [[70, 100, 55, 100, 40], [45, 60, 38, 52, 64, 41, 57, 36]] as widths, column (column)}
+						<div class={column ? `${ui.box} p-3` : 'pt-1'}>
+							{#each widths as width, i (i)}
 								<div
-									class="mb-2 h-3 animate-pulse rounded bg-[#e5e9f0] dark:bg-[#434c5e]"
+									class="mb-3 animate-pulse rounded bg-[#e5e9f0] dark:bg-[#434c5e] {column
+										? 'h-3'
+										: i % 2
+											? 'h-8'
+											: 'h-3'}"
 									style="width: {width}%"
 								></div>
 							{/each}
@@ -742,9 +753,9 @@
 					{/each}
 				</div>
 			{/if}
-		{:else if description}
-			<div class="grid gap-4 lg:grid-cols-[minmax(0,340px)_1fr]">
-				<div class="grid content-start gap-4">
+		{:else}
+			<div class="grid min-h-0 flex-1 gap-5 lg:grid-cols-[320px_minmax(0,1fr)]">
+				<div class="flex min-w-0 flex-col gap-4">
 					<div>
 						<span class={ui.label}>Version</span>
 						{#if description.refs}
@@ -759,65 +770,74 @@
 						{:else}
 							<div class={ui.control}><GitBranch size={14} />No configuration repository</div>
 						{/if}
-						<p class="mt-1 flex items-center gap-1 text-[11px] {ui.dim}">
-							<RefreshCw size={11} />Changing the version reads the solution again.
-						</p>
 						{#if describeError}
 							<p class="mt-1 text-[11px] text-[#bf616a]" role="alert">{describeError}</p>
 						{/if}
 					</div>
 
 					<div>
-						<label class={ui.label} for="guided-folder">Folder</label>
+						<div class="flex items-baseline gap-2">
+							<label class={ui.label} for="guided-folder">Folder</label>
+							<span
+								class="ml-auto min-w-0 truncate font-mono text-[11px] {ui.dim}"
+								title={workspaceRoot}
+							>
+								in {workspaceRoot}
+							</span>
+						</div>
 						<div
 							class="{ui.control} {folderCheck === 'exists' || folderCheck === 'invalid'
 								? 'border-[#bf616a]! dark:border-[#bf616a]!'
-								: folderOk
-									? 'border-[#a3be8c]! dark:border-[#a3be8c]!'
-									: ''}"
+								: ''}"
 						>
-							<span class="shrink-0 font-mono text-[11px] {ui.dim}" title={workspaceRoot}
-								>…/{baseName(workspaceRoot)}/</span
-							>
+							<Folder size={14} class="shrink-0 text-[#81a1c1]" />
 							<input
 								id="guided-folder"
 								bind:value={folder}
 								oninput={() => (folderEdited = true)}
 								spellcheck="false"
 								autocomplete="off"
-								class="min-w-0 flex-1 bg-transparent font-mono outline-none"
+								class="{ui.input} font-mono"
 							/>
-							<span class="shrink-0 text-[11px]" data-testid="guided-folder-state">
-								{#if folderCheck === 'absent' || folderCheck === 'empty'}
-									<span class="text-[#4f7a35] dark:text-[#a3be8c]"
-										>{folderCheck === 'absent' ? 'new' : 'empty'}</span
-									>
-								{:else if folderCheck === 'exists' || folderCheck === 'invalid'}
-									<span class="text-[#bf616a]">{folderCheck}</span>
+							<span
+								class="flex shrink-0 items-center gap-1 text-[11px]"
+								data-testid="guided-folder-state"
+							>
+								{#if folderOk}
+									<span class="flex items-center gap-1 text-[#4f7a35] dark:text-[#a3be8c]">
+										<Check size={12} />{folderCheck === 'absent' ? 'new' : 'empty'}
+									</span>
+								{:else if folderCheck}
+									<span class="flex items-center gap-1 text-[#bf616a]">
+										<CircleAlert size={12} />{folderCheck}
+									</span>
 								{:else}
-									<Loader size={11} class="animate-spin" />
+									<Loader size={12} class="animate-spin opacity-60" />
 								{/if}
 							</span>
 						</div>
-						<p class="mt-1 text-[11px] {ui.dim}">
-							{#if folderCheck === 'exists'}
-								This folder exists and is not empty. Choose another name.
-							{:else if folderCheck === 'invalid'}
-								Use one simple name: letters, digits, dots, dashes and underscores.
-							{:else if described.defaultFolderTaken && folder === described.suggestedFolder}
-								<code class={ui.code}>{description.defaults.destination_name}</code> exists. DevHarbour
-								adds the version to the default name.
-							{:else}
-								The folder must be absent or empty. It is created in {workspaceRoot}.
-							{/if}
-						</p>
+						{#if folderCheck === 'exists'}
+							<p class="mt-1 text-[11px] text-[#bf616a]">
+								This folder exists and is not empty. Use another name.
+							</p>
+						{:else if folderCheck === 'invalid'}
+							<p class="mt-1 text-[11px] text-[#bf616a]">
+								Use one name with letters, digits, dots, dashes or underscores.
+							</p>
+						{:else if described.defaultFolderTaken && folder === described.suggestedFolder}
+							<p class="mt-1 text-[11px] {ui.dim}">
+								<span class="font-mono">{description.defaults.destination_name}</span> exists, so the
+								name has the version.
+							</p>
+						{/if}
 					</div>
 
 					<fieldset>
 						<legend class={ui.label}>Package mode</legend>
 						<div
-							class="inline-flex rounded-lg border border-[#d8dee9] p-0.5 dark:border-[#4c566a]"
+							class="grid grid-cols-3 gap-0.5 rounded-lg border border-[#d8dee9] bg-white p-0.5 dark:border-[#4c566a] dark:bg-[#2e3440]"
 							role="radiogroup"
+							aria-label="Package mode"
 						>
 							{#each modeOptions as option (option.label)}
 								<button
@@ -825,36 +845,50 @@
 									role="radio"
 									aria-checked={mode === option.value}
 									onclick={() => (mode = option.value)}
-									class="rounded-md px-2.5 py-1 text-xs transition-colors {mode === option.value
+									class="truncate rounded-md px-2 py-1 text-xs transition-colors {mode ===
+									option.value
 										? 'bg-[#88c0d0] font-semibold text-[#2e3440]'
 										: 'text-[#4c566a] hover:bg-[#e5e9f0] dark:text-[#d8dee9] dark:hover:bg-[#434c5e]'}"
 									>{option.label}</button
 								>
 							{/each}
 						</div>
+						{#if mode === null && description.defaults.mode}
+							<p class="mt-1 text-[11px] {ui.dim}">
+								Auto uses {description.defaults.mode} for this version.
+							</p>
+						{/if}
 					</fieldset>
 
-					<fieldset class="grid gap-1.5">
+					<fieldset class="grid gap-2">
 						<legend class={ui.label}>Options</legend>
 						<label class="flex cursor-pointer items-center gap-2 text-xs {ui.text}">
-							<input type="checkbox" bind:checked={gpu} class="accent-[#88c0d0]" />GPU access
-							<span class="ml-auto font-mono text-[10px] {ui.dim}">--gpu</span>
+							<input type="checkbox" bind:checked={gpu} class={ui.checkbox} />GPU access
 						</label>
 						<label class="flex cursor-pointer items-center gap-2 text-xs {ui.text}">
-							<input type="checkbox" bind:checked={shellConfig} class="accent-[#88c0d0]" />Mount
+							<input type="checkbox" bind:checked={shellConfig} class={ui.checkbox} />Mount the
 							local shell configuration
-							<span class="ml-auto font-mono text-[10px] {ui.dim}">-c</span>
 						</label>
-						<label class="flex cursor-pointer items-center gap-2 text-xs {ui.text}">
-							<input type="checkbox" bind:checked={localFeatures} class="accent-[#88c0d0]" />Copy
-							features from the tool
-							<span class="ml-auto font-mono text-[10px] {ui.dim}">default</span>
+						<label
+							class="flex cursor-pointer items-center gap-2 text-xs {ui.text}"
+							title="Dev Bootstrap copies its devcontainer features into the workspace. When this is off, the devcontainers use the features from the registry."
+						>
+							<input type="checkbox" bind:checked={localFeatures} class={ui.checkbox} />Use local
+							devcontainer features
 						</label>
 					</fieldset>
 				</div>
 
-				<div class="{ui.box} flex min-h-0 flex-col">
-					<div class="flex border-b border-[#d8dee9] text-xs dark:border-[#4c566a]" role="tablist">
+				<div
+					class="{ui.box} flex min-h-0 min-w-0 flex-col overflow-hidden transition-opacity max-lg:h-80 {describing
+						? 'opacity-60'
+						: ''}"
+					aria-busy={describing}
+				>
+					<div
+						class="flex shrink-0 items-center gap-1 border-b border-[#d8dee9] px-2 dark:border-[#4c566a]"
+						role="tablist"
+					>
 						{#each tabs as item (item.id)}
 							<button
 								type="button"
@@ -864,132 +898,166 @@
 									tab = item.id;
 									listQuery = '';
 								}}
-								class="-mb-px flex items-center gap-1.5 border-b-2 px-3 py-2 transition-colors {tab ===
+								class="flex items-center gap-1.5 border-b-2 px-2.5 pt-2.5 pb-2 text-xs transition-colors {tab ===
 								item.id
 									? 'border-[#88c0d0] font-semibold text-[#2e3440] dark:text-[#eceff4]'
-									: 'border-transparent text-[#4c566a] dark:text-[#d8dee9]/60'}"
+									: 'border-transparent text-[#4c566a] hover:text-[#2e3440] dark:text-[#d8dee9]/60 dark:hover:text-[#eceff4]'}"
 							>
-								{item.label}<em class="text-[10px] not-italic opacity-70">{item.count}</em>
+								{item.label}
+								<span
+									class="rounded-full bg-[#e5e9f0] px-1.5 text-[10px] font-normal tabular-nums dark:bg-[#434c5e]"
+									>{item.count}</span
+								>
 							</button>
 						{/each}
+						{#if describing}
+							<span
+								class="ml-auto flex items-center gap-1.5 px-2 text-[11px] {ui.dim}"
+								role="status"
+							>
+								<Loader size={11} class="animate-spin" />Reading {pendingRef ||
+									'the default branch'}…
+							</span>
+						{/if}
 					</div>
 					{#if tab !== 'versions'}
-						<label
-							class="flex items-center gap-2 border-b border-[#d8dee9] px-3 py-1.5 text-xs dark:border-[#4c566a]"
+						<div
+							class="flex shrink-0 items-center gap-2 border-b border-[#d8dee9] px-3 py-2 dark:border-[#4c566a]"
 						>
-							<Search size={12} class="opacity-60" />
+							<Search size={12} class="shrink-0 opacity-60 {ui.text}" />
 							<input
 								bind:value={listQuery}
 								type="search"
-								aria-label="Search"
+								aria-label={tab === 'projects' ? 'Search projects' : 'Search features'}
 								placeholder={tab === 'projects'
 									? `Search ${allProjects.length} projects`
 									: `Search ${featureCount} optional features`}
-								class="min-w-0 flex-1 bg-transparent outline-none {ui.text}"
+								class={ui.input}
 							/>
-							{#if tab === 'projects'}
+							{#if tab === 'projects' && allProjects.length > 1}
 								<button
 									type="button"
-									class="text-[11px] text-[#5e81ac] hover:underline dark:text-[#88c0d0]"
-									onclick={() => (projects = projects === null ? [] : null)}
+									class="shrink-0 text-[11px] text-[#5e81ac] hover:underline dark:text-[#88c0d0]"
+									onclick={() => (projects = allSelected ? [] : null)}
 								>
-									{projects === null ? 'Required only' : 'All'}
+									{allSelected ? 'Required only' : 'Select all'}
+								</button>
+							{:else if tab === 'features' && excluded.length}
+								<button
+									type="button"
+									class="shrink-0 text-[11px] text-[#5e81ac] hover:underline dark:text-[#88c0d0]"
+									onclick={() => (excluded = [])}
+								>
+									Select all
 								</button>
 							{/if}
-						</label>
+						</div>
 					{/if}
-					<div class="max-h-80 min-h-0 overflow-y-auto">
+					<div class="min-h-0 flex-1 overflow-y-auto py-1">
 						{#if tab === 'projects'}
 							{#each filteredProjects as project (project.name)}
 								{@const on = project.required || selectedProjects.includes(project.name)}
 								<label
-									class="flex items-center gap-2 px-3 py-1.5 text-xs {project.required
+									class="flex items-center gap-2.5 px-3 py-1.5 text-xs {project.required
 										? ''
 										: 'cursor-pointer hover:bg-[#eceff4] dark:hover:bg-[#434c5e]/50'}"
 									title={project.message ?? project.url ?? project.name}
 								>
 									{#if project.required}
-										<Lock size={12} class="shrink-0 {ui.dim}" />
+										<span class="flex h-3.5 w-3.5 shrink-0 items-center justify-center {ui.dim}">
+											<Lock size={12} />
+										</span>
 									{:else}
 										<input
 											type="checkbox"
 											checked={on}
 											onchange={() => toggleProject(project.name)}
-											class="accent-[#88c0d0]"
+											class={ui.checkbox}
 										/>
 									{/if}
 									<span class="min-w-0 truncate font-mono {on ? ui.text : ui.dim}"
 										>{project.name}</span
 									>
 									{#if project.required}
-										<span class="text-[10px] {ui.dim}">configuration · required</span>
+										<span class="shrink-0 text-[10px] {ui.dim}">configuration · required</span>
 									{/if}
 									{@render statusChip(project.status)}
-									<span class="ml-auto shrink-0">
-										{#if project.version}
-											<span
-												class="{ui.chip} bg-[#81a1c1]/20 font-mono text-[#5e81ac] dark:text-[#88c0d0]"
-												>{project.version}</span
-											>
-										{:else}
-											<span class="text-[10px] {ui.dim}"
-												>from {description.selected_ref?.name ?? 'default branch'}</span
-											>
-										{/if}
-									</span>
+									{#if project.version}
+										<span class="ml-auto shrink-0 font-mono text-[11px] tabular-nums {ui.dim}">
+											{project.version}
+										</span>
+									{/if}
 								</label>
 							{:else}
-								<p class="px-3 py-2 text-xs italic {ui.dim}">No project matches.</p>
+								<p class="px-3 py-2 text-xs italic {ui.dim}">No project matches "{listQuery}".</p>
 							{/each}
 						{:else if tab === 'features'}
 							{#each filteredFeatures as feature (feature.name)}
 								{@const needed = keptByDependency.get(feature.name)}
 								{@const on = !excludedSet.has(feature.name) || !!needed}
 								<label
-									class="flex cursor-pointer items-center gap-2 px-3 py-1.5 text-xs hover:bg-[#eceff4] dark:hover:bg-[#434c5e]/50"
+									class="flex cursor-pointer items-center gap-2.5 px-3 py-1.5 text-xs hover:bg-[#eceff4] dark:hover:bg-[#434c5e]/50"
+									title={feature.description}
 								>
 									<input
 										type="checkbox"
 										checked={!excludedSet.has(feature.name)}
 										onchange={() => toggleFeature(feature.name)}
-										class="accent-[#88c0d0]"
+										class={ui.checkbox}
 									/>
-									<span class="shrink-0 font-mono {on ? ui.text : ui.dim}">{feature.name}</span>
-									<span class="min-w-0 truncate {ui.dim}">{feature.description}</span>
-									<span class="ml-auto shrink-0 text-[10px]">
-										{#if needed}
-											<span class="text-[#a07e2c] dark:text-[#ebcb8b]"
-												>kept · needed by {needed.join(', ')}</span
-											>
-										{:else if feature.depends_on.length}
-											<span class={ui.dim}>needs {feature.depends_on.join(', ')}</span>
-										{/if}
+									<span class="w-44 shrink-0 truncate font-mono {on ? ui.text : ui.dim}">
+										{feature.name}
 									</span>
+									{#if needed}
+										<span class="min-w-0 flex-1 truncate text-[#a07e2c] dark:text-[#ebcb8b]">
+											Stays, because {needed.join(', ')} needs it
+										</span>
+									{:else}
+										<span class="min-w-0 flex-1 truncate {ui.dim}">{feature.description}</span>
+										{#if feature.depends_on.length}
+											<span class="shrink-0 text-[10px] {ui.dim}">
+												needs {feature.depends_on.join(', ')}
+											</span>
+										{/if}
+									{/if}
 								</label>
 							{:else}
 								<p class="px-3 py-2 text-xs italic {ui.dim}">
-									{featureCount ? 'No feature matches.' : 'This solution has no optional features.'}
+									{featureCount
+										? `No feature matches "${listQuery}".`
+										: 'This solution has no optional features.'}
 								</p>
 							{/each}
 						{:else}
-							<dl class="grid grid-cols-[1fr_auto] gap-x-4 gap-y-1 px-3 py-2 text-xs">
+							<dl class="grid grid-cols-[minmax(0,1fr)_auto] gap-x-6 px-3 text-xs">
 								{#each Object.entries(description.package_versions) as [key, value] (key)}
-									<dt class="truncate font-mono {ui.dim}">{key}</dt>
-									<dd class="font-mono {ui.text}">{value}</dd>
+									<dt class="truncate py-1.5 font-mono {ui.dim}">{key}</dt>
+									<dd class="py-1.5 text-right font-mono tabular-nums {ui.text}">{value}</dd>
 								{/each}
-								<dt class={ui.dim}>Release target</dt>
-								<dd class="font-mono {ui.text}">{description.tern_release_target ?? 'none'}</dd>
+								<dt class="py-1.5 {ui.dim}">Release target</dt>
+								<dd class="py-1.5 text-right font-mono {ui.text}">
+									{description.tern_release_target ?? 'none'}
+								</dd>
 							</dl>
-							<p class="flex items-center gap-1 px-3 pb-2 text-[11px] {ui.dim}">
-								<Package size={11} />Read from the configuration repository at
-								{description.selected_ref?.name ?? 'the default branch'}.
-							</p>
 						{/if}
 					</div>
+					<p
+						class="shrink-0 border-t border-[#d8dee9] px-3 py-1.5 text-[11px] dark:border-[#4c566a] {ui.dim}"
+					>
+						{#if tab === 'projects'}
+							{hasPins
+								? `Projects without a version follow ${refName}.`
+								: 'Select a tag or a branch to see the pinned project versions.'}
+						{:else if tab === 'features'}
+							A cleared feature is left out of the devcontainers. Core features always stay.
+						{:else}
+							Package versions in the configuration repository at {refName}.
+						{/if}
+					</p>
 				</div>
 			</div>
 			{#if planError}
-				<div class="mt-3">
+				<div class="mt-3 shrink-0">
 					<GuidedBanner icon={CircleAlert} tone="bad" title="Dev Bootstrap refused the request">
 						{planError}
 					</GuidedBanner>
@@ -997,12 +1065,15 @@
 			{/if}
 		{/if}
 	{:else if step === 'review' && plan && effects}
-		<h3 class="text-base font-bold {ui.text}">Review the plan</h3>
-		<p class="mb-3 text-xs {ui.dim}">
-			Nothing is written until you start. Start checks this plan again first.
-		</p>
+		{@const planRefName = planRef?.name || (description ? refName : 'default branch')}
+		<div class="mb-3 shrink-0">
+			<h3 class="text-base font-bold {ui.text}">Review the plan</h3>
+			<p class="text-xs {ui.dim}">
+				Nothing is written until you start. Start checks this plan again first.
+			</p>
+		</div>
 		{#if plan.warnings.length}
-			<div class="mb-3">
+			<div class="mb-3 shrink-0">
 				<GuidedBanner icon={CircleAlert} tone="warn" title="Dev Bootstrap adjusted the request">
 					<ul class="list-disc pl-4">
 						{#each plan.warnings as warning (warning)}<li>{warning}</li>{/each}
@@ -1010,20 +1081,24 @@
 				</GuidedBanner>
 			</div>
 		{/if}
-		<div class="grid gap-3 lg:grid-cols-2">
+		<div class="grid content-start gap-4 lg:grid-cols-2">
 			<div class={ui.box}>
 				<div class={ui.boxHead}>Request</div>
-				<dl class="grid grid-cols-[auto_1fr] gap-x-4 gap-y-2 px-3 py-3 text-xs">
+				<dl class="grid grid-cols-[auto_minmax(0,1fr)] gap-x-5 gap-y-2.5 px-3 py-3 text-xs">
 					<dt class={ui.dim}>Solution</dt>
 					<dd class={ui.text}>{solution?.display_name ?? plan.request.solution}</dd>
 					<dt class={ui.dim}>Version</dt>
-					<dd class={ui.text}>
-						{planRef?.name ?? (plan.request.ref || 'default branch')}
-						<span class="{ui.chip} bg-[#81a1c1]/20">{refKindLabel(planRef?.kind)}</span>
-						{#if planRef}<br /><code class={ui.code}>{planRef.commit.slice(0, 12)}</code>{/if}
+					<dd class="flex flex-wrap items-center gap-x-2 gap-y-0.5 {ui.text}">
+						<span class="font-mono font-semibold">{planRefName}</span>
+						<span class="{ui.chip} bg-[#81a1c1]/20 text-[#5e81ac] dark:text-[#88c0d0]">
+							{refKindLabel(planRef?.kind)}
+						</span>
+						{#if planRef}
+							<span class="font-mono text-[11px] {ui.dim}">{planRef.commit.slice(0, 12)}</span>
+						{/if}
 					</dd>
 					<dt class={ui.dim}>Folder</dt>
-					<dd><code class="{ui.code} break-all">{plan.request.destination}</code></dd>
+					<dd class="font-mono break-all {ui.text}">{plan.request.destination}</dd>
 					<dt class={ui.dim}>Projects</dt>
 					<dd class={ui.text}>
 						{plan.request.projects === null
@@ -1033,76 +1108,81 @@
 					<dt class={ui.dim}>Features</dt>
 					<dd class={ui.text}>
 						{#if plan.resolved.excluded_features.length}
-							without {plan.resolved.excluded_features.join(', ')}
+							All optional features without
+							<span class="font-mono">{plan.resolved.excluded_features.join(', ')}</span>
 						{:else}
 							All optional features
 						{/if}
 					</dd>
-					<dt class={ui.dim}>Mode</dt>
+					<dt class={ui.dim}>Package mode</dt>
 					<dd class={ui.text}>{plan.resolved.mode}{plan.request.mode === null ? ' (auto)' : ''}</dd>
 					<dt class={ui.dim}>Options</dt>
 					<dd class={ui.text}>
-						{plan.request.gpu ? 'GPU' : 'No GPU'} ·
-						{plan.request.shell_config ? 'shell config' : 'no shell config'} ·
-						{plan.request.local_features ? 'local features' : 'registry features'}
+						{plan.request.gpu ? 'GPU access' : 'No GPU access'} ·
+						{plan.request.shell_config ? 'shell configuration mounted' : 'no shell configuration'} ·
+						{plan.request.local_features ? 'features copied' : 'features from the registry'}
 					</dd>
 				</dl>
 			</div>
 			<div class={ui.box}>
-				<div class={ui.boxHead}>
-					What Start changes
-					<span class="ml-auto font-normal normal-case">{plan.warnings.length} warnings</span>
-				</div>
-				<ul class="grid gap-2.5 px-3 py-3 text-xs {ui.text}">
+				<div class={ui.boxHead}>What Start changes</div>
+				<ul class="grid gap-3 px-3 py-3 text-xs {ui.text}">
 					{#each effects.creates as path (path)}
-						<li class="flex gap-2">
-							<Folder size={14} class="shrink-0 text-[#81a1c1]" />
-							<div>
-								<b>Creates</b> <code class={ui.code}>{baseName(path)}</code>
+						<li class="flex gap-2.5">
+							<Folder size={14} class="mt-0.5 shrink-0 text-[#81a1c1]" />
+							<div class="min-w-0">
+								<b>Creates</b> the folder <span class="font-mono">{baseName(path)}</span>
 								<p class={ui.dim}>The folder must stay absent or empty until Start.</p>
 							</div>
 						</li>
 					{/each}
-					<li class="flex gap-2">
-						<Download size={14} class="shrink-0 text-[#81a1c1]" />
-						<div>
+					<li class="flex gap-2.5">
+						<Download size={14} class="mt-0.5 shrink-0 text-[#81a1c1]" />
+						<div class="min-w-0">
 							<b>Clones {effects.clones.length} repositories</b>
-							<p class="font-mono {ui.dim}">
-								{clonePreview.join(', ')}{effects.clones.length > clonePreview.length
+							<p class={ui.dim}>
+								<span class="font-mono">{clonePreview.join(', ')}</span>{effects.clones.length >
+								clonePreview.length
 									? ` and ${effects.clones.length - clonePreview.length} more`
 									: ''}
 							</p>
 						</div>
 					</li>
 					{#if effects.writes.length}
-						<li class="flex gap-2">
-							<File size={14} class="shrink-0 text-[#81a1c1]" />
-							<div><b>Writes</b> {effects.writes.map(baseName).join(', ')}, version files</div>
+						<li class="flex gap-2.5">
+							<File size={14} class="mt-0.5 shrink-0 text-[#81a1c1]" />
+							<div class="min-w-0">
+								<b>Writes</b>
+								<span class="font-mono">{effects.writes.map(baseName).join(', ')}</span> and the version
+								files
+							</div>
 						</li>
 					{/if}
-					{#if effects.installs_settings.length || effects.installs_workspace_files}
-						<li class="flex gap-2">
-							<Settings size={14} class="shrink-0 text-[#81a1c1]" />
-							<div><b>Installs settings</b> {settingsText}</div>
+					{#if settingsText}
+						<li class="flex gap-2.5">
+							<Settings size={14} class="mt-0.5 shrink-0 text-[#81a1c1]" />
+							<div class="min-w-0"><b>Installs settings:</b> {settingsText}</div>
 						</li>
 					{/if}
 					{#if effects.network_hosts.length}
-						<li class="flex gap-2">
-							<Globe size={14} class="shrink-0 text-[#81a1c1]" />
-							<div><b>Contacts</b> {effects.network_hosts.join(', ')}</div>
+						<li class="flex gap-2.5">
+							<Globe size={14} class="mt-0.5 shrink-0 text-[#81a1c1]" />
+							<div class="min-w-0">
+								<b>Contacts</b> <span class="font-mono">{effects.network_hosts.join(', ')}</span>
+							</div>
 						</li>
 					{/if}
 					{#if effects.not_performed.length}
-						<li class="flex gap-2 {ui.dim}">
-							<Ban size={14} class="shrink-0" />
-							<div><b>Does not</b> {effects.not_performed.join(' or ')}</div>
+						<li class="flex gap-2.5 {ui.dim}">
+							<Ban size={14} class="mt-0.5 shrink-0" />
+							<div class="min-w-0"><b>Does not</b> {effects.not_performed.join(' or ')}</div>
 						</li>
 					{/if}
 				</ul>
 			</div>
 		</div>
 		{#if planError}
-			<div class="mt-3">
+			<div class="mt-3 shrink-0">
 				<GuidedBanner icon={CircleAlert} tone="bad" title="The run did not start">
 					{planError}
 				</GuidedBanner>
@@ -1118,30 +1198,32 @@
 				<p role="status" class="text-xs {ui.dim}">Reading the run…</p>
 			{/if}
 		{:else}
-			<div class="mb-3 grid gap-2">
+			<div class="flex min-h-0 flex-1 flex-col gap-3">
 				{#if run.state === 'finished'}
 					<GuidedBanner icon={Check} tone="ok" title="The workspace is ready">
-						{run.folder} is in Local Workspaces. Dev Bootstrap does not build images or start containers.
+						<span class="font-mono">{run.folder}</span> is in Local Workspaces. Dev Bootstrap does not
+						build images or start containers.
 					</GuidedBanner>
 				{:else if run.state === 'failed'}
 					<GuidedBanner icon={CircleAlert} tone="bad" title="{stoppedAt} failed">
-						<code class={ui.code}>{run.error?.code ?? 'step_failed'}</code>
-						{run.error?.message ?? ''}
+						{run.error?.code === 'step_failed'
+							? 'The output shows the reason.'
+							: (run.error?.message ?? '')}
 						{#if run.folderExists}
-							Dev Bootstrap kept every file in <code class={ui.code}>{run.folder}</code> for diagnosis.
+							Dev Bootstrap kept every file in <span class="font-mono">{run.folder}</span> for diagnosis.
 						{/if}
 					</GuidedBanner>
 				{:else if run.state === 'stale'}
 					<GuidedBanner icon={CircleAlert} tone="warn" title="Nothing was written">
-						Dev Bootstrap checked the plan before it started and refused it with
-						<code class={ui.code}>plan_stale</code>. {run.error?.message ?? ''}
+						Dev Bootstrap checked the plan before it started and refused it.
+						{run.error?.message ?? ''}
 					</GuidedBanner>
 				{:else if run.state === 'cancelled'}
 					<GuidedBanner icon={Ban} tone="warn" title="Cancelled during {stoppedAt}">
-						DevHarbour stopped Dev Bootstrap.
 						{#if run.folderExists}
-							Dev Bootstrap kept the files that it wrote in <code class={ui.code}>{run.folder}</code
-							>. Remove the folder to start again with this name.
+							Dev Bootstrap kept the files that it wrote in <span class="font-mono"
+								>{run.folder}</span
+							>. Remove the folder to use this name again.
 						{:else}
 							No folder was created.
 						{/if}
@@ -1157,19 +1239,26 @@
 						{runError}
 					</GuidedBanner>
 				{/if}
+				{#if run.state !== 'stale'}
+					<GuidedRunView {run} />
+				{:else}
+					<div class="{ui.box} flex items-start gap-2.5 px-3 py-3 text-xs {ui.text}">
+						{#if run.refKind === 'tag'}
+							<Tag size={14} class="mt-0.5 shrink-0 text-[#81a1c1]" />
+						{:else}
+							<GitBranch size={14} class="mt-0.5 shrink-0 text-[#81a1c1]" />
+						{/if}
+						<p>
+							The plan for <span class="font-mono font-semibold"
+								>{run.ref || 'the default branch'}</span
+							>
+							is out of date. A plan goes out of date when the branch gets a new commit, when the tag
+							moves, or when Dev Bootstrap is updated. Review the new plan to see the projects, the versions
+							and the effects before you start.
+						</p>
+					</div>
+				{/if}
 			</div>
-			{#if run.state !== 'stale'}
-				<GuidedRunView {run} />
-			{:else}
-				<div class="{ui.box} px-3 py-3 text-xs {ui.text}">
-					<p class="flex items-center gap-2">
-						{#if run.refKind === 'tag'}<Tag size={14} />{:else}<GitBranch size={14} />{/if}
-						The plan for {run.ref || 'the default branch'} was made before {time(run.createdAt)}. A
-						new commit on the branch, a moved tag or an updated Dev Bootstrap makes a plan stale.
-						Review again to see the new projects, versions and effects before you start.
-					</p>
-				</div>
-			{/if}
 		{/if}
 	{/if}
 </GuidedDialog>

@@ -27,6 +27,9 @@ case "$2" in
     if [ "$6" = "missing" ]; then
       echo '{"schema_version":1,"kind":"error","tool":{},"error":{"code":"unknown_ref","message":"Ref missing does not exist"}}'; exit 2
     fi
+    if [ -z "$6" ]; then
+      echo '{"schema_version":1,"kind":"description","tool":{},"solution":{"id":"polaris-ice","display_name":"Polaris Ice","status":null,"message":null},"configuration_repository":null,"refs":{"default_branch":"main","release_branches":[],"tags":[]},"selected_ref":{"name":"","kind":"default_branch","commit":"f605"},"projects":[],"features":[],"package_versions":{},"tern_release_target":null,"defaults":{"destination_name":"git.polaris-ice","mode":"snapshot"}}'; exit 0
+    fi
     echo '{"schema_version":1,"kind":"description","tool":{},"solution":{"id":"polaris-ice","display_name":"Polaris Ice","status":null,"message":null},"configuration_repository":null,"refs":null,"selected_ref":{"name":"26.0.65","kind":"tag","commit":"ea34"},"projects":[],"features":[],"package_versions":{},"tern_release_target":null,"defaults":{"destination_name":"git.polaris-ice","mode":"snapshot"}}' ;;
   plan)
     dest="$(printf '%s' "$input" | sed -E 's/.*"destination": *"([^"]*)".*/\\1/')"
@@ -103,6 +106,12 @@ describe('devbootstrap api', () => {
 		expect(readFileSync(calls, 'utf8')).toContain(
 			'api describe --solution polaris-ice --ref 26.0.65'
 		);
+	});
+
+	it('uses the default branch name when Dev Bootstrap reports an empty ref name', async () => {
+		const result = await api.describeSolution('polaris-ice', '');
+		expect(result.description.selected_ref?.name).toBe('');
+		expect(result.suggestedFolder).toBe('git.polaris-ice.main');
 	});
 
 	it('passes a Dev Bootstrap error on with its code', async () => {
