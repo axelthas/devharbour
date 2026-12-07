@@ -1,4 +1,9 @@
-import { createPersistentSession, deletePersistentSession, isCancelledExit } from './terminal.js';
+import {
+	createPersistentSession,
+	deletePersistentSession,
+	isCancelledExit,
+	type PersistentSessionExit
+} from './terminal.js';
 import {
 	deleteRunLog,
 	listRunLogs,
@@ -29,11 +34,23 @@ const g = globalThis as typeof globalThis & {
 if (!g.__bootstrapRuns) g.__bootstrapRuns = new Map();
 const activeRuns = g.__bootstrapRuns;
 
+/** Options of a run whose command the server writes, for example a guided bootstrap. */
+export interface BootstrapRunOptions {
+	/** Run this program with these arguments instead of a shell command. */
+	executable?: { file: string; args: string[] };
+	/**
+	 * Called first on every exit, also for a run that was dismissed. Return `false` to drop
+	 * a failed run instead of keeping it as a failed row with a log.
+	 */
+	onExit?: (exit: PersistentSessionExit) => boolean | void;
+}
+
 export function startBootstrapRun(
 	id: string,
 	name: string,
-	command: string,
-	destDir: string
+	command: string | undefined,
+	destDir: string,
+	options: BootstrapRunOptions = {}
 ): ActiveBootstrapRun {
 	cleanupOldRuns();
 
@@ -51,12 +68,15 @@ export function startBootstrapRun(
 	createPersistentSession(id, command, WORKSPACE_ROOT, {
 		name,
 		kind: 'bootstrap',
+		executable: options.executable,
 		maxOutputChars: RUN_LOG_MAX_CHARS,
-		onExit: ({ exitCode, signal, output }) => {
+		onExit: (exit) => {
+			const { exitCode, signal, output } = exit;
+			const keepFailure = options.onExit?.(exit) !== false;
 			// A run that is no longer tracked was dismissed, or its workspace was deleted.
 			if (activeRuns.get(id) !== run) return;
 			// A successful run appears as a workspace on disk, and a cancelled run leaves nothing.
-			if (exitCode === 0 || isCancelledExit(exitCode, signal)) {
+			if (exitCode === 0 || isCancelledExit(exitCode, signal) || !keepFailure) {
 				activeRuns.delete(id);
 				return;
 			}
