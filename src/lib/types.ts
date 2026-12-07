@@ -263,8 +263,8 @@ export interface SolutionMetadata {
 export interface BootstrapToolInfo {
 	installed: boolean;
 	currentBranch?: string;
-	availableBranches?: string[];
-	remoteBranches?: string[];
+	/** The tag at HEAD when HEAD is detached. */
+	currentTag?: string;
 	version?: string;
 	repoPath: string;
 }

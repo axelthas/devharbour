@@ -1,8 +1,9 @@
 <script lang="ts">
 	/**
-	 * Git ref menu of one repository row. The trigger shows the current branch or tag.
-	 * The menu has a search field, Fetch and Pull, and three sections in this order:
-	 * local branches, remote branches and tags, each newest first.
+	 * Git ref menu of one repository row, or of the Dev Bootstrap checkout.
+	 * The trigger shows the current branch or tag. The menu has a search field,
+	 * Fetch and Pull, and three sections in this order: local branches, remote branches
+	 * and tags, each newest first. Pull shows only when the source has a pull route.
 	 * A press outside the menu, or Escape, closes it.
 	 */
 	import {
@@ -23,15 +24,20 @@
 		filterRefs,
 		refItems,
 		relativeAge,
+		repoRefApi,
 		summarizeFetch,
 		summarizePull,
+		type GitRefApi,
 		type RefItem,
 		type RefTarget
 	} from '$lib/gitRefs';
 	import type { GitRefs, RepoRefsResponse } from '$lib/types';
 
 	interface Props {
-		repoPath: string;
+		/** Repository below the workspace root. Ignored when `api` is set. */
+		repoPath?: string;
+		/** Routes for a source other than a workspace repository, for example Dev Bootstrap. */
+		api?: GitRefApi;
 		currentBranch?: string;
 		currentTag?: string;
 		open: boolean;
@@ -45,7 +51,8 @@
 	}
 
 	let {
-		repoPath,
+		repoPath = '',
+		api,
 		currentBranch,
 		currentTag,
 		open,
@@ -76,6 +83,7 @@
 	let list = $state<HTMLDivElement>();
 
 	const reads = latestRequest();
+	const source = $derived(api ?? repoRefApi(repoPath));
 
 	const view = $derived(refs ? filterRefs(refs, query, LIMIT) : null);
 	const items = $derived<RefItem[]>(view ? refItems(view) : []);
@@ -97,11 +105,7 @@
 		loadError = '';
 		try {
 			await reads.run(
-				(signal) =>
-					requestJson<RepoRefsResponse>(
-						`/api/repos/branches?path=${encodeURIComponent(repoPath)}`,
-						{ signal }
-					),
+				(signal) => requestJson<RepoRefsResponse>(source.refsUrl, { signal }),
 				(data) => {
 					refs = data.refs ?? fallbackRefs(data);
 					fallbackReason = data.refs ? '' : (data.refsError ?? 'Git is not available.');
@@ -140,14 +144,15 @@
 
 	/** Run Fetch or Pull, show a one-line result, then read the refs again. */
 	async function runGit(kind: 'fetch' | 'pull') {
-		if (busy || checkingOut) return;
+		const url = kind === 'fetch' ? source.fetchUrl : source.pullUrl;
+		if (busy || checkingOut || !url) return;
 		busy = kind;
 		notice = null;
 		try {
-			const data = await requestJson<{ output?: string }>(`/api/repos/${kind}`, {
+			const data = await requestJson<{ output?: string }>(url, {
 				method: 'POST',
 				headers: { 'Content-Type': 'application/json' },
-				body: JSON.stringify({ path: repoPath })
+				body: JSON.stringify(source.body)
 			});
 			notice = {
 				ok: true,
@@ -343,7 +348,7 @@
 				/>
 			</label>
 
-			<!-- Fetch and Pull -->
+			<!-- Fetch, and Pull when the source has a pull route -->
 			<div
 				class="flex items-center gap-1.5 border-b border-[#d8dee9] px-3 py-1.5 dark:border-[#4c566a]"
 			>
@@ -359,22 +364,24 @@
 						/>{/if}
 					Fetch
 				</button>
-				<button
-					type="button"
-					onclick={() => runGit('pull')}
-					disabled={!!busy || checkingOut || !!pullBlocked}
-					title={pullBlocked ||
-						`Fast-forward ${currentBranch} from ${currentLocal?.upstream ?? 'its upstream'}`}
-					class="flex items-center gap-1 rounded border border-[#d8dee9] px-2 py-0.5 text-xs text-[#2e3440] transition-colors hover:bg-[#e5e9f0] disabled:opacity-50 dark:border-[#4c566a] dark:text-[#d8dee9] dark:hover:bg-[#434c5e]"
-				>
-					{#if busy === 'pull'}<Loader size={11} class="animate-spin" />{:else}<ArrowDownToLine
-							size={11}
-						/>{/if}
-					Pull
-					{#if currentLocal?.behind}
-						<span class="font-mono text-[10px] text-[#d08770]">↓{currentLocal.behind}</span>
-					{/if}
-				</button>
+				{#if source.pullUrl}
+					<button
+						type="button"
+						onclick={() => runGit('pull')}
+						disabled={!!busy || checkingOut || !!pullBlocked}
+						title={pullBlocked ||
+							`Fast-forward ${currentBranch} from ${currentLocal?.upstream ?? 'its upstream'}`}
+						class="flex items-center gap-1 rounded border border-[#d8dee9] px-2 py-0.5 text-xs text-[#2e3440] transition-colors hover:bg-[#e5e9f0] disabled:opacity-50 dark:border-[#4c566a] dark:text-[#d8dee9] dark:hover:bg-[#434c5e]"
+					>
+						{#if busy === 'pull'}<Loader size={11} class="animate-spin" />{:else}<ArrowDownToLine
+								size={11}
+							/>{/if}
+						Pull
+						{#if currentLocal?.behind}
+							<span class="font-mono text-[10px] text-[#d08770]">↓{currentLocal.behind}</span>
+						{/if}
+					</button>
+				{/if}
 				<span
 					class="ml-auto truncate text-[10px] text-[#4c566a] dark:text-[#d8dee9]/50"
 					title={refs?.lastFetchedAt ? new Date(refs.lastFetchedAt).toLocaleString() : undefined}

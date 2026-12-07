@@ -1,6 +1,7 @@
 import { readFile } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import { homedir } from 'node:os';
+import { error } from '@sveltejs/kit';
 import type { BootstrapProvider } from '$lib/types';
 
 const BOOTSTRAP_PROVIDERS_FILE =
@@ -53,4 +54,16 @@ export async function getActiveProvider(): Promise<BootstrapProvider | undefined
 	}
 
 	return undefined;
+}
+
+/**
+ * Resolve the Git checkout of the active bootstrap provider.
+ * Throws a 404 HTTP error when no provider is configured or the checkout is missing.
+ */
+export async function resolveBootstrapRepo(): Promise<string> {
+	const provider = await getActiveProvider();
+	if (!provider) throw error(404, 'No bootstrap provider configured');
+	const repoPath = expandHome(provider.repoPath);
+	if (!existsSync(repoPath)) throw error(404, 'Bootstrap repository not found');
+	return repoPath;
 }

@@ -21,6 +21,12 @@ with the workspace data.
    drawer, reloading, or disconnecting does not stop the process. Reattach to the
    existing session to resume viewing it. Explicit session close is not the same
    as disconnect. Use the action for that operation to cancel or dismiss it.
+5. The **Bootstrap** strip shows the version and the current branch or tag of the
+   Dev Bootstrap checkout. Its branch control is the
+   [Git ref menu](../feature_git_refs/feature_specification_git_refs.md) of the
+   repository rows, without **Pull**. **Update** runs the provider update command
+   in a terminal. A dirty checkout asks before a forced checkout. On mobile, the
+   Dev Bootstrap page has the ref sheet of a repository page.
 
 ## Interfaces and constraints
 

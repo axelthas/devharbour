@@ -111,11 +111,12 @@ npm run test             # deployment + unit + e2e combined
 | `/api/containers/[id]/[action]` (POST)         | Executes `start`, `stop`, `restart`, or `delete` on a container                              |
 | `/api/presets` (GET)                           | Returns bootstrap presets from `PRESETS_FILE`                                                |
 | `/api/workspaces` (GET, DELETE)                | Returns discovered local workspaces or removes a workspace directory with `path` in the body |
-| `/api/bootstrap` (GET)                         | Returns active bootstrap provider install status, branches, and version                      |
+| `/api/bootstrap` (GET)                         | Returns active bootstrap provider install status, current branch or tag, and version         |
 | `/api/bootstrap/providers` (GET)               | Returns configured bootstrap providers and fallback provider info                            |
 | `/api/bootstrap/run` (POST)                    | Starts a bootstrap run for a preset or custom command                                        |
-| `/api/bootstrap/pull` (POST)                   | Pulls the active bootstrap provider repository                                               |
-| `/api/bootstrap/checkout` (POST)               | Checks out a branch or tag in the active bootstrap provider repository                       |
+| `/api/bootstrap/branches` (GET)                | Returns the refs of the active bootstrap provider repository, as `/api/repos/branches` does  |
+| `/api/bootstrap/fetch` (POST)                  | Fetches all remotes of the active bootstrap provider repository and prunes deleted branches  |
+| `/api/bootstrap/checkout` (POST)               | Checks out a local branch, remote branch or tag in the active bootstrap provider repository  |
 | `/api/repos/branches` (GET)                    | Returns local/remote branches and tags (newest first) and the current ref of a repository    |
 | `/api/repos/checkout` (POST)                   | Checks out a local branch, remote branch or tag in a repository path                         |
 | `/api/repos/fetch` (POST)                      | Fetches all remotes of a repository path and prunes deleted remote-tracking branches         |

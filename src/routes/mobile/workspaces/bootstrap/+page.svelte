@@ -1,30 +1,39 @@
 <script lang="ts">
 	/**
-	 * Dev Bootstrap: its version and source branch, updates, and new workspaces from presets.
+	 * Dev Bootstrap: its version and source ref, updates, and new workspaces from presets.
+	 * The ref sheet is the same as on a repository page: search, branches and tags.
+	 * Update runs the provider update command, so the page has no separate pull.
 	 * Every run opens its own terminal and continues on the host if the phone leaves.
 	 * Preset editing stays on the desktop dashboard.
 	 */
 	import {
 		Check,
-		Download,
 		GitBranch,
 		Loader2,
 		Package,
 		Play,
 		RefreshCw,
+		Tag,
 		TriangleAlert
 	} from 'lucide-svelte';
 	import { goto } from '$app/navigation';
 	import { resolve } from '$app/paths';
-	import { errorMessage, requestJson } from '$lib/requests';
+	import { errorMessage, RequestError, requestJson } from '$lib/requests';
 	import { useMobileDashboard } from '$lib/mobile/dashboard.svelte';
-	import type { BootstrapPreset, BootstrapProvider, BootstrapToolInfo } from '$lib/types';
+	import type {
+		BootstrapPreset,
+		BootstrapProvider,
+		BootstrapToolInfo,
+		RepoRefsResponse
+	} from '$lib/types';
 	import MBanner from '$lib/components/mobile/MBanner.svelte';
 	import MChip from '$lib/components/mobile/MChip.svelte';
+	import MConfirm from '$lib/components/mobile/MConfirm.svelte';
 	import MGroup from '$lib/components/mobile/MGroup.svelte';
 	import MNavBar from '$lib/components/mobile/MNavBar.svelte';
 	import MRow from '$lib/components/mobile/MRow.svelte';
 	import MNewWorkspaceSheet from '$lib/components/mobile/MNewWorkspaceSheet.svelte';
+	import MSearch from '$lib/components/mobile/MSearch.svelte';
 	import MSheet from '$lib/components/mobile/MSheet.svelte';
 
 	const dashboard = useMobileDashboard();
@@ -33,15 +42,26 @@
 	let presets = $state<BootstrapPreset[]>([]);
 	let loading = $state(true);
 	let error = $state('');
-	let busy = $state<'pull' | 'checkout' | null>(null);
-	let message = $state('');
-	let sheet = $state<'branch' | null>(null);
+	let busy = $state<'checkout' | null>(null);
+	let sheet = $state<'ref' | 'force' | null>(null);
 	/** The preset whose form is open in the New workspace sheet. */
 	let preset = $state<BootstrapPreset | null>(null);
 
-	const branches = $derived([
-		...new Set([...(info?.availableBranches ?? []), ...(info?.remoteBranches ?? [])])
-	]);
+	// Branches and tags for the ref sheet, read when it opens.
+	let refs = $state<{ branches: string[]; tags: string[] } | null>(null);
+	let refsError = $state('');
+	let refQuery = $state('');
+	let pendingRef = $state<{ branch?: string; tag?: string } | null>(null);
+	const REF_LIMIT = 60;
+	const filteredRefs = $derived.by(() => {
+		const needle = refQuery.trim().toLowerCase();
+		const match = (name: string) => !needle || name.toLowerCase().includes(needle);
+		return {
+			tags: (refs?.tags ?? []).filter(match).slice(0, REF_LIMIT),
+			branches: (refs?.branches ?? []).filter(match).slice(0, REF_LIMIT)
+		};
+	});
+	const currentRef = $derived(info?.currentBranch ?? info?.currentTag);
 
 	async function load() {
 		loading = true;
@@ -65,24 +85,26 @@
 		void load();
 	});
 
-	async function pull() {
-		busy = 'pull';
-		message = '';
+	/** Open the ref sheet and read the branches and tags of the bootstrap checkout. */
+	async function openRefs() {
+		sheet = 'ref';
+		refs = null;
+		refsError = '';
+		refQuery = '';
 		try {
-			const data = await requestJson<{ output?: string }>('/api/bootstrap/pull', {
-				method: 'POST'
-			});
-			message = data.output || 'Pull complete';
-			await load();
+			const data = await requestJson<RepoRefsResponse>('/api/bootstrap/branches');
+			refs = { branches: data.branches, tags: data.tags ?? [] };
 		} catch (cause) {
-			error = errorMessage(cause);
-		} finally {
-			busy = null;
+			refsError = errorMessage(cause);
 		}
 	}
 
-	async function checkout(branch: string) {
-		if (branch === info?.currentBranch) {
+	/** Check out a branch or tag; a dirty tree asks before a forced checkout. */
+	async function checkout(ref: { branch?: string; tag?: string }, force = false) {
+		const current =
+			(ref.branch && ref.branch === info?.currentBranch) ||
+			(ref.tag && !info?.currentBranch && ref.tag === info?.currentTag);
+		if (current) {
 			sheet = null;
 			return;
 		}
@@ -91,11 +113,18 @@
 			await requestJson('/api/bootstrap/checkout', {
 				method: 'POST',
 				headers: { 'Content-Type': 'application/json' },
-				body: JSON.stringify({ branch })
+				body: JSON.stringify({ ...ref, force })
 			});
 			sheet = null;
+			pendingRef = null;
+			dashboard.toast(`Checked out ${ref.branch ?? ref.tag}`);
 			await load();
 		} catch (cause) {
+			if (!force && cause instanceof RequestError && cause.status === 409) {
+				pendingRef = ref;
+				sheet = 'force';
+				return;
+			}
 			error = errorMessage(cause);
 			sheet = null;
 		} finally {
@@ -124,9 +153,7 @@
 	{#if info?.installed}
 		<div class="flex flex-wrap items-baseline gap-2">
 			<h2 class="font-mono text-[30px] font-bold">{info.version ?? 'unknown'}</h2>
-			{#if info.currentBranch}<MChip tone="border-m-brain/50 text-m-brain"
-					>{info.currentBranch}</MChip
-				>{/if}
+			{#if currentRef}<MChip tone="border-m-brain/50 text-m-brain">{currentRef}</MChip>{/if}
 		</div>
 	{:else if loading}
 		<p role="status" class="mt-2 text-[16px] text-m-dim">Reading the installation…</p>
@@ -145,36 +172,21 @@
 		onAction={() => void load()}
 	/>
 {/if}
-{#if message}
-	<MBanner
-		icon={Check}
-		tone="bg-m-run/15 text-m-run"
-		title="Pulled"
-		detail={message}
-		action="OK"
-		onAction={() => (message = '')}
-	/>
-{/if}
 
 {#if info?.installed}
 	<MGroup title="Source" footer={info.repoPath}>
 		<MRow
-			title="Branch"
-			subtitle={info.currentBranch ?? 'Detached'}
-			onclick={() => (sheet = 'branch')}
-			disabled={!branches.length || busy !== null}
+			title={info.currentBranch || !info.currentTag ? 'Branch' : 'Tag'}
+			subtitle={currentRef ?? 'Detached'}
+			onclick={() => void openRefs()}
+			disabled={busy !== null}
+			testid="bootstrap-ref"
 		>
 			{#snippet icon()}<GitBranch size={18} />{/snippet}
 			{#snippet trailing()}{#if busy === 'checkout'}<Loader2
 						size={18}
 						class="animate-spin text-m-frost"
 					/>{:else}<span class="shrink-0 text-[16px] text-m-frost">Change</span>{/if}{/snippet}
-		</MRow>
-		<MRow title="Pull latest" onclick={() => void pull()} disabled={busy !== null}>
-			{#snippet icon()}{#if busy === 'pull'}<Loader2
-						size={18}
-						class="animate-spin"
-					/>{:else}<Download size={18} />{/if}{/snippet}
 		</MRow>
 		{#if provider}
 			<MRow
@@ -213,24 +225,75 @@
 	</p>
 {/if}
 
-<MSheet open={sheet === 'branch'} title="Dev Bootstrap branch" onClose={() => (sheet = null)}>
-	<MGroup>
-		{#each branches as branch (branch)}
-			<MRow
-				title={branch}
-				mono
-				tone="bg-transparent text-m-glacier"
-				onclick={() => void checkout(branch)}
-				disabled={busy !== null}
+<MSheet
+	open={sheet === 'ref'}
+	title="Check out · Dev Bootstrap"
+	onClose={() => (sheet = null)}
+	testid="bootstrap-ref-sheet"
+>
+	<MSearch bind:value={refQuery} placeholder="Search branches and tags" />
+	{#if refsError}
+		<p role="alert" class="mx-5 mb-4 text-[15px] text-m-stop">{refsError}</p>
+	{:else if !refs}
+		<p role="status" class="py-6 text-center text-[15px] text-m-dim">Reading branches and tags…</p>
+	{:else}
+		{#if filteredRefs.branches.length}
+			<MGroup title="Branches">
+				{#each filteredRefs.branches as branch (branch)}
+					<MRow
+						title={branch}
+						mono
+						tone="bg-transparent text-m-glacier"
+						onclick={() => void checkout({ branch })}
+						disabled={busy !== null}
+					>
+						{#snippet icon()}<GitBranch size={16} />{/snippet}
+						{#snippet trailing()}{#if branch === info?.currentBranch}<Check
+									size={20}
+									class="shrink-0 text-m-frost"
+								/>{/if}{/snippet}
+					</MRow>
+				{/each}
+			</MGroup>
+		{/if}
+		{#if filteredRefs.tags.length}
+			<MGroup
+				title="Tags"
+				footer={refs.tags.length > REF_LIMIT ? 'Search to find older tags.' : undefined}
 			>
-				{#snippet icon()}<GitBranch size={16} />{/snippet}
-				{#snippet trailing()}{#if branch === info?.currentBranch}<Check
-							size={20}
-							class="shrink-0 text-m-frost"
-						/>{/if}{/snippet}
-			</MRow>
-		{/each}
-	</MGroup>
+				{#each filteredRefs.tags as tag (tag)}
+					<MRow
+						title={tag}
+						mono
+						tone="bg-transparent text-m-run"
+						onclick={() => void checkout({ tag })}
+						disabled={busy !== null}
+					>
+						{#snippet icon()}<Tag size={16} />{/snippet}
+						{#snippet trailing()}{#if !info?.currentBranch && tag === info?.currentTag}<Check
+									size={20}
+									class="shrink-0 text-m-frost"
+								/>{/if}{/snippet}
+					</MRow>
+				{/each}
+			</MGroup>
+		{/if}
+		{#if !filteredRefs.branches.length && !filteredRefs.tags.length}
+			<p class="py-6 text-center text-[15px] text-m-dim">Nothing matches.</p>
+		{/if}
+	{/if}
+</MSheet>
+
+<MSheet open={sheet === 'force'} title="Uncommitted changes" onClose={() => (sheet = null)}>
+	<MConfirm
+		title="The working tree has uncommitted changes"
+		body={`A forced checkout of ${pendingRef?.branch ?? pendingRef?.tag ?? ''} can discard them.`}
+		action="Force checkout"
+		tone="warn"
+		busy={busy === 'checkout'}
+		onConfirm={() => pendingRef && void checkout(pendingRef, true)}
+		onCancel={() => (sheet = null)}
+	/>
 </MSheet>
 
 <MNewWorkspaceSheet

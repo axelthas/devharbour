@@ -2284,7 +2284,7 @@
 				return `<div class="strip"><span class="who">${ic('gear')}Bootstrap <small>(Dev Bootstrap)</small></span>
     <span class="ver"><i>v</i>${ver}</span><span class="ref">${ic('branch')}${TOOL.ref}${ic('down')}</span>${api}
     <span class="btns">${legacy ? btn('New workspace', 'pri sm', '', 'play', 'disabled') : btn('New workspace', 'pri sm', 'solution', 'play')}${s === 'ready' ? nb(1) : ''}
-    ${btn('Run command', 'sec sm', '', 'term')}${btn('Pull', 'sec sm', '', 'pull')}${btn('Update', 'upd sm', legacy ? 'ready' : '', 'update')}${legacy ? nb(2) : ''}<span class="iconb">${ic('refresh')}</span></span></div>`;
+    ${btn('Run command', 'sec sm', '', 'term')}${btn('Update', 'upd sm', legacy ? 'ready' : '', 'update')}${legacy ? nb(2) : ''}<span class="iconb">${ic('refresh')}</span></span></div>`;
 			}
 			function workspaces(s) {
 				const row = (
@@ -2583,7 +2583,7 @@
     <div class="mhead"><div class="k">${ic('pkg')}Dev Bootstrap</div><h2>${legacy ? '26.0.41' : TOOL.version}<span class="mchip brain">${TOOL.ref}</span>${legacy ? `<span class="mchip warn">no API ${nb(1)}</span>` : `<span class="mchip ok">API v1${s === 'ready' ? nb(2) : ''}</span>`}</h2></div>
     ${legacy ? mban('warn', 'alert', 'Guided setup needs a newer Dev Bootstrap', 'This version has no <code>devbootstrap api</code>. Run a command still works.') : ''}
     ${mgrp('New workspace', mrow({ i: 'play', tone: 'pri', t: `Guided setup${s === 'ready' ? nb(1) : ''}`, s: 'Solution, version, projects and features', tr: chevron, bold: true, cls: legacy ? 'dis' : '', to: legacy ? '' : 'solution' }) + mrow({ i: 'term', t: 'Run a command', s: 'Presets and custom commands', tr: chevron }))}
-    ${mgrp('Source', mrow({ i: 'branch', t: 'Branch', s: TOOL.ref, tr: '<span class="lk">Change</span>' }) + mrow({ i: 'pull', t: 'Pull latest' }) + mrow({ i: 'update', tone: legacy ? 'warn' : '', t: `Update Dev Bootstrap${legacy ? nb(2) : ''}`, s: 'Runs the installer in a terminal', to: legacy ? 'ready' : '' }), '~/.devbootstrap')}`;
+    ${mgrp('Source', mrow({ i: 'branch', t: 'Branch', s: TOOL.ref, tr: '<span class="lk">Change</span>' }) + mrow({ i: 'update', tone: legacy ? 'warn' : '', t: `Update Dev Bootstrap${legacy ? nb(2) : ''}`, s: 'Runs the installer in a terminal', to: legacy ? 'ready' : '' }), '~/.devbootstrap')}`;
 			}
 			function workspacesRoot() {
 				const row = ([n, c, v, sol], cls = '') =>
@@ -2869,7 +2869,7 @@
 				],
 				ready: [
 					'New workspace starts guided setup. Run command keeps the existing presets and custom commands.',
-					'The API chip shows that <code>catalog</code> answered with schema 1. DevHarbour reads it when the strip loads and after Pull or Update.'
+					'The API chip shows that <code>catalog</code> answered with schema 1. DevHarbour reads it when the strip loads and after Update.'
 				],
 				solution: [
 					'The list is <code>catalog.solutions</code>. A new solution in Dev Bootstrap appears without a DevHarbour release.',

@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { page, userEvent } from 'vitest/browser';
 import { flushSync, mount, unmount } from 'svelte';
 import GitRefMenu from './GitRefMenu.svelte';
+import { BOOTSTRAP_REF_API } from '$lib/gitRefs';
 import type { RepoRefsResponse } from '$lib/types';
 
 const hoursAgo = (h: number) => new Date(Date.now() - h * 3600e3).toISOString();
@@ -45,9 +46,14 @@ const response: RepoRefsResponse = {
 const mounted: ReturnType<typeof mount>[] = [];
 const targets: HTMLElement[] = [];
 
-/** Mount the menu with a parent that owns `open`, as LocalWorkspaces does. */
-function fixture() {
-	vi.spyOn(globalThis, 'fetch').mockImplementation(async () => Response.json(response));
+/**
+ * Mount the menu with a parent that owns `open`, as LocalWorkspaces does.
+ * `bootstrap` mounts it with the Dev Bootstrap routes, as BootstrapStatus does.
+ */
+function fixture(bootstrap = false) {
+	const fetchSpy = vi
+		.spyOn(globalThis, 'fetch')
+		.mockImplementation(async () => Response.json(response));
 	const target = document.createElement('div');
 	target.style.cssText = 'padding: 16px; min-height: 520px';
 	document.body.append(target);
@@ -61,7 +67,7 @@ function fixture() {
 	const component = mount(GitRefMenu, {
 		target,
 		props: {
-			repoPath: '/workspaces/task/devharbour',
+			...(bootstrap ? { api: BOOTSTRAP_REF_API } : { repoPath: '/workspaces/task/devharbour' }),
 			currentBranch: 'main',
 			get open() {
 				return props.open;
@@ -74,7 +80,7 @@ function fixture() {
 	});
 	mounted.push(component);
 	flushSync();
-	return { onCheckout, outside, props };
+	return { fetchSpy, onCheckout, outside, props };
 }
 
 afterEach(async () => {
@@ -122,5 +128,14 @@ describe('Git ref menu', () => {
 		expect(props.open).toBe(true);
 		await userEvent.keyboard('{Escape}');
 		expect(props.open).toBe(false);
+	});
+
+	it('reads the Dev Bootstrap routes and has Fetch but no Pull', async () => {
+		const { fetchSpy } = fixture(true);
+		await page.getByRole('button', { name: 'main' }).click();
+		await expect.element(page.getByRole('option', { name: /v1\.1\.0/ })).toBeInTheDocument();
+		expect(String(fetchSpy.mock.calls[0][0])).toBe('/api/bootstrap/branches');
+		await expect.element(page.getByRole('button', { name: 'Fetch' })).toBeInTheDocument();
+		expect(page.getByRole('button', { name: /Pull/ }).elements()).toHaveLength(0);
 	});
 });
