@@ -38,9 +38,22 @@
 
 	interface Props {
 		onBootstrap?: () => void;
+		/** Hide the not-installed strip, for example while the first-workspace panel shows. */
+		hideInstallHint?: boolean;
+		/** Called when the install state of the tool is known or changes. */
+		onStatus?: (installed: boolean) => void;
 	}
 
-	let { onBootstrap }: Props = $props();
+	let { onBootstrap, hideInstallHint = false, onStatus }: Props = $props();
+
+	/** Open the install dialog from the parent. */
+	export function openInstall() {
+		installOpen = true;
+	}
+
+	$effect(() => {
+		if (info && !loading) onStatus?.(Boolean(info.installed));
+	});
 
 	let info = $state<BootstrapToolInfo | null>(null);
 	let provider = $state<BootstrapProvider | null>(null);
@@ -383,7 +396,7 @@
 			</div>
 		{/if}
 	</div>
-{:else if !loading && !statusError && !info?.installed}
+{:else if !loading && !statusError && !info?.installed && !hideInstallHint}
 	<div
 		class="rounded-xl border border-dashed border-[#d8dee9] bg-[#eceff4]/50 px-4 py-3 dark:border-[#4c566a] dark:bg-[#2e3440]/50"
 	>

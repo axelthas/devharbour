@@ -4,10 +4,23 @@ import { loadMergedWorkspaces, WORKSPACE_ROOT } from '$lib/server/workspaces';
 import { getActiveRuns, removeBootstrapRun } from '$lib/server/bootstrapRuns';
 import { getActiveBuilds, removeDevcontainerBuild } from '$lib/server/devcontainerBuilds';
 import { getActiveComposeRuns, removeComposeRun } from '$lib/server/composeRuns';
+import { createWorkspace, WorkspaceError } from '$lib/server/workspaceCreate';
 import type { RequestHandler } from './$types';
 
 export const GET: RequestHandler = async () => {
 	return json(await loadMergedWorkspaces());
+};
+
+/** Create an empty workspace folder with `name` below the workspace root. */
+export const POST: RequestHandler = async ({ request }) => {
+	try {
+		const body = await request.json().catch(() => ({}));
+		return json({ path: await createWorkspace(WORKSPACE_ROOT, body?.name) }, { status: 201 });
+	} catch (cause) {
+		if (cause instanceof WorkspaceError)
+			return json({ message: cause.message }, { status: cause.status });
+		throw cause;
+	}
 };
 
 export const DELETE: RequestHandler = async ({ request }) => {

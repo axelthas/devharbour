@@ -3,6 +3,7 @@
 	import { getContext, untrack, onMount } from 'svelte';
 	import { beforeNavigate } from '$app/navigation';
 	import { resolve } from '$app/paths';
+	import { page } from '$app/state';
 	import { ArrowLeft, Settings, Sun, Moon, RefreshCw } from 'lucide-svelte';
 	import puffin from '$lib/assets/favicon.svg';
 	import SettingsBanner from '$lib/settings/SettingsBanner.svelte';
@@ -31,7 +32,13 @@
 	let draft = $state<ManagedConfig | null>(
 		untrack(() => (settings.available ? structuredClone(settings.config) : null))
 	);
-	let section = $state('general');
+	// A link can open one section, for example ?section=host.
+	let section = $state(
+		untrack(() => {
+			const wanted = page.url.searchParams.get('section');
+			return SECTIONS.some((item) => item.id === wanted) ? (wanted as string) : 'general';
+		})
+	);
 	const layoutTheme = getContext<{ readonly dark: boolean } | undefined>('devharbour-theme');
 	let jsonShare = $state(40);
 	let splitArea = $state<HTMLDivElement>();

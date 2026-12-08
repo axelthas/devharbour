@@ -14,9 +14,11 @@
 		TriangleAlert,
 		FileText,
 		X,
-		Boxes
+		Boxes,
+		Check,
+		FolderPlus
 	} from 'lucide-svelte';
-	import { onDestroy, untrack } from 'svelte';
+	import { onDestroy, untrack, onMount } from 'svelte';
 	import { useNotices } from '$lib/notices.svelte';
 	import {
 		errorMessage,
@@ -28,6 +30,9 @@
 	import { SvelteMap, SvelteSet } from 'svelte/reactivity';
 	import { generateId } from '$lib/index';
 	import type { ContainerData, LocalWorkspaceData, RepositoryData } from '$lib/types';
+	import FirstWorkspace from './FirstWorkspace.svelte';
+	import NewWorkspaceForm from './NewWorkspaceForm.svelte';
+	import CloneRepositoryForm from './CloneRepositoryForm.svelte';
 	import BootstrapStatus from './BootstrapStatus.svelte';
 	import LogViewer from './LogViewer.svelte';
 	import ServiceButton from './ServiceButton.svelte';
@@ -71,6 +76,36 @@
 	}: Props = $props();
 
 	let workspaces = $state<LocalWorkspaceData[]>(untrack(() => workspacesProp));
+
+	// First workspace: the Dev Bootstrap strip, the create form and the setup-done line.
+	let bootstrapStrip = $state<ReturnType<typeof BootstrapStatus>>();
+	let bootstrapInstalled = $state<boolean | undefined>();
+	let creating = $state(false);
+	const SETUP_LINE_KEY = 'devharbour-setup-line';
+	let setupLineClosed = $state(true);
+	onMount(() => {
+		setupLineClosed = localStorage.getItem(SETUP_LINE_KEY) === 'closed';
+	});
+	/** The line shows on a new installation, until a devcontainer exists or it is closed. */
+	const setupLine = $derived(!setupLineClosed && containers.length === 0);
+	const nextStep = $derived(
+		workspaces.length === 0
+			? 'Next: start your first workspace.'
+			: workspaces.every((ws) => ws.repos.length === 0)
+				? 'Next: clone a repository into your workspace.'
+				: 'Next: select Build & Start on a repository.'
+	);
+	function closeSetupLine() {
+		setupLineClosed = true;
+		localStorage.setItem(SETUP_LINE_KEY, 'closed');
+	}
+	/** Show the new workspace expanded, so that its clone form is visible. */
+	async function workspaceCreated(path: string) {
+		creating = false;
+		await onRefreshWorkspaces();
+		const created = workspacesProp.find((ws) => ws.path === path);
+		if (created && !expanded.has(created.id)) toggleExpand(created.id);
+	}
 
 	// Keep in sync with parent (active-build auto-polling, etc.)
 	$effect(() => {
@@ -411,11 +446,23 @@
 		<span class="ml-1 text-sm font-medium text-[#4c566a] dark:text-[#d8dee9]/60"
 			>({workspaceRoot})</span
 		>
+		{#if workspaces.length > 0}
+			<button
+				type="button"
+				onclick={() => (creating = !creating)}
+				aria-expanded={creating}
+				class="ml-auto flex items-center gap-1.5 rounded-lg border border-[#d8dee9] bg-[#e5e9f0] px-2.5 py-1.5 text-xs font-medium text-[#5e81ac] transition-colors hover:bg-[#d8dee9] dark:border-[#4c566a] dark:bg-[#434c5e] dark:text-[#88c0d0] dark:hover:bg-[#4c566a]"
+			>
+				<FolderPlus size={12} />New workspace
+			</button>
+		{/if}
 		<button
 			onclick={refresh}
 			disabled={refreshing}
 			type="button"
-			class="ml-auto rounded p-1.5 text-[#4c566a] transition-colors hover:bg-[#e5e9f0] hover:text-[#2e3440] disabled:opacity-40 dark:text-[#d8dee9]/60 dark:hover:bg-[#4c566a] dark:hover:text-[#eceff4]"
+			class="{workspaces.length > 0
+				? ''
+				: 'ml-auto'} rounded p-1.5 text-[#4c566a] transition-colors hover:bg-[#e5e9f0] hover:text-[#2e3440] disabled:opacity-40 dark:text-[#d8dee9]/60 dark:hover:bg-[#4c566a] dark:hover:text-[#eceff4]"
 			aria-label="Refresh workspaces"
 		>
 			<RefreshCw size={15} class={refreshing ? 'animate-spin' : ''} />
@@ -424,14 +471,50 @@
 
 	<!-- Bootstrap tool info bar -->
 	<RequestError message={refreshError} onRetry={() => void refresh()} />
+	{#if setupLine}
+		<div
+			class="mb-4 flex items-center gap-2 rounded-lg border border-[#a3be8c]/50 bg-[#a3be8c]/10 px-3 py-2 text-sm text-[#2e3440] dark:text-[#eceff4]"
+			role="status"
+			data-testid="setup-done"
+		>
+			<Check size={15} class="shrink-0 text-[#a3be8c]" />
+			<span><strong>DevHarbour is set up.</strong> {nextStep}</span>
+			<button
+				type="button"
+				onclick={closeSetupLine}
+				class="ml-auto rounded p-1 text-[#4c566a] hover:bg-[#a3be8c]/20 dark:text-[#d8dee9]/70"
+				aria-label="Close"><X size={14} /></button
+			>
+		</div>
+	{/if}
 	<div class="mb-4">
-		<BootstrapStatus {onBootstrap} />
+		<BootstrapStatus
+			bind:this={bootstrapStrip}
+			{onBootstrap}
+			hideInstallHint={workspaces.length === 0}
+			onStatus={(installed) => (bootstrapInstalled = installed)}
+		/>
 	</div>
 
+	{#if creating && workspaces.length > 0}
+		<div
+			class="mb-4 rounded-xl border border-[#d8dee9] bg-white p-4 dark:border-[#4c566a] dark:bg-[#3b4252]"
+		>
+			<NewWorkspaceForm
+				{workspaceRoot}
+				onCreated={workspaceCreated}
+				onCancel={() => (creating = false)}
+			/>
+		</div>
+	{/if}
+
 	{#if workspaces.length === 0}
-		<p class="text-[#4c566a] italic dark:text-[#d8dee9]/60">
-			No workspaces found in {workspaceRoot}.
-		</p>
+		<FirstWorkspace
+			{workspaceRoot}
+			{bootstrapInstalled}
+			onCreated={workspaceCreated}
+			onInstallBootstrap={() => bootstrapStrip?.openInstall()}
+		/>
 	{:else}
 		<div
 			class="overflow-hidden rounded-xl border border-[#d8dee9] bg-white shadow-sm dark:border-[#4c566a] dark:bg-[#3b4252]"
@@ -595,6 +678,9 @@
 										onExit={() => onRerunExit(ws.id)}
 									/>
 								</div>
+							{/if}
+							{#if ws.repos.length === 0 && !ws.buildSession}
+								<CloneRepositoryForm workspacePath={ws.path} onCloned={onRefreshWorkspaces} />
 							{/if}
 							{#each ws.repos as repo (repo.path)}
 								{@const matchedContainer = findContainerForRepo(repo.path)}
