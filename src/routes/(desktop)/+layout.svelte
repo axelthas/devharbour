@@ -47,7 +47,7 @@
 	import { serviceActions, serviceGraphic } from '$lib/servicePresentation';
 	import BrainAccessButton from '$lib/components/BrainAccessButton.svelte';
 	import SettingsBanner from '$lib/settings/SettingsBanner.svelte';
-	import { untrack, type Snippet } from 'svelte';
+	import { untrack, type Snippet, setContext } from 'svelte';
 	import brandIcon from '$lib/assets/favicon.svg';
 	import { SvelteMap, SvelteSet } from 'svelte/reactivity';
 	import type {
@@ -126,6 +126,12 @@
 	let containers = $state<ContainerData[]>(untrack(() => data.containers));
 	let workspaces = $state<LocalWorkspaceData[]>(untrack(() => data.workspaces));
 	let dark = $state(true);
+	// Settings in the main area follows the theme of this layout.
+	setContext('devharbour-theme', {
+		get dark() {
+			return dark;
+		}
+	});
 	provideNotices();
 	const dock = new AppDock();
 	const selected = $derived(dockService(page.params.serviceRef, page.params.port));
@@ -141,6 +147,7 @@
 	const localTerminalRoute = $derived(page.route.id === '/(desktop)/apps/devharbour/terminal');
 	const activityRoute = $derived(page.route.id === '/(desktop)/apps/devharbour/activity');
 	const agentRoute = $derived(page.route.id === '/(desktop)/apps/devharbour/agent');
+	const settingsRoute = $derived(page.route.id === '/(desktop)/apps/devharbour/settings');
 	let agentOpened = $state(false);
 	$effect(() => {
 		if (agentRoute) agentOpened = true;
@@ -150,6 +157,7 @@
 			terminalRoute ||
 			localTerminalRoute ||
 			activityRoute ||
+			settingsRoute ||
 			agentRoute ||
 			editorRoute ||
 			containerVscodeDevRoute
@@ -970,7 +978,7 @@
 </script>
 
 <div class={dark ? 'dark' : ''}>
-	{#if !activityRoute}{@render children()}{/if}
+	{#if !activityRoute && !settingsRoute}{@render children()}{/if}
 	<div
 		class="flex h-dvh flex-col overflow-hidden bg-[#eceff4] font-sans text-[#2e3440] dark:bg-[#2e3440] dark:text-[#d8dee9]"
 	>
@@ -1264,6 +1272,12 @@
 							<h1 class="font-semibold">Agent</h1>
 							<p class="text-xs opacity-70">OpenCode in this instance</p>
 						</div>
+					{:else if settingsRoute}
+						<Settings size={19} />
+						<div class="min-w-0">
+							<h1 class="font-semibold">Settings</h1>
+							<p class="text-xs opacity-70">Configure this DevHarbour</p>
+						</div>
 					{:else if activityRoute}
 						<ListChecks size={19} />
 						<div class="min-w-0">
@@ -1411,8 +1425,9 @@
 							title="Phone layout"><Smartphone size={18} /></a
 						><!-- eslint-enable svelte/no-navigation-without-resolve -->
 						<a
-							href={resolve('/settings')}
-							class="dock-action"
+							href={resolve('/apps/devharbour/settings')}
+							class="dock-action {settingsRoute ? 'bg-[#d8dee9] dark:bg-[#434c5e]' : ''}"
+							aria-current={settingsRoute ? 'page' : undefined}
 							aria-label="Settings"
 							title="Settings"><Settings size={18} /></a
 						>
@@ -1672,7 +1687,9 @@
 										onSetActive={(id) => (activeTerminalId = id)}
 									/>
 								</div>
-								{#if activityRoute}<div class="pointer-events-auto absolute inset-0">
+								{#if activityRoute || settingsRoute}<div
+										class="pointer-events-auto absolute inset-0"
+									>
 										{@render children()}
 									</div>{/if}
 								{#if agentRoute || agentOpened}<div

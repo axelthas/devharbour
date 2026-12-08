@@ -153,6 +153,87 @@ test('password rotation uses a private new file and keeps the previous file', (t
 	assert.equal(statSync(path).mode & 0o777, 0o600);
 	assert.equal(readFileSync(join(f.dir, 'password'), 'utf8'), sentinel);
 });
+/** Record the current configuration as the applied one, as a successful start does. */
+function markDeployed(f) {
+	const code = `import sys
+from pathlib import Path
+sys.path.insert(0,'scripts')
+import devharbour as d
+path=Path(sys.argv[1]); config=d.read_json(path); settings=d.normalized(config,path.parent)
+d.atomic_json(path.with_name(path.name+'.state.json'),{'schemaVersion':1,'fingerprint':d.desired_fingerprint(config,settings),'containerId':'abc','appliedAt':1,'deployment':{},'inputDigests':{}})`;
+	const result = spawnSync('python3', ['-c', code, f.path], { cwd: root, encoding: 'utf8' });
+	assert.equal(result.status, 0, result.stderr);
+}
+test('a save reports which changes apply live and which need recreation', (t) => {
+	const f = fixture(t);
+	markDeployed(f);
+	const before = read(f);
+	const live = structuredClone(before.config);
+	live.settings['host-name'] = 'harbour';
+	live.restartPolicy = 'unless-stopped';
+	const saved = request(f, { operation: 'save', revision: before.revision, config: live });
+	assert.equal(saved.ok, true);
+	assert.deepEqual(saved.data.liveChanges, ['host-name', 'restartPolicy']);
+	assert.equal(saved.data.liveOnly, true);
+	assert.equal(saved.data.pending, true);
+	const applied = request(f, {
+		operation: 'mark-applied',
+		revision: saved.data.revision,
+		previous: before.config
+	});
+	assert.equal(applied.ok, true);
+	assert.equal(applied.data.pending, false);
+	const state = JSON.parse(readFileSync(f.path + '.state.json', 'utf8'));
+	assert.equal(state.containerId, 'abc');
+	assert.equal(state.deployment['host-name'], 'harbour');
+
+	const mixed = structuredClone(applied.data.config);
+	mixed.settings['host-name'] = 'other';
+	mixed.settings.port = 3010;
+	const second = request(f, { operation: 'save', revision: applied.data.revision, config: mixed });
+	assert.deepEqual(second.data.liveChanges, ['host-name']);
+	assert.equal(second.data.liveOnly, false);
+	const refused = request(f, {
+		operation: 'mark-applied',
+		revision: second.data.revision,
+		previous: applied.data.config
+	});
+	assert.equal(refused.ok, false);
+	assert.equal(refused.status, 409);
+	assert.equal(read(f).pending, true);
+});
+test('applied state does not advance from a configuration that was not the applied one', (t) => {
+	const f = fixture(t);
+	markDeployed(f);
+	const before = read(f);
+	const pending = structuredClone(before.config);
+	pending.settings.port = 3010;
+	const first = request(f, { operation: 'save', revision: before.revision, config: pending });
+	const live = structuredClone(first.data.config);
+	live.settings['host-name'] = 'harbour';
+	const second = request(f, { operation: 'save', revision: first.data.revision, config: live });
+	assert.equal(second.data.liveOnly, true);
+	const result = request(f, {
+		operation: 'mark-applied',
+		revision: second.data.revision,
+		previous: first.data.config
+	});
+	assert.equal(result.ok, true);
+	assert.equal(result.data.pending, true, 'the pending port change must stay pending');
+});
+test('every setting has a section, one apply policy and a real explanation', (t) => {
+	const data = read(fixture(t));
+	const sections = new Set(['general', 'access', 'tailscale', 'host', 'env', 'ai', 'version']);
+	for (const [key, definition] of Object.entries(data.schema.properties.settings.properties)) {
+		assert.ok(sections.has(definition['x-section']), key + ' has no known section');
+		assert.ok(['live', 'recreate'].includes(definition['x-apply']), key + ' has no apply policy');
+		assert.ok(
+			definition.title && definition.description.length >= 40,
+			key + ' lacks an explanation'
+		);
+		assert.doesNotMatch(definition.description, /Managed launcher setting/);
+	}
+});
 test('env updates preserve comments and existing secrets through copy-on-write', (t) => {
 	const f = fixture(t);
 	const before = read(f);

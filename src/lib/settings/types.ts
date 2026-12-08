@@ -30,44 +30,72 @@ export interface SettingsSnapshot {
 	applyCommand: string;
 	environment: { name: string; secret: boolean; set: boolean; value?: string }[];
 	environmentEditable: boolean;
+	/** Keys of the last save that DevHarbour applied at once. */
+	liveApplied?: string[];
+	/** Set when a saved live change could not be applied to the running instance. */
+	liveError?: string;
 }
 export type SettingsResult = SettingsSnapshot | { available: false; message: string };
+/** How a changed setting reaches the running instance. */
+export const APPLY_POLICIES = {
+	live: { label: 'Live', effect: 'Applies at once. Nothing restarts.' },
+	recreate: {
+		label: 'Recreate',
+		effect:
+			'Replaces the DevHarbour container and keeps its volumes. Your devcontainers keep running. You sign in again.'
+	}
+} as const;
+export type ApplyPolicy = keyof typeof APPLY_POLICIES;
+
+/** The apply policy of a changed key. Restart policy and source are not schema settings. */
+export function applyPolicy(
+	key: string,
+	definitions: Record<string, SettingDefinition>
+): ApplyPolicy {
+	if (key === 'restartPolicy') return 'live';
+	return definitions[key]?.['x-apply'] === 'live' ? 'live' : 'recreate';
+}
+
 export const SECTIONS = [
 	{
 		id: 'general',
 		title: 'General',
-		description: 'Name this host and choose the DevHarbour image.'
+		description: 'How this DevHarbour identifies itself and when it runs.'
 	},
 	{
 		id: 'access',
 		title: 'Access',
-		description: 'Localhost by default. Remote access is always an explicit choice.'
+		description: 'Who can open DevHarbour in a browser, and how.'
+	},
+	{
+		id: 'tailscale',
+		title: 'Tailscale',
+		description: 'Private HTTPS access to DevHarbour and your services from your own devices.'
 	},
 	{
 		id: 'host',
-		title: 'Host and SSH',
-		description: 'Paths and identity belong to the Docker host, not your browser.'
+		title: 'Workspace and SSH',
+		description: 'Where your repositories are on the host, and how DevHarbour reaches Git servers.'
 	},
 	{
 		id: 'env',
 		title: 'Devcontainers',
-		description:
-			'Environment values for managed builds. Existing containers need an explicit rebuild.'
+		description: 'Values and tools for the devcontainers that DevHarbour builds.'
 	},
 	{
 		id: 'ai',
 		title: 'AI and MCP',
-		description: 'OpenChamber is the AI web interface. MCP agents need individual container grants.'
+		description: 'The AI web interface and the access of AI agents to your containers.'
 	},
 	{
-		id: 'bootstrap',
-		title: 'Bootstrap',
-		description: 'Startup tools and VS Code connection settings.'
+		id: 'version',
+		title: 'Version',
+		description: 'Which DevHarbour runs: a published image or a build from source.'
 	},
 	{
 		id: 'file',
 		title: 'Config file',
-		description: 'One host configuration, shared by the CLI and this page.'
+		description: 'One host file holds every setting. The devharbour command reads the same file.'
 	}
 ] as const;
 

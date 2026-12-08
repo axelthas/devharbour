@@ -19,6 +19,13 @@ async function freePort() {
 	await new Promise((resolve) => probe.close(resolve));
 	return port;
 }
+/** Open the Access section, which holds the web port and the login password. */
+async function openAccess(page) {
+	await page
+		.getByRole('navigation', { name: 'Settings sections' })
+		.getByRole('button', { name: 'Access', exact: true })
+		.click();
+}
 /** Run one self-contained acceptance sequence and clean up only its fixtures. */
 async function main() {
 	const dir = await mkdtemp(join(tmpdir(), 'devharbour-settings-browser-'));
@@ -100,27 +107,45 @@ async function main() {
 		await page.goto(origin + '/settings');
 		await page.getByLabel('Password', { exact: true }).fill(password);
 		await page.getByRole('button', { name: 'Sign in', exact: true }).click();
-		await page.waitForURL(origin + '/settings');
+		// A desktop browser gets Settings in the main area of the desktop layout.
+		await page.waitForURL(origin + '/apps/devharbour/settings');
+		await page.getByRole('link', { name: 'Settings', exact: true }).waitFor();
+		assert.equal(
+			await page.getByRole('link', { name: 'Settings', exact: true }).getAttribute('aria-current'),
+			'page'
+		);
+		await openAccess(page);
 		await page.getByLabel('DevHarbour web port', { exact: true }).waitFor();
+		// Every setting shows exactly one apply-policy pill.
+		const pills = await page.evaluate(() =>
+			[...document.querySelectorAll('.field')].map(
+				(field) => field.querySelectorAll('.pill').length
+			)
+		);
+		assert.ok(
+			pills.length > 0 && pills.every((count) => count === 1),
+			'a setting lacks its one pill'
+		);
 		assert.ok(!(await page.content()).includes('redaction-fixture-12345'));
 		await page.setViewportSize({ width: 1920, height: 1080 });
 		const geometry = await page.evaluate(() => ({
 			layout: document.querySelector('.layout').getBoundingClientRect().width,
 			mirror: document.querySelector('#settings-json-preview').getBoundingClientRect().width
 		}));
-		assert.ok(geometry.layout > 1800, 'Settings remains width-capped');
-		assert.ok(geometry.mirror > 500, 'JSON column does not share remaining width');
+		assert.ok(geometry.layout > 1300, 'Settings does not fill the main area');
+		assert.ok(geometry.mirror > 350, 'JSON column does not share remaining width');
 		const separator = page.getByRole('separator', { name: 'Resize settings and JSON' });
 		await separator.focus();
 		await page.keyboard.press('ArrowLeft');
 		assert.equal(await separator.getAttribute('aria-valuenow'), '45');
 		const stale = await context.newPage();
 		await stale.goto(origin + '/settings');
+		await openAccess(stale);
 		await stale.getByLabel('DevHarbour web port', { exact: true }).waitFor();
 		await page.getByLabel('DevHarbour web port', { exact: true }).fill('3010');
 		await page.getByRole('button', { name: 'Save only', exact: true }).click();
 		await page.getByRole('dialog').getByRole('button', { name: 'Save only' }).click();
-		await page.getByText('Saved. Review and recreate', { exact: false }).waitFor();
+		await page.getByText('Saved. Recreate DevHarbour', { exact: false }).waitFor();
 		assert.equal(JSON.parse(await readFile(configPath, 'utf8')).settings.port, 3010);
 		await page.locator('#access-mode').selectOption('custom');
 		await page.getByRole('button', { name: 'Save only', exact: true }).click();
@@ -175,7 +200,19 @@ async function main() {
 			'new-fixture-password-12345'
 		);
 		assert.equal((await readFile(join(dir, 'password'), 'utf8')).trim(), password);
-		await page.getByRole('button', { name: 'Reload Settings', exact: true }).click();
+		// The new password is active at once, and this session stays signed in.
+		await page.getByText('The new password is active.', { exact: false }).waitFor();
+		const anonymous = await browser.newContext();
+		const login = await anonymous.newPage();
+		await login.goto(origin + '/login');
+		await login.getByLabel('Password', { exact: true }).fill(password);
+		await login.getByRole('button', { name: 'Sign in', exact: true }).click();
+		await login.getByText('Invalid password', { exact: true }).waitFor();
+		await login.getByLabel('Password', { exact: true }).fill('new-fixture-password-12345');
+		await login.getByRole('button', { name: 'Sign in', exact: true }).click();
+		await login.waitForURL(origin + '/');
+		await anonymous.close();
+		await page.getByRole('button', { name: 'Reload Settings from the host', exact: true }).click();
 		await page.getByLabel('DevHarbour web port', { exact: true }).waitFor();
 		assert.equal(
 			await page.getByLabel('DevHarbour web port', { exact: true }).inputValue(),
@@ -215,7 +252,26 @@ async function main() {
 			0
 		);
 
+		// A live setting applies at once and leaves nothing pending.
+		await page.getByRole('button', { name: 'Reload Settings from the host', exact: true }).click();
+		await page
+			.getByRole('navigation', { name: 'Settings sections' })
+			.getByRole('button', { name: 'General', exact: true })
+			.click();
+		await page.getByLabel('Host label', { exact: true }).fill('fixture-harbour');
+		await page.getByRole('button', { name: 'Apply now', exact: true }).click();
+		await page.getByText('Applied. Nothing restarted.', { exact: true }).waitFor();
+		assert.equal(
+			await page.getByText('Saved changes are waiting to apply', { exact: true }).count(),
+			0
+		);
+		assert.equal(
+			JSON.parse(await readFile(configPath, 'utf8')).settings['host-name'],
+			'fixture-harbour'
+		);
+
 		await page.goto(origin + '/');
+		await page.getByText('fixture-harbour', { exact: false }).first().waitFor();
 		await page.getByRole('link', { name: 'Settings', exact: true }).waitFor();
 		const header = await page.evaluate(() => {
 			const logo = document.querySelector('.dashboard-header-grid img').getBoundingClientRect();
@@ -239,7 +295,11 @@ async function main() {
 			await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth),
 			'narrow desktop header overflows'
 		);
+		// The phone layout keeps Settings as a page of its own.
+		await page.goto(origin + '/interface?use=mobile');
 		await page.goto(origin + '/settings');
+		await page.waitForURL(origin + '/settings');
+		await openAccess(page);
 		await page.getByLabel('DevHarbour web port', { exact: true }).waitFor();
 		await page.setViewportSize({ width: 390, height: 844 });
 		assert.ok(
@@ -252,7 +312,7 @@ async function main() {
 		);
 		assert.deepEqual(problems, []);
 		console.log(
-			'PASS: production auth/origin checks, full-width header and Settings split, keyboard resizing, save/stale editors, secret rotation/redaction, persistent progress and narrow layouts.'
+			'PASS: production auth/origin checks, Settings in the main area, one pill per setting, keyboard resizing, save/stale editors, live password and host label, redaction, persistent progress and narrow layouts.'
 		);
 	} finally {
 		await browser?.close();

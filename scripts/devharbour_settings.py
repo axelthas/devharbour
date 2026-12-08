@@ -246,6 +246,40 @@ def advance_applied(path, before, after):
     cli.atomic_json(state_path, state)
 
 
+def changed_keys(before, after):
+    """Name the settings that differ between two configurations."""
+    keys = {key for key in set(before['settings']) | set(after['settings'])
+            if before['settings'].get(key) != after['settings'].get(key)}
+    if before['restartPolicy'] != after['restartPolicy']:
+        keys.add('restartPolicy')
+    if before.get('source') != after.get('source'):
+        keys.add('source')
+    return keys
+
+
+def is_live(key):
+    """Report whether a changed key applies without recreation."""
+    return key == 'restartPolicy' or PROPERTIES.get(key, {}).get('x-apply') == 'live'
+
+
+def mark_applied(path, config, payload):
+    """Advance last-applied state after the server applied live changes.
+
+    The caller supplies the configuration before its save. The state advances
+    only when that configuration was the applied one and every difference to
+    the saved configuration has the Live policy.
+    """
+    previous = payload.get('previous')
+    if not isinstance(previous, dict):
+        raise SettingsError('The previous configuration is required.')
+    validate(previous)
+    cli.validate_types(previous['settings'])
+    changed = changed_keys(previous, config)
+    if not changed or not all(is_live(key) for key in changed):
+        raise SettingsError('Only live changes apply without recreation.', 409)
+    advance_applied(path, previous, config)
+
+
 def apply_review(path, config, payload):
     """Validate a candidate without saving it and bind a short-lived review token."""
     import devharbour_apply as apply
@@ -331,7 +365,7 @@ def main():
     if not isinstance(payload, dict):
         raise SettingsError('A JSON object is required.')
     operation = payload.get('operation', 'read')
-    if operation not in {'read', 'save', 'environment', 'password', 'apply-review', 'apply-queue', 'apply-status'}:
+    if operation not in {'read', 'save', 'environment', 'password', 'mark-applied', 'apply-review', 'apply-queue', 'apply-status'}:
         raise SettingsError('Unknown Settings operation.')
     # Fail if the mount is absent. Do not create a new private config accidentally.
     if not path.is_file():
@@ -352,7 +386,16 @@ def main():
             if payload.get('revision') != revision(path, config):
                 raise SettingsError('Settings changed on the host. Reload before saving.', 409)
             if operation == 'save':
+                before = config
                 config = save_config(path, config, payload)
+                changed = changed_keys(before, config)
+                result = snapshot(path, config)
+                result['liveChanges'] = sorted(key for key in changed if is_live(key))
+                result['liveOnly'] = bool(changed) and len(result['liveChanges']) == len(changed)
+                print(json.dumps({'ok': True, 'data': result}))
+                return
+            if operation == 'mark-applied':
+                mark_applied(path, config, payload)
             else:
                 before = config
                 config = replace_private_input(path, config, payload, operation == 'password')

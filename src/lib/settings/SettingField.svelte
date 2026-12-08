@@ -1,5 +1,6 @@
 <script lang="ts">
 	/** A typed shared-schema field. Blank means unset, not a hidden default. */
+	import ApplyPill from './ApplyPill.svelte';
 	import type { SettingDefinition, SettingValue } from './types';
 	interface Props {
 		name: string;
@@ -22,7 +23,7 @@
 	<div class="description">
 		<div class="label-row">
 			<label for={'setting-' + name}>{definition.title}</label>
-			<span class="badge">Recreate</span>
+			<ApplyPill policy={definition['x-apply']} />
 		</div>
 		<p>{definition.description}</p>
 		<small
@@ -70,7 +71,7 @@
 			/>
 		{/if}
 		<div class="field-footer">
-			<code>--{name}</code>
+			<code>{name}</code>
 			{#if present}<button type="button" onclick={() => onchange(undefined)}
 					>Use default / unset</button
 				>{:else}<span>Not saved (default applies)</span>{/if}
@@ -100,14 +101,6 @@
 	}
 	label {
 		font-weight: 600;
-	}
-	.badge {
-		border: 1px solid #ebcb8b66;
-		border-radius: 1rem;
-		padding: 0.12rem 0.5rem;
-		font-size: 0.75rem;
-		color: var(--settings-warn);
-		background: #ebcb8b11;
 	}
 	p {
 		margin: 0.35rem 0;
