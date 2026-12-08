@@ -74,7 +74,6 @@ def quickstart(cli, config, args):
     settings.setdefault('bind-address', '127.0.0.1')
     settings.setdefault('host-name', socket.gethostname())
     settings.setdefault('ai-state-volume', cli.resource_names(config)[2])
-    args.plan_approved = True
     if 'password-file' in settings:
         return None
     # Nobody knows this password. The setup link replaces it.

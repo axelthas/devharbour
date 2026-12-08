@@ -140,7 +140,7 @@
 		</div>
 		{#if operation?.phase === 'failed'}<p class="recovery">
 				No automatic rollback was attempted. Use <code
-					>{snapshot?.applyCommand ?? initial?.applyCommand ?? 'devharbour apply'}</code
+					>{snapshot?.applyCommand ?? initial?.applyCommand ?? 'devharbour restart'}</code
 				>
 				and <code>devharbour logs</code> on the host. Inspect the current instance before retrying.
 			</p>{/if}

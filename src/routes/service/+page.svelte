@@ -183,8 +183,8 @@
 		<div class="panel">
 			<p class="message">{unavailableMessage}</p>
 			<p class="hint">
-				For an unlisted web port, set --gateway-ports CONTAINER_PORT:http (or :https). After
-				correcting the configuration, reopen the service from the dashboard.
+				For an unlisted web port, add CONTAINER_PORT:http (or :https) to Gateway port rules in
+				Settings, Access. After correcting the configuration, reopen the service from the dashboard.
 			</p>
 			{#if viewer.directUrl}
 				<a

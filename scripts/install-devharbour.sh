@@ -22,9 +22,8 @@ import urllib.error
 import urllib.parse
 import urllib.request
 import subprocess
-import venv
 
-FILES = ('devharbour.schema.json', 'devharbour_schema.py', 'devharbour_quickstart.py', 'devharbour_settings.py', 'devharbour.py', 'devharbour_ui.py', 'devharbour_source.py', 'devharbour_env.py', 'devharbour_banner.py', 'requirements-cli.txt', 'run-dashboard.sh')
+FILES = ('devharbour.schema.json', 'devharbour_schema.py', 'devharbour_quickstart.py', 'devharbour_settings.py', 'devharbour.py', 'devharbour_source.py', 'devharbour_env.py', 'devharbour_banner.py', 'run-dashboard.sh')
 MARKER = '# devharbour-managed-command-v1'
 REPO_SLUG = 'axelthas/devharbour'
 REPO_NAME = REPO_SLUG.rsplit('/', 1)[1]
@@ -99,31 +98,6 @@ def source_metadata(args, identity):
     return {'repository': REPOSITORY, 'revision': identity, 'ref': args.ref}
 
 
-def python_environment(args, runtime):
-    """Install pinned terminal libraries in our own versioned virtual environment only."""
-    identity = hashlib.sha256((runtime / 'requirements-cli.txt').read_bytes()).hexdigest()[:16] + '-' + sys.implementation.cache_tag
-    destination = args.data_dir / ('venv-' + identity)
-    if destination.is_symlink():
-        raise InstallError('Refusing symlink Python environment')
-    python = destination / 'bin/python'
-    if not python.exists():
-        try:
-            venv.EnvBuilder(with_pip=True).create(destination)
-            destination.chmod(0o700)
-        except (OSError, subprocess.SubprocessError) as error:
-            raise InstallError('Create the Python virtual environment: check venv and pip (some Linux distributions require python3-venv).') from error
-    check = subprocess.run([str(python), '-c', 'import questionary,prompt_toolkit,wcwidth'], capture_output=True)
-    marker = destination / '.devharbour-requirements'
-    if check.returncode or not marker.exists() or marker.read_text() != identity:
-        print('Installing menu dependencies in a private Python environment...', flush=True)
-        try:
-            subprocess.run([str(python), '-m', 'pip', 'install', '--require-virtualenv', '--disable-pip-version-check', '-r', str(runtime / 'requirements-cli.txt')], check=True)
-        except (OSError, subprocess.SubprocessError) as error:
-            raise InstallError('Install the Python menu dependencies: check the pip output above.') from error
-        marker.write_text(identity)
-    return python
-
-
 def environment_file(args, runtime):
     """Create the default devcontainer environment file once; never overwrite it."""
     if args.no_env_file:
@@ -179,7 +153,8 @@ def install(args):
         with os.fdopen(fd_metadata, 'w') as output:
             output.write(json.dumps(metadata, indent=2) + '\n')
         os.replace(temp_metadata, runtime / 'SOURCE.json')
-        python = python_environment(args, runtime)
+        # The command uses the standard library only, so it runs with this Python.
+        python = Path(sys.executable).absolute()
         env_path, env_created = environment_file(args, runtime)
         fd, temporary = tempfile.mkstemp(prefix='.devharbour-', dir=args.bin_dir)
         try:
@@ -200,7 +175,7 @@ def install(args):
     print('Source checkout: cloned on demand if a local build is selected')
     if env_path:
         print('Devcontainer environment:', env_path, '(created with defaults and a generated OPENCODE_PASSWORD)' if env_created else '(existing file kept unchanged)')
-    print('Run devharbour for localhost startup; use devharbour setup for advanced settings. Existing configuration and containers were not changed.')
+    print('Run devharbour to start. It asks no question, and it prints the address and a link that sets your password. Existing configuration and containers were not changed.')
 
 
 def main():

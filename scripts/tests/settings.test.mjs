@@ -285,7 +285,7 @@ test('refuses the host CLI lock without losing data', async (t) => {
 });
 test('new CLI lifecycle verbs parse and use the shared setting definitions', () => {
 	const code =
-		"import sys;sys.path.insert(0,'scripts');import devharbour as d;from devharbour_schema import PROPERTIES;assert set(PROPERTIES)==d.STRINGS|d.NUMBERS|d.BOOLEANS|{'env-file'};[d.parser().parse_args([c]) for c in ['start','restart','open','setup','apply']];print('ok')";
+		"import sys;sys.path.insert(0,'scripts');import devharbour as d;from devharbour_schema import PROPERTIES;assert set(PROPERTIES)==d.STRINGS|d.NUMBERS|d.BOOLEANS|{'env-file'};[d.parser().parse_args([c]) for c in ['start','restart','open','use','reset-password','apply']];print('ok')";
 	const result = spawnSync('python3', ['-c', code], { cwd: root, encoding: 'utf8' });
 	assert.equal(result.status, 0, result.stderr);
 	assert.equal(result.stdout.trim(), 'ok');

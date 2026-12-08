@@ -107,8 +107,13 @@ elif a[0]=='info' and os.environ.get('FAIL_DOCKER'): sys.exit(1)
 		env,
 		flags,
 		identity,
+		// The command has no setting flags. A test passes settings as flag-style
+		// arguments; the fixture writes them to the configuration file and runs the
+		// command with the remaining arguments. `configure` writes the file only.
 		exec(args = [], extra = {}) {
-			return spawnSync('python3', [cli, ...flags, ...args], {
+			const rest = writeSettings(config, args);
+			if (rest[0] === 'configure') return { status: 0, stdout: '', stderr: '' };
+			return spawnSync('python3', [cli, ...flags, ...rest], {
 				env: { ...env, ...extra },
 				encoding: 'utf8',
 				detached: true,
@@ -134,6 +139,50 @@ elif a[0]=='info' and os.environ.get('FAIL_DOCKER'): sys.exit(1)
 	};
 }
 
+const schema = JSON.parse(readFileSync(join(root, 'scripts/devharbour.schema.json'), 'utf8'))
+	.properties.settings.properties;
+const COMMAND_OPTIONS = new Set([
+	'--non-interactive',
+	'--replace',
+	'--adopt',
+	'--allow-exposure',
+	'--rebuild'
+]);
+
+const SETTING_OPTIONS = new Set(['--instance-name', '--restart-policy', '--clear']);
+
+// Move flag-style settings into the configuration file and return the other arguments.
+function writeSettings(path, args) {
+	const rest = [];
+	if (
+		!args.some((arg) => arg.startsWith('--') && (schema[arg.slice(2)] || SETTING_OPTIONS.has(arg)))
+	)
+		return args;
+	const value = existsSync(path)
+		? JSON.parse(readFileSync(path, 'utf8'))
+		: { schemaVersion: 1, instanceName: 'devharbour', restartPolicy: 'always', settings: {} };
+	let changed = false;
+	let envFiles;
+	for (let i = 0; i < args.length; i++) {
+		const arg = args[i];
+		const key = arg.startsWith('--') ? arg.slice(2) : undefined;
+		if (!key || COMMAND_OPTIONS.has(arg)) rest.push(arg);
+		else if (arg === '--branch' || arg === '--config') rest.push(arg, args[++i]);
+		else if (key === 'instance-name') ((value.instanceName = args[++i]), (changed = true));
+		else if (key === 'restart-policy') ((value.restartPolicy = args[++i]), (changed = true));
+		else if (key === 'clear') (delete value.settings[args[++i]], (changed = true));
+		else if (key === 'env-file') (envFiles ??= []).push(args[++i]);
+		else if (schema[key]?.type === 'boolean') ((value.settings[key] = true), (changed = true));
+		else if (schema[key]?.type === 'integer')
+			((value.settings[key] = Number(args[++i])), (changed = true));
+		else if (schema[key]) ((value.settings[key] = args[++i]), (changed = true));
+		else rest.push(arg);
+	}
+	if (envFiles) ((value.settings['env-file'] = envFiles), (changed = true));
+	if (changed) writeFileSync(path, JSON.stringify(value), { mode: 0o600 });
+	return rest;
+}
+
 // Assert command status with diagnostics only on failure.
 function ok(result) {
 	assert.equal(result.status, 0, result.stdout + '\n' + result.stderr);
@@ -153,34 +202,6 @@ test('help and version require neither config nor Docker', (t) => {
 	assert.equal(existsSync(f.config), false);
 	assert.deepEqual(f.calls(), []);
 });
-test('missing unattended settings fail without a config or Docker calls', (t) => {
-	const f = fixture(t);
-	fails(f.exec(['configure']), /Missing required/);
-	assert.equal(existsSync(f.config), false);
-	assert.deepEqual(f.calls(), []);
-});
-test('configure persists explicit typed inputs without Docker or secret values', (t) => {
-	const f = fixture(t);
-	base(f);
-	const c = f.read();
-	assert.equal(c.schemaVersion, 1);
-	assert.equal(c.instanceName, 'devharbour');
-	assert.equal(c.settings['host-uid'], 2345);
-	assert.equal(c.settings['password-file'], f.password);
-	assert.equal(readFileSync(f.config, 'utf8').includes(secret), false);
-	assert.deepEqual(f.calls(), []);
-	assert.equal(statSync(f.config).mode & 0o777, 0o600);
-});
-test('updates retain unspecified settings and clear optional booleans', (t) => {
-	const f = fixture(t);
-	base(f);
-	ok(f.exec(['configure', '--bootstrap', '--port', '3010']));
-	assert.equal(f.read().settings.bootstrap, true);
-	assert.equal(f.read().settings.port, 3010);
-	ok(f.exec(['configure', '--clear', 'bootstrap']));
-	assert.equal('bootstrap' in f.read().settings, false);
-	assert.equal(f.read().settings.port, 3010);
-});
 for (const [name, change] of [
 	['unknown key', (c) => (c.settings.typo = true)],
 	['wrong boolean type', (c) => (c.settings.bootstrap = 'yes')],
@@ -198,14 +219,14 @@ for (const [name, change] of [
 		change(c);
 		f.save(c);
 		const before = readFileSync(f.config, 'utf8');
-		assert.notEqual(f.exec(['configure']).status, 0);
+		assert.notEqual(f.exec([]).status, 0);
 		assert.equal(readFileSync(f.config, 'utf8'), before);
-		assert.deepEqual(f.calls(), []);
+		assert.ok(!f.calls().some((a) => a[0] === 'run'));
 	});
 test('malformed JSON fails without echoing contents', (t) => {
 	const f = fixture(t);
 	writeFileSync(f.config, '{' + secret, { mode: 0o600 });
-	const r = f.exec(['configure']);
+	const r = f.exec(['status']);
 	fails(r, /Invalid JSON/);
 	assert.equal((r.stdout + r.stderr).includes(secret), false);
 });
@@ -213,43 +234,33 @@ test('insecure config permissions and symlinks are rejected', (t) => {
 	const f = fixture(t);
 	base(f);
 	chmodSync(f.config, 0o644);
-	fails(f.exec(['configure']), /0600/);
+	fails(f.exec(['status']), /0600/);
 	rmSync(f.config);
 	symlinkSync(f.password, f.config);
-	fails(f.exec(['configure']), /0600/);
+	fails(f.exec(['status']), /0600/);
 });
 test('password files must be private, regular and nonempty', (t) => {
 	const f = fixture(t);
 	chmodSync(f.password, 0o644);
-	fails(f.exec(['configure', ...f.identity]), /0600/);
+	fails(f.exec(f.identity), /0600/);
 	chmodSync(f.password, 0o600);
 	writeFileSync(f.password, '');
-	fails(f.exec(['configure', ...f.identity]), /empty/);
-	assert.equal(existsSync(f.config), false);
+	fails(f.exec([]), /empty/);
+	assert.ok(!f.calls().some((a) => a[0] === 'run'));
 });
-test('relative env and secret paths resolve against config directory', (t) => {
-	const f = fixture(t);
-	writeFileSync(join(f.dir, 'runtime.env'), 'SAFE=value\n');
-	ok(
-		f.exec(['configure', ...f.identity, '--password-file', 'password', '--env-file', 'runtime.env'])
-	);
-	assert.equal(f.read().settings['password-file'], 'password');
-	assert.equal(f.read().settings['env-file'][0], 'runtime.env');
-	assert.deepEqual(f.calls(), []);
-});
-test('missing env file fails before changing config', (t) => {
+test('a missing env file fails before a container starts', (t) => {
 	const f = fixture(t);
 	base(f);
-	const before = readFileSync(f.config, 'utf8');
-	fails(f.exec(['configure', '--env-file', 'missing.env']), /readable regular file/);
-	assert.equal(readFileSync(f.config, 'utf8'), before);
+	fails(f.exec(['--env-file', 'missing.env']), /readable regular file/);
+	assert.ok(!f.calls().some((a) => a[0] === 'run'));
 });
 test('remote access requires explicit approval in unattended mode', (t) => {
 	const f = fixture(t);
 	base(f);
-	fails(f.exec(['configure', '--bind-address', '0.0.0.0']), /Not approved/);
-	assert.equal(f.read().settings['bind-address'], undefined);
-	ok(f.exec(['configure', '--bind-address', '0.0.0.0', '--allow-exposure']));
+	fails(f.exec(['--bind-address', '0.0.0.0']), /Not approved/);
+	assert.ok(!f.calls().some((a) => a[0] === 'run'));
+	ok(f.exec(['--allow-exposure']));
+	assert.ok(f.calls().some((a) => a[0] === 'run'));
 });
 test('first run creates one detached owned instance and verifies application and Docker separately', (t) => {
 	const f = fixture(t);
@@ -409,17 +420,49 @@ test('stale agent on a reused instance fails, empty agent is distinct', (t) => {
 });
 test('Docker failure occurs before a first config save', (t) => {
 	const f = fixture(t);
-	fails(f.exec(f.identity, { FAIL_DOCKER: '1' }), /Command failed/);
+	fails(f.exec([], { FAIL_DOCKER: '1' }), /Command failed/);
 	assert.equal(existsSync(f.config), false);
 });
-test('management commands never modify config and reject setting arguments', (t) => {
+test('management commands never modify config, and the command has no setting options', (t) => {
 	const f = fixture(t);
 	ok(f.exec(f.identity));
 	const before = readFileSync(f.config, 'utf8');
 	ok(f.exec(['status']));
 	ok(f.exec(['logs']));
-	fails(f.exec(['status', '--port', '3010']), /do not update/);
+	fails(f.exec(['status', '--replace']), /changes nothing/);
+	for (const args of [
+		['status', '--port', '3010'],
+		['configure'],
+		['setup'],
+		['build'],
+		['--image-source', 'build'],
+		['start', 'v1']
+	]) {
+		const r = spawnSync('python3', [cli, '--config', f.config, ...args], {
+			env: f.env,
+			encoding: 'utf8'
+		});
+		assert.notEqual(r.status, 0, args.join(' '));
+	}
 	assert.equal(readFileSync(f.config, 'utf8'), before);
+});
+test('use selects a published version or a source branch', (t) => {
+	const f = fixture(t);
+	base(f);
+	const program = `import importlib.util,sys,json\nfrom pathlib import Path\nspec=importlib.util.spec_from_file_location('cli',sys.argv[1]);c=importlib.util.module_from_spec(spec);spec.loader.exec_module(c)\ndef use(config,*a):\n args=c.parser().parse_args(['use',*a]);c.select_version(config,args);return config\nbase=lambda: {'settings':{}}\nassert use(base(),'v1.4.2')['settings']['image']=='ghcr.io/axelthas/devharbour:v1.4.2'\nassert use(base(),'registry.example/x/y:1')['settings']['image']=='registry.example/x/y:1'\nbuilt=use(base(),'--branch','feat/x');assert built['source']=={'mode':'build','ref':'feat/x'}\nback=use(built,'latest');assert back['source']=={'mode':'published'} and back['settings']['image'].endswith(':latest')\nfor bad in ([],['v1','--branch','main'],['--branch','--x'],['a b'],['-x']):\n try:\n  use(base(),*bad)\n except (c.CliError,Exception) as e:\n  assert not isinstance(e,AssertionError)\n else:\n  raise AssertionError(bad)\n`;
+	ok(spawnSync('python3', ['-c', program, cli], { env: f.env, encoding: 'utf8' }));
+});
+test('restart applies saved settings that wait for recreation', (t) => {
+	const f = fixture(t);
+	ok(f.exec(f.identity));
+	fails(f.exec(['restart']), /Not approved/);
+	ok(f.exec(['restart', '--replace']));
+	assert.ok(f.calls().some((a) => a[0] === 'restart'));
+	assert.equal(f.calls().filter((a) => a[0] === 'run').length, 1);
+	fails(f.exec(['restart', '--port', '3010']), /Not approved/);
+	ok(f.exec(['restart', '--replace']));
+	assert.equal(f.calls().filter((a) => a[0] === 'run').length, 2);
+	assert.match(f.exec(['status']).stdout, /match this deployment/);
 });
 test('installer supports paths with spaces, repeated installation and command independence', (t) => {
 	const f = fixture(t);
@@ -465,12 +508,6 @@ test('installer refuses unrelated executables and symlinks', (t) => {
 	symlinkSync(f.password, destination);
 	assert.notEqual(spawnSync('bash', args, { env: f.env }).status, 0);
 });
-test('build mode requires an explicit source checkout', (t) => {
-	const f = fixture(t);
-	fails(f.exec(['build', ...f.identity]), /source-checkout/);
-	assert.equal(existsSync(f.config), false);
-});
-
 test('replacement refuses a volume used by another container before stopping anything', (t) => {
 	const f = fixture(t);
 	ok(f.exec(f.identity));
@@ -484,12 +521,12 @@ test('replacement refuses a volume used by another container before stopping any
 test('null config is rejected, not silently replaced', (t) => {
 	const f = fixture(t);
 	f.save(null);
-	fails(f.exec(['configure', ...f.identity]), /null/);
+	fails(f.exec(['status']), /null/);
 	assert.equal(f.read(), null);
 });
 test('argument errors do not echo credential values', (t) => {
 	const f = fixture(t);
-	const r = f.exec(['configure', '--password', secret]);
+	const r = f.exec(['status', '--password', secret]);
 	fails(r, /Invalid command arguments/);
 	assert.equal((r.stdout + r.stderr).includes(secret), false);
 });
@@ -500,7 +537,7 @@ test('a held configuration lock refuses a concurrent update', async (t) => {
 		'python3',
 		[
 			'-c',
-			`import fcntl,sys,time\nf=open(sys.argv[1],'w'); fcntl.flock(f,fcntl.LOCK_EX); print('locked',flush=True); time.sleep(15)`,
+			`import fcntl,os,sys,time\nf=os.fdopen(os.open(sys.argv[1],os.O_RDWR|os.O_CREAT,0o600),'w'); fcntl.flock(f,fcntl.LOCK_EX); print('locked',flush=True); time.sleep(15)`,
 			f.config + '.lock'
 		],
 		{ env: f.env }
@@ -510,18 +547,10 @@ test('a held configuration lock refuses a concurrent update', async (t) => {
 		child.stdout.once('data', resolve);
 		child.once('error', reject);
 	});
-	fails(f.exec(['configure', '--port', '3010']), /Another devharbour/);
-	assert.equal(f.read().settings.port, undefined);
+	fails(f.exec(['status']), /Another devharbour/);
 	child.kill();
 });
 
-test('clearing Brain removes options that would implicitly enable it again', (t) => {
-	const f = fixture(t);
-	base(f);
-	ok(f.exec(['configure', '--brain-port', '3111']));
-	ok(f.exec(['configure', '--clear', 'brain']));
-	assert.equal(f.read().settings['brain-port'], undefined);
-});
 test('explicit false does not silently enable a feature through a dependent option', (t) => {
 	const f = fixture(t);
 	base(f);
@@ -529,7 +558,8 @@ test('explicit false does not silently enable a feature through a dependent opti
 	c.settings.brain = false;
 	c.settings['brain-port'] = 3111;
 	f.save(c);
-	fails(f.exec(['configure']), /brain=false conflicts/);
+	fails(f.exec([]), /brain=false conflicts/);
+	assert.ok(!f.calls().some((a) => a[0] === 'run'));
 });
 test('atomic write failure preserves the previous configuration and removes temporary files', (t) => {
 	const f = fixture(t);
@@ -543,7 +573,7 @@ test('default download installation uses a pinned archive without running Git', 
 	const f = fixture(t);
 	const bin = join(f.dir, 'download-bin');
 	const data = join(f.dir, 'download-data');
-	const program = `import io,json,sys,tarfile,urllib.request\nfrom pathlib import Path\nroot=Path(sys.argv[1]); revision='a'*40; archive=io.BytesIO()\nwith tarfile.open(fileobj=archive,mode='w:gz') as t:\n for name in ['devharbour.schema.json','devharbour_schema.py','devharbour_quickstart.py','devharbour_settings.py','devharbour.py','devharbour_ui.py','devharbour_source.py','devharbour_env.py','devharbour_banner.py','requirements-cli.txt','run-dashboard.sh']:\n  body=(root/'scripts'/name).read_bytes();info=tarfile.TarInfo('devharbour-'+revision+'/scripts/'+name); info.size=len(body);t.addfile(info,io.BytesIO(body))\n defbody=b'not extracted'; info=tarfile.TarInfo('../../escape');info.size=len(defbody);t.addfile(info,io.BytesIO(defbody))\ncalls=[]\ndef fetch(request,**kwargs):\n url=request.full_url if hasattr(request,'full_url') else request;calls.append(url)\n return io.BytesIO(json.dumps({'sha':revision}).encode() if '/commits/' in url else archive.getvalue())\nurllib.request.urlopen=fetch\nsource=(root/'scripts/install-devharbour.sh').read_text().split("<<'PY'\\n",1)[1].rsplit('\\nPY',1)[0]\nsys.argv=['installer','--no-env-file','--bin-dir',sys.argv[2],'--data-dir',sys.argv[3],'--ref','feature/test']\ndefinitions=source.split('\\ntry:\\n    main()',1)[0]\nscope={}\nexec(compile(definitions,'installer','exec'),scope)\n# This test covers archive installation; do not install menu libraries from PyPI.\nscope['python_environment']=lambda args,runtime: Path(sys.executable)\ndef disallow_subprocess(*args,**kwargs):\n raise AssertionError('Default installation must not invoke Git or Docker')\nscope['subprocess'].run=disallow_subprocess\nscope['main']()\nassert calls==['https://api.github.com/repos/axelthas/devharbour/commits/feature%2Ftest', 'https://codeload.github.com/axelthas/devharbour/tar.gz/'+revision]\n`;
+	const program = `import io,json,sys,tarfile,urllib.request\nfrom pathlib import Path\nroot=Path(sys.argv[1]); revision='a'*40; archive=io.BytesIO()\nwith tarfile.open(fileobj=archive,mode='w:gz') as t:\n for name in ['devharbour.schema.json','devharbour_schema.py','devharbour_quickstart.py','devharbour_settings.py','devharbour.py','devharbour_source.py','devharbour_env.py','devharbour_banner.py','run-dashboard.sh']:\n  body=(root/'scripts'/name).read_bytes();info=tarfile.TarInfo('devharbour-'+revision+'/scripts/'+name); info.size=len(body);t.addfile(info,io.BytesIO(body))\n defbody=b'not extracted'; info=tarfile.TarInfo('../../escape');info.size=len(defbody);t.addfile(info,io.BytesIO(defbody))\ncalls=[]\ndef fetch(request,**kwargs):\n url=request.full_url if hasattr(request,'full_url') else request;calls.append(url)\n return io.BytesIO(json.dumps({'sha':revision}).encode() if '/commits/' in url else archive.getvalue())\nurllib.request.urlopen=fetch\nsource=(root/'scripts/install-devharbour.sh').read_text().split("<<'PY'\\n",1)[1].rsplit('\\nPY',1)[0]\nsys.argv=['installer','--no-env-file','--bin-dir',sys.argv[2],'--data-dir',sys.argv[3],'--ref','feature/test']\ndefinitions=source.split('\\ntry:\\n    main()',1)[0]\nscope={}\nexec(compile(definitions,'installer','exec'),scope)\n# This test covers archive installation; do not install menu libraries from PyPI.\nscope['python_environment']=lambda args,runtime: Path(sys.executable)\ndef disallow_subprocess(*args,**kwargs):\n raise AssertionError('Default installation must not invoke Git or Docker')\nscope['subprocess'].run=disallow_subprocess\nscope['main']()\nassert calls==['https://api.github.com/repos/axelthas/devharbour/commits/feature%2Ftest', 'https://codeload.github.com/axelthas/devharbour/tar.gz/'+revision]\n`;
 	ok(spawnSync('python3', ['-c', program, root, bin, data], { env: f.env, encoding: 'utf8' }));
 	const r = spawnSync(join(bin, 'devharbour'), ['--version'], { env: f.env, encoding: 'utf8' });
 	ok(r);
@@ -565,31 +595,6 @@ test('managed launch explicitly pins the application port after env files', (t) 
 	assert.ok(launch.indexOf('PORT=3000') > launch.indexOf('--env-file'));
 });
 
-test('advanced Tailscale and Brain settings validate without enabling services in configure mode', (t) => {
-	const f = fixture(t);
-	ok(
-		f.exec([
-			'configure',
-			...f.identity,
-			'--tailscale-socket',
-			'/var/run/tailscale/tailscaled.sock',
-			'--origin',
-			'https://node.example.ts.net',
-			'--brain-funnel',
-			'--allow-exposure'
-		])
-	);
-	assert.equal(f.read().settings['brain-funnel'], true);
-	assert.deepEqual(f.calls(), []);
-	ok(f.exec(['configure', '--clear', 'tailscale-socket']));
-	assert.equal(f.read().settings['brain-funnel'], undefined);
-});
-test('checkout builds delegate to the explicit source launcher without managed arguments', (t) => {
-	const f = fixture(t);
-	const program = `import importlib.util,sys\nfrom pathlib import Path\nspec=importlib.util.spec_from_file_location('cli',sys.argv[1]); c=importlib.util.module_from_spec(spec); spec.loader.exec_module(c)\nconfig={'schemaVersion':1,'instanceName':'fixture','restartPolicy':'always','settings':{'source-checkout':sys.argv[2]}}\ns=c.normalized(config,Path(sys.argv[2]),True);a=c.launch_argv(config,s,'0'*64,'0'*64,True)\nassert a[1]==str(Path(sys.argv[2])/'scripts/run-dashboard.sh')\nassert '--build' in a and '--image' not in a and '--managed-name' not in a\nassert s['port']==3001\n`;
-	ok(spawnSync('python3', ['-c', program, cli, root], { env: f.env, encoding: 'utf8' }));
-	assert.deepEqual(f.calls(), []);
-});
 test('configuration paths are literal data, not shell expressions', (t) => {
 	const f = fixture(t);
 	const workspace = join(f.dir, '$(touch never-execute)');
@@ -601,7 +606,7 @@ test('configuration paths are literal data, not shell expressions', (t) => {
 
 // Run the Python wizard in isolation, replacing only its terminal input boundary.
 function wizardProbe(f, body) {
-	const setup = `import importlib.util,json,sys\nfrom pathlib import Path\nspec=importlib.util.spec_from_file_location('cli',sys.argv[1]); c=importlib.util.module_from_spec(spec);spec.loader.exec_module(c)\npath=Path(sys.argv[2]); config=c.read_json(path); args=c.parser().parse_args(['configure','--config',str(path)])\nprompts=[]\ndef defaults(message,default=None,secret=False):\n prompts.append((message,default));return default\nc.ask=defaults\n`;
+	const setup = `import importlib.util,json,sys\nfrom pathlib import Path\nspec=importlib.util.spec_from_file_location('cli',sys.argv[1]); c=importlib.util.module_from_spec(spec);spec.loader.exec_module(c)\npath=Path(sys.argv[2]); config=c.read_json(path); args=c.parser().parse_args(['--config',str(path)])\nprompts=[]\ndef defaults(message,default=None,secret=False):\n prompts.append((message,default));return default\nc.ask=defaults\n`;
 	return spawnSync('python3', ['-c', setup + body, cli, f.config], {
 		env: f.env,
 		encoding: 'utf8',
@@ -671,33 +676,10 @@ test('a disposable real OpenSSH agent is discoverable even with protected proces
 	);
 });
 
-test('schema 1 accepts additive source metadata and preserves existing settings', (t) => {
-	const f = fixture(t);
-	base(f);
-	ok(f.exec(['configure', '--image-source', 'build', '--source-ref', 'main']));
-	assert.equal(f.read().source.mode, 'build');
-	assert.equal(f.read().source.ref, 'main');
-	assert.equal(f.read().settings['host-user'], 'operator');
-	assert.deepEqual(f.calls(), []);
-});
-test('managed build options cannot silently override an explicit image argument', (t) => {
-	const f = fixture(t);
-	fails(
-		f.exec(['configure', ...f.identity, '--image-source', 'build', '--image', 'custom:tag']),
-		/cannot be combined/
-	);
-	assert.equal(existsSync(f.config), false);
-});
-test('save-only managed build never clones source or touches Docker', (t) => {
-	const f = fixture(t);
-	ok(f.exec(['configure', ...f.identity, '--image-source', 'build', '--source-ref', 'main']));
-	assert.equal(f.read().source.ref, 'main');
-	assert.deepEqual(f.calls(), []);
-});
 test('source image preparation occurs before instance replacement', (t) => {
 	const f = fixture(t);
 	base(f);
-	const program = `import importlib.util,sys\nfrom pathlib import Path\nspec=importlib.util.spec_from_file_location('cli',sys.argv[1]);c=importlib.util.module_from_spec(spec);sys.modules['cli']=c;spec.loader.exec_module(c)\nimport devharbour_source as source\ncalls=[]\ndef build(*args,**kwargs):\n calls.append('build');raise source.SourceError('fixture build failed')\nsource.prepare_image=build\nc.ensure_instance=lambda *a: calls.append('container-lifecycle')\nsys.argv=['devharbour','--config',sys.argv[2],'--non-interactive','--image-source','build','--source-ref','main']\ntry:c.main();raise AssertionError('failure expected')\nexcept source.SourceError:pass\nassert calls==['build']\n`;
+	const program = `import importlib.util,sys\nfrom pathlib import Path\nspec=importlib.util.spec_from_file_location('cli',sys.argv[1]);c=importlib.util.module_from_spec(spec);sys.modules['cli']=c;spec.loader.exec_module(c)\nimport devharbour_source as source\ncalls=[]\ndef build(*args,**kwargs):\n calls.append('build');raise source.SourceError('fixture build failed')\nsource.prepare_image=build\nc.ensure_instance=lambda *a: calls.append('container-lifecycle')\nsys.argv=['devharbour','use','--branch','main','--config',sys.argv[2],'--non-interactive']\ntry:c.main();raise AssertionError('failure expected')\nexcept source.SourceError:pass\nassert calls==['build']\n`;
 	ok(spawnSync('python3', ['-c', program, cli, f.config], { env: f.env, encoding: 'utf8' }));
 	assert.equal(
 		f.calls().some((a) => a[0] === 'stop' || a[0] === 'rm'),
@@ -708,19 +690,8 @@ test('source image preparation occurs before instance replacement', (t) => {
 test('rebuild requires local build mode instead of silently doing nothing', (t) => {
 	const f = fixture(t);
 	base(f);
-	fails(f.exec(['configure', '--rebuild']), /requires managed local build/);
+	fails(f.exec(['--rebuild']), /requires a local build/);
 });
-test('switching local build back to published mode restores the registry image default', (t) => {
-	const f = fixture(t);
-	base(f);
-	const c = f.read();
-	c.source = { mode: 'build', ref: 'main' };
-	c.settings.image = 'sha256:' + 'a'.repeat(64);
-	f.save(c);
-	ok(f.exec(['configure', '--image-source', 'published']));
-	assert.equal(f.read().settings.image, 'ghcr.io/axelthas/devharbour:latest');
-});
-
 test('installer creates a private devcontainer env file once and never overwrites it', (t) => {
 	const f = fixture(t);
 	const config = join(f.dir, 'config');
@@ -751,52 +722,13 @@ test('installer creates a private devcontainer env file once and never overwrite
 	assert.equal(readFileSync(path, 'utf8'), 'CUSTOM=1\n');
 	assert.match(again.stdout, /existing file kept/);
 });
-test('new unattended setups pass the default env file when it exists next to the config', (t) => {
-	const f = fixture(t);
-	writeFileSync(join(f.dir, 'devcontainer.env'), 'TERN_USE_CCACHE=1\n', { mode: 0o600 });
-	ok(f.exec(['configure', ...f.identity]));
-	assert.deepEqual(f.read().settings['env-file'], [join(f.dir, 'devcontainer.env')]);
-});
-
-test('legacy default is retained until explicit save-only migration', (t) => {
+test('legacy and default names keep their volume names', (t) => {
 	const f = fixture(t);
 	base(f);
-	const legacy = f.read();
-	legacy.instanceName = 'devcontainer-dashboard';
-	f.save(legacy);
-	ok(f.exec(['configure']));
-	assert.equal(f.read().instanceName, 'devcontainer-dashboard');
-	ok(f.exec(['configure', '--instance-name', 'devharbour']));
-	assert.deepEqual(f.read(), { ...legacy, instanceName: 'devharbour' });
-	assert.deepEqual(f.calls(), []);
-});
-
-test('legacy migration cannot be combined with run or management commands', (t) => {
-	const f = fixture(t);
-	base(f);
-	const legacy = f.read();
-	legacy.instanceName = 'devcontainer-dashboard';
-	f.save(legacy);
-	const before = readFileSync(f.config, 'utf8');
-	for (const command of ['run', 'status', 'logs', 'stop', 'build'])
-		fails(f.exec([command, '--instance-name', 'devharbour']), /instanceName is immutable/);
-	assert.equal(readFileSync(f.config, 'utf8'), before);
-	assert.deepEqual(f.calls(), []);
-});
-
-test('custom names are immutable and legacy volume mappings stay compatible', (t) => {
-	const f = fixture(t);
-	base(f);
-	fails(f.exec(['configure', '--instance-name', 'other']), /instanceName is immutable/);
 	ok(
 		wizardProbe(
 			f,
 			`expected=('dashboard_data','ddash_zsh_data','dashboard_ai')\nfor name in ('devharbour','devcontainer-dashboard'):\n config['instanceName']=name\n assert c.resource_names(config)==expected\nconfig['instanceName']='separate'\nassert c.resource_names(config)==('separate-data','separate-history','separate-ai')\n`
 		)
 	);
-	const custom = f.read();
-	custom.instanceName = 'separate';
-	f.save(custom);
-	fails(f.exec(['configure', '--instance-name', 'devharbour']), /instanceName is immutable/);
-	assert.equal(f.read().instanceName, 'separate');
 });

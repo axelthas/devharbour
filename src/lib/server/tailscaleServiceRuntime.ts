@@ -208,7 +208,7 @@ export function serviceBinding(
 	if (!allowWildcardBindings && entries.some((entry) => ['0.0.0.0', '::'].includes(entry.HostIp))) {
 		throw serviceError(
 			'wildcard-binding-disabled',
-			'Wildcard service binding refused; enable --tailscale-allow-wildcard-bindings or publish on loopback'
+			'Wildcard service binding refused; turn on Allow services on all interfaces in Settings, Tailscale, or publish on loopback'
 		);
 	}
 	if (!entries.some((entry) => ['127.0.0.1', '0.0.0.0'].includes(entry.HostIp))) {

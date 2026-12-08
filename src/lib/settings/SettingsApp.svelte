@@ -388,8 +388,8 @@
 					<p>{current.message}</p>
 					<p>
 						Settings are temporarily locked while applying. If no operation is active and the config
-						mount is absent, reinstall the updated host CLI, then review <code
-							>devharbour apply</code
+						mount is absent, install the current devharbour command on the host, then run <code
+							>devharbour restart</code
 						> to add the private config-directory mount.
 					</p>
 				</div>
@@ -449,11 +449,13 @@ devharbour restart
 devharbour status
 devharbour logs
 devharbour open
-devharbour apply
-devharbour setup</pre>
+devharbour use &lt;version&gt;
+devharbour use --branch &lt;ref&gt;
+devharbour reset-password</pre>
 						<p>
-							Restart keeps the current deployment. Apply reviews saved settings and replaces only
-							the owned instance when required.
+							The command controls DevHarbour and selects its version. It has no setting options:
+							change settings here or in the file. Restart applies saved settings and replaces the
+							container only when a Recreate setting changed.
 						</p>
 					</details>
 				{:else}

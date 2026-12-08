@@ -141,8 +141,8 @@
 							</p>
 						{:else}
 							<p>
-								The MCP endpoint runs locally. Add --brain-funnel to your Tailscale launch command
-								to publish it and show its URL here.
+								The MCP endpoint runs locally. Turn on Public MCP access in Settings, AI and MCP, to
+								publish it and show its URL here.
 							</p>
 						{/if}
 						<p class="flex flex-wrap gap-1">

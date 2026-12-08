@@ -23,7 +23,7 @@ export async function settingsOperation<T = SettingsSnapshot>(
 	const config = process.env.DEVHARBOUR_CONFIG;
 	if (!config || !config.startsWith('/'))
 		throw new SettingsError(
-			'Settings need a managed config mount. Recreate DevHarbour with the updated host CLI.',
+			'Settings need a managed config mount. Install the current devharbour command on the host, then run devharbour restart.',
 			409
 		);
 	const input = JSON.stringify(payload);

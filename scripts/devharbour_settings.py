@@ -51,8 +51,7 @@ def bounded_read(path):
 def document(path):
     """Load the saved document using the same shape checks as the CLI."""
     bounded_read(path)
-    args = cli.parser().parse_args(['configure', '--config', str(path), '--non-interactive'])
-    _, config = cli.merge_config(path, args)
+    _, config = cli.load_config(path)
     validate(config)
     return config
 
@@ -117,7 +116,7 @@ def snapshot(path, config):
             'appliedAt': state.get('appliedAt') if type(state.get('appliedAt')) is int else None,
             'appliedUrl': address(applied) if isinstance(applied, dict) and applied else None,
             'environment': variables, 'environmentEditable': env_path is not None,
-            'applyCommand': 'devharbour --config ' + shlex.quote(str(path)) + ' apply'}
+            'applyCommand': 'devharbour --config ' + shlex.quote(str(path)) + ' restart'}
 
 
 def validate_deployment(config, path):
@@ -144,10 +143,10 @@ def save_config(path, old, payload, publish=True):
     config = copy.deepcopy(config)
     validate(config)
     if config['instanceName'] != old['instanceName']:
-        raise SettingsError('Instance name is immutable. Use the host CLI for legacy migration.')
+        raise SettingsError('Instance name is immutable in Settings. Edit the configuration file on the host to migrate a legacy name.')
     for key, definition in PROPERTIES.items():
         if definition.get('x-web-editable') is False and config['settings'].get(key) != old['settings'].get(key):
-            raise SettingsError('Use the dedicated control or host CLI for ' + key)
+            raise SettingsError('Use the dedicated control or the configuration file for ' + key)
     before_source = old.get('source', {})
     source = config.get('source', {})
     if any(source.get(k) != before_source.get(k) for k in ('checkout', 'revision')):
@@ -346,7 +345,7 @@ def apply_queue(path, config, payload):
     result = cli.run(argv, capture=True, check=False)
     if result.returncode:
         apply.advance(path, identifier, 'failed')
-        raise SettingsError('Settings were saved, but the independent worker could not start. Use host devharbour apply.', 409)
+        raise SettingsError('Settings were saved, but the independent worker could not start. Run devharbour restart on the host.', 409)
     return {'operation': apply.public(record)}
 
 
@@ -369,7 +368,7 @@ def main():
         raise SettingsError('Unknown Settings operation.')
     # Fail if the mount is absent. Do not create a new private config accidentally.
     if not path.is_file():
-        raise SettingsError('Managed configuration is unavailable. Recreate with the updated host CLI.', 409)
+        raise SettingsError('Managed configuration is unavailable. Install the current devharbour command on the host, then run devharbour restart.', 409)
     if operation == 'apply-status':
         import devharbour_apply as apply
         print(json.dumps({'ok': True, 'data': {'operation': apply.public(apply.status(path))}}))
