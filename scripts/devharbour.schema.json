@@ -187,7 +187,7 @@
 				"host-name": {
 					"type": "string",
 					"title": "Host label",
-					"description": "The name in the header and the browser tab. Use it to tell two DevHarbour hosts apart.",
+					"description": "The name of this host in the phone layout. Use it to tell two DevHarbour hosts apart.",
 					"x-section": "general",
 					"x-apply": "live",
 					"minLength": 1,

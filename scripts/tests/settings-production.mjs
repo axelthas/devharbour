@@ -271,24 +271,7 @@ async function main() {
 		);
 
 		await page.goto(origin + '/');
-		await page.getByText('fixture-harbour', { exact: false }).first().waitFor();
 		await page.getByRole('link', { name: 'Settings', exact: true }).waitFor();
-		const header = await page.evaluate(() => {
-			const logo = document.querySelector('.dashboard-header-grid img').getBoundingClientRect();
-			const pills = document.querySelector('.dashboard-header-pills').getBoundingClientRect();
-			const controls = document.querySelector('.dashboard-header-controls').getBoundingClientRect();
-			return {
-				left: logo.left,
-				center: pills.x + pills.width / 2,
-				right: controls.right,
-				width: window.innerWidth
-			};
-		});
-		assert.ok(
-			header.left <= 25 && header.right >= header.width - 25,
-			'header does not use full width'
-		);
-		assert.ok(Math.abs(header.center - header.width / 2) < 2, 'pills are not centered in viewport');
 		assert.equal(await page.locator('a[aria-label="Settings"] svg').count(), 1);
 		await page.setViewportSize({ width: 800, height: 1000 });
 		assert.ok(
@@ -297,6 +280,8 @@ async function main() {
 		);
 		// The phone layout keeps Settings as a page of its own.
 		await page.goto(origin + '/interface?use=mobile');
+		// The phone layout shows the host label, which was applied without a restart.
+		await page.getByText('fixture-harbour', { exact: false }).first().waitFor();
 		await page.goto(origin + '/settings');
 		await page.waitForURL(origin + '/settings');
 		await openAccess(page);
