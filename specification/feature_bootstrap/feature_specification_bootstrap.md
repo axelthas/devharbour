@@ -47,7 +47,7 @@ with the workspace data.
 - Bootstrap commands are operator-controlled inputs. Use trusted presets and
   providers. Do not use a real operator workspace for validation.
 
-## Proposed: guided bootstrap
+## Guided bootstrap
 
 **Desktop and mobile: implemented.** Design: [guided bootstrap mockup](mockups/guided-bootstrap.md). The implementation is the authority where the two differ.
 
@@ -61,7 +61,7 @@ When the installed Dev Bootstrap answers `devbootstrap api catalog` with schema 
 2. **Configure.** `describe` returns refs, projects, pinned versions, optional features and defaults. DevHarbour must call it again when the version changes. The configuration repository must stay selected. The folder must be a simple name below the workspace root that is absent or empty.
 3. **Review.** `plan` returns the request, effects and warnings. DevHarbour must show them unchanged before the operator starts.
 4. **Run.** `apply` runs the unchanged plan. Progress must come from its JSON Lines events. Closing the view must not cancel the run. Cancel sends SIGTERM.
-5. **Result.** On `finished`, the workspace appears in Local Workspaces. On `step_failed` or `cancelled`, Dev Bootstrap keeps the files and DevHarbour must ask before it removes the folder. On `plan_stale`, nothing was written and DevHarbour must plan again.
+5. **Result.** On `finished`, the workspace appears in Local Workspaces. On `step_failed` or `cancelled`, Dev Bootstrap keeps the files. DevHarbour must remove the folder only when the operator selects Remove folder, and only the folder of that run. On `plan_stale`, nothing was written and DevHarbour must plan again.
 
 A tool without the API keeps the current preset and custom-command behavior. When no tool is installed, the strip and the mobile Dev Bootstrap page offer Install Dev Bootstrap.
 
