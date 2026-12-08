@@ -1445,7 +1445,8 @@
 							class="absolute inset-0 overflow-auto {inApp ? 'pointer-events-none invisible' : ''}"
 							inert={inApp}
 						>
-							<SettingsBanner />
+							<!-- Settings shows its own banner, so this one is absent on that route. -->
+							{#if !settingsRoute}<SettingsBanner />{/if}
 							<main
 								class="mx-auto mt-8 max-w-7xl min-w-0 space-y-12 px-6 pb-8"
 								aria-label="Home dashboard"
