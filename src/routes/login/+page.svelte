@@ -31,6 +31,16 @@
 			</div>
 		</div>
 
+		{#if data.setupPending}
+			<p
+				class="mb-5 rounded-md border border-[#d8dee9] px-3 py-2.5 text-sm dark:border-[#4c566a]"
+				role="status"
+			>
+				First start: no password is set. Open the setup link that the
+				<code>devharbour</code> command printed. <code>devharbour reset-password</code> prints a new link.
+			</p>
+		{/if}
+
 		<form method="POST" class="space-y-5">
 			<input type="hidden" name="next" value={data.next} />
 			<label class="block">

@@ -1,7 +1,7 @@
 import { AUTH_COOKIE_NAME, assertAuthConfigured, isSessionValid } from '$lib/server/auth';
 import { sameOrigin } from '$lib/server/requestPolicy';
 import type { Handle } from '@sveltejs/kit';
-const PUBLIC_PATHS = new Set(['/login', '/robots.txt']);
+const PUBLIC_PATHS = new Set(['/login', '/setup', '/robots.txt']);
 
 /** Prevent an embedded service from navigating its frame into the operator UI. */
 function protectDocument(response: Response, route: string | null): Response {

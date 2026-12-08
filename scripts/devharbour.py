@@ -32,12 +32,14 @@ NUMBERS = {k for k, v in PROPERTIES.items() if v['type'] == 'integer'}
 BOOLEANS = {k for k, v in PROPERTIES.items() if v['type'] == 'boolean'}
 LOCAL_PATHS = {'password-file', 'source-checkout'}
 HOST_PATHS = {'workspace', 'socket', 'host-home', 'ssh-agent-socket', 'ssh-known-hosts', 'tailscale-socket', 'brain-token-file'}
-REQUIRED = {'host-user', 'host-uid', 'host-gid', 'host-home', 'ssh-agent-socket', 'password-file'}
+# The SSH agent is optional: DevHarbour starts without it, and Git over SSH is then unavailable.
+REQUIRED = {'host-user', 'host-uid', 'host-gid', 'host-home', 'password-file'}
 DEFAULTS = {'socket': '/var/run/docker.sock', 'port': 3000, 'ai-port': 3002,
             'bind-address': '127.0.0.1', 'image': 'ghcr.io/axelthas/devharbour:latest'}
 DEFAULT_WORKSPACE_NAME = 'devharbour-workspaces'
 LABEL_OWNER = 'devharbour.config-owner'
 LABEL_FINGERPRINT = 'devharbour.config-fingerprint'
+SETUP_CODE_SECONDS = 86400
 
 
 class CliError(Exception):
@@ -55,7 +57,7 @@ class SafeParser(argparse.ArgumentParser):
 def parser():
     """Build one grammar for interactive, unattended and config-only use."""
     result = SafeParser(description=__doc__.split('\n')[0], allow_abbrev=False)
-    result.add_argument('command', nargs='?', default='run', choices=['run', 'start', 'configure', 'setup', 'apply', 'restart', 'open', 'status', 'logs', 'stop', 'build'])
+    result.add_argument('command', nargs='?', default='run', choices=['run', 'start', 'configure', 'setup', 'apply', 'restart', 'open', 'status', 'logs', 'stop', 'build', 'reset-password'])
     installed = (ROOT / 'VERSION').read_text().strip() if (ROOT / 'VERSION').is_file() else 'checkout'
     result.add_argument('--version', action='version', version='DevHarbour ' + VERSION + ' (' + installed + ')')
     result.add_argument('--config', default=str(Path(os.environ.get('XDG_CONFIG_HOME', str(Path.home() / '.config'))) / 'devharbour/config.json'))
@@ -507,14 +509,53 @@ Promise.all([
         if not container or container.get('State', {}).get('Status') not in {'running', 'restarting', 'created'}:
             raise CliError('Instance exited before readiness; use devharbour logs')
         if container['State']['Status'] == 'running' and run(['docker', 'exec', name, 'runuser', '-u', settings['host-user'], '--', 'node', '-e', probe], capture=True, check=False).returncode == 0:
+            if 'ssh-agent-socket' not in settings:
+                return
             agent = run(['docker', 'exec', '--env', 'SSH_AUTH_SOCK=' + settings['ssh-agent-socket'], name, 'runuser', '-u', settings['host-user'], '--', 'ssh-add', '-l'], capture=True, check=False)
             if agent.returncode not in {0, 1}:
-                raise CliError('Saved SSH agent is stale or inaccessible to the operator; update --ssh-agent-socket and explicitly recreate the instance')
+                raise CliError('Saved SSH agent is stale or inaccessible to the operator; select another SSH agent in Settings or in the configuration file, then recreate the instance')
             if agent.returncode == 1:
                 print('SSH agent is reachable but has no loaded identities.')
             return
         time.sleep(min(2, max(0, deadline - time.monotonic())))
     raise CliError('Readiness timed out (application and Docker checks); use devharbour logs')
+
+
+def setup_code_path(path):
+    """Return the private file that holds the digest of the one-time setup code."""
+    return path.with_name(path.name + '.setup.json')
+
+
+def write_setup_code(path):
+    """Create a one-time setup code and store only its digest and expiry.
+
+    The code lets the operator set the login password in the browser. DevHarbour
+    removes the file when the code is used. The code itself is never stored.
+    """
+    code = secrets.token_urlsafe(32)
+    atomic_json(setup_code_path(path), {'schemaVersion': 1, 'digest': hashlib.sha256(code.encode()).hexdigest(),
+                                        'expiresAt': int(time.time()) + SETUP_CODE_SECONDS})
+    return code
+
+
+def print_setup_link(path, settings):
+    """Print the browser link that sets the login password. The code is in the URL fragment."""
+    from devharbour_quickstart import address
+    print('Set your login password:', address(settings) + '/setup#' + write_setup_code(path))
+    print('The link works once and for 24 hours. devharbour reset-password prints a new link.')
+
+
+def deployed(container, fingerprint, applied):
+    """Report whether this container already runs the desired settings.
+
+    The container label records the settings at creation. Settings that apply
+    without recreation advance only the private last-applied state, which names
+    the exact container.
+    """
+    labels = container.get('Config', {}).get('Labels') or {}
+    if labels.get(LABEL_FINGERPRINT) == fingerprint:
+        return True
+    return isinstance(applied, dict) and applied.get('containerId') == container['Id'] and applied.get('fingerprint') == fingerprint
 
 
 def print_summary(config, settings, path):
@@ -539,6 +580,9 @@ def exposed(settings):
 
 def manage(args, config, owner):
     """Read/control only the container carrying this configuration's ownership label."""
+    if args.command == 'reset-password':
+        print_setup_link(Path(args.config).absolute(), normalized(config, Path(args.config).absolute().parent))
+        return
     container = inspect(config['instanceName'])
     if not container:
         print('Instance not created')
@@ -550,7 +594,8 @@ def manage(args, config, owner):
         print(name + ': ' + container['State']['Status'])
         try:
             settings = normalized(config, Path(args.config).absolute().parent)
-            pending = (container.get('Config', {}).get('Labels') or {}).get(LABEL_FINGERPRINT) != desired_fingerprint(config, settings)
+            state_path = Path(args.config).absolute().with_name(Path(args.config).name + '.state.json')
+            pending = not deployed(container, desired_fingerprint(config, settings), read_json(state_path) if state_path.exists() else None)
             print('Saved settings:', 'pending apply' if pending else 'match this deployment')
         except OSError:
             print('Saved settings: cannot compare input files; inspect them on the host')
@@ -603,7 +648,7 @@ def ensure_instance(config, settings, args, owner, fingerprint, applied):
         owned = labels.get(LABEL_OWNER) == owner
         if not owned and not (args.adopt and args.replace):
             raise CliError('Existing container is not owned by this config. Use a new instance name, or review --adopt --replace')
-        if owned and labels.get(LABEL_FINGERPRINT) == fingerprint:
+        if owned and deployed(container, fingerprint, applied):
             if container['State']['Status'] not in {'running', 'restarting'}:
                 run(['docker', 'start', name])
             return
@@ -659,7 +704,7 @@ def main(*, apply_guard=None, progress=None, source_cache=None):
         old, config = merge_config(path, args)
         if apply_guard is not None:
             args.expected_container = apply_guard(config)
-        if args.command in {'status', 'logs', 'stop', 'restart', 'open'}:
+        if args.command in {'status', 'logs', 'stop', 'restart', 'open', 'reset-password'}:
             if old is None:
                 raise CliError('No saved config; run devharbour first')
             if config != old or args.replace or args.adopt or args.clear or args.rebuild:
@@ -766,7 +811,9 @@ def main(*, apply_guard=None, progress=None, source_cache=None):
         atomic_json(state_path, {'schemaVersion': 1, 'fingerprint': fingerprint, 'containerId': inspect(config['instanceName'])['Id'], 'appliedAt': int(time.time()), 'deployment': {'instanceName': config['instanceName'], 'restartPolicy': config['restartPolicy'], **execution}, 'inputDigests': {source: file_digest(source) for source in [settings['password-file'], *settings.get('env-file', [])]}})
         address = settings.get('origin') or 'http://' + ('[::1]' if settings['bind-address'] == '::1' else '127.0.0.1' if settings['bind-address'] in {'0.0.0.0', '::'} else settings['bind-address']) + ':' + str(settings['port'])
         print('Ready:', address)
-        print('Use devharbour --config', str(path), 'start | stop | restart | status | logs | open | apply')
+        if getattr(args, 'first_run', False):
+            print_setup_link(path, settings)
+        print('Use devharbour --config', str(path), 'start | stop | restart | status | logs | open | apply | reset-password')
 
 
 if __name__ == '__main__':

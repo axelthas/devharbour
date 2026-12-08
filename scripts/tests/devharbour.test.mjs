@@ -269,6 +269,32 @@ test('first run creates one detached owned instance and verifies application and
 	assert.ok(existsSync(f.config + '.state.json'));
 	assert.equal(JSON.stringify(calls).includes(secret), false);
 });
+test('a run without an SSH agent mounts no agent and skips the agent check', (t) => {
+	const f = fixture(t);
+	const at = f.identity.indexOf('--ssh-agent-socket');
+	ok(f.exec([...f.identity.slice(0, at), ...f.identity.slice(at + 2)]));
+	const calls = f.calls();
+	const launch = calls.find((a) => a[0] === 'run');
+	assert.ok(launch);
+	assert.equal(JSON.stringify(launch).includes('SSH_AUTH_SOCK'), false);
+	assert.ok(!calls.some((a) => a.includes('ssh-add')));
+	assert.ok(existsSync(f.config + '.state.json'));
+});
+test('reset-password prints a one-time link and changes neither config nor Docker', (t) => {
+	const f = fixture(t);
+	base(f);
+	const before = readFileSync(f.config, 'utf8');
+	const result = f.exec(['reset-password']);
+	ok(result);
+	const link = result.stdout.split(/\s+/).find((word) => word.startsWith('http'));
+	assert.match(link, /^http:\/\/127\.0\.0\.1:3000\/setup#[A-Za-z0-9_-]{40,}$/);
+	const record = JSON.parse(readFileSync(f.config + '.setup.json', 'utf8'));
+	assert.match(record.digest, /^[a-f0-9]{64}$/);
+	assert.equal(JSON.stringify(record).includes(link.split('#')[1]), false);
+	assert.equal(statSync(f.config + '.setup.json').mode & 0o777, 0o600);
+	assert.equal(readFileSync(f.config, 'utf8'), before);
+	assert.equal(f.calls().length, 0);
+});
 test('first managed run uses the default workspace when none is configured', (t) => {
 	const f = fixture(t);
 	ok(f.exec(f.identity.slice(0, -2)));

@@ -1,3 +1,6 @@
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import {
 	AUTH_COOKIE_NAME,
@@ -5,6 +8,7 @@ import {
 	createSession,
 	isCookieHeaderAuthenticated,
 	isSessionValid,
+	replacePassword,
 	resetAuthStateForTesting,
 	revokeSession,
 	sessionTokenFromCookieHeader,
@@ -27,6 +31,40 @@ describe('dashboard authentication', () => {
 	it('requires a configured password', () => {
 		delete process.env.DASHBOARD_PASSWORD;
 		expect(() => assertAuthConfigured()).toThrow(/DASHBOARD_PASSWORD/);
+	});
+
+	it('replaces the password at once and keeps only the session that changed it', async () => {
+		const mine = createSession();
+		const other = createSession();
+		replacePassword('a new long password', mine);
+		expect(await validatePassword('a new long password', 'client')).toBe('valid');
+		expect(await validatePassword(PASSWORD, 'client')).toBe('invalid');
+		expect(isSessionValid(mine)).toBe(true);
+		expect(isSessionValid(other)).toBe(false);
+		expect(() => replacePassword('')).toThrow();
+	});
+
+	it('reads the saved password of a managed instance before the environment value', async () => {
+		const dir = mkdtempSync(join(tmpdir(), 'devharbour-auth-'));
+		try {
+			writeFileSync(join(dir, 'password-1'), 'the saved long password\n');
+			writeFileSync(
+				join(dir, 'config.json'),
+				JSON.stringify({ settings: { 'password-file': 'password-1' } })
+			);
+			process.env.DEVHARBOUR_CONFIG = join(dir, 'config.json');
+			resetAuthStateForTesting();
+			expect(await validatePassword('the saved long password', 'client')).toBe('valid');
+			expect(await validatePassword(PASSWORD, 'client')).toBe('invalid');
+			// An unreadable saved file keeps the environment value.
+			process.env.DASHBOARD_PASSWORD = PASSWORD;
+			process.env.DEVHARBOUR_CONFIG = join(dir, 'missing.json');
+			resetAuthStateForTesting();
+			expect(await validatePassword(PASSWORD, 'client')).toBe('valid');
+		} finally {
+			delete process.env.DEVHARBOUR_CONFIG;
+			rmSync(dir, { recursive: true, force: true });
+		}
 	});
 
 	it('validates the configured password', async () => {

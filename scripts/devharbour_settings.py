@@ -222,6 +222,30 @@ def replace_private_input(path, config, payload, password=False):
             new_path.unlink()
 
 
+def advance_applied(path, before, after):
+    """Record a change that the running instance applied without recreation.
+
+    The last-applied state advances only when nothing else was pending. A pending
+    Recreate change keeps the state unchanged, and the instance stays pending.
+    """
+    state_path = path.with_name(path.name + '.state.json')
+    if not state_path.exists():
+        return
+    state = cli.read_json(state_path)
+    try:
+        if not isinstance(state, dict) or state.get('fingerprint') != cli.desired_fingerprint(before, cli.normalized(before, path.parent)):
+            return
+    except OSError:
+        return
+    settings = cli.normalized(after, path.parent)
+    execution = dict(settings)
+    execution.pop('health-timeout', None)
+    state.update({'fingerprint': cli.desired_fingerprint(after, settings),
+                  'deployment': {'instanceName': after['instanceName'], 'restartPolicy': after['restartPolicy'], **execution},
+                  'inputDigests': {source: cli.file_digest(source) for source in [settings['password-file'], *settings.get('env-file', [])]}})
+    cli.atomic_json(state_path, state)
+
+
 def apply_review(path, config, payload):
     """Validate a candidate without saving it and bind a short-lived review token."""
     import devharbour_apply as apply
@@ -330,7 +354,10 @@ def main():
             if operation == 'save':
                 config = save_config(path, config, payload)
             else:
+                before = config
                 config = replace_private_input(path, config, payload, operation == 'password')
+                if operation == 'password' and payload.get('live') is True:
+                    advance_applied(path, before, config)
         print(json.dumps({'ok': True, 'data': snapshot(path, config)}))
 
 

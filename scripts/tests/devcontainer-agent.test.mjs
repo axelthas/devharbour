@@ -171,13 +171,15 @@ printf '%s\\0' "\${ARGS[@]}"
 	return { ...result, args: result.stdout.split('\0') };
 }
 
-test('launcher requires the socket argument and rejects removed flags', () => {
+test('launcher starts without the socket argument and rejects removed flags', () => {
 	for (const args of [['--ssh-dir'], ['--no-ssh-dir'], ['--no-bootstrap']]) {
 		const result = launcher(args);
 		assert.notEqual(result.status, 0);
 		assert.match(result.stderr, /removed/);
 	}
-	assert.match(launcher([], '').stderr, /--ssh-agent-socket is required/);
+	const without = launcher([], '');
+	assert.equal(without.status, 0, without.stderr);
+	assert.ok(!without.args.some((value) => value.startsWith('SSH_AUTH_SOCK=')));
 	assert.notEqual(launcher([], '/tmp/a:b').status, 0);
 });
 

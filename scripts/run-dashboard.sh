@@ -18,7 +18,7 @@ Required options (both modes):
   --host-uid UID           Docker-host operator UID.
   --host-gid GID           Docker-host operator primary GID.
   --host-home PATH         Absolute Docker-host operator home.
-  --ssh-agent-socket PATH  Existing Docker-host SSH agent socket.
+  --ssh-agent-socket PATH  Existing Docker-host SSH agent socket (optional).
 Other options:
   --validate-only          Validate explicit settings without prompts, secrets or Docker.
   --managed-config PATH    Private host config file; mount its directory read-write.
@@ -188,10 +188,15 @@ validate_env_files() {
 # Validate only the explicit source. Docker and the non-root entrypoint validate
 # existence and agent connectivity on the daemon host, not the launcher client.
 validate_ssh_agent() {
-  [[ -n "$SSH_AGENT_SOCKET" ]] || fail '--ssh-agent-socket is required; host SSH_AUTH_SOCK is not read'
-  [[ "$SSH_AGENT_SOCKET" =~ ^/[a-zA-Z0-9_./\ -]+$ ]] ||
-    fail '--ssh-agent-socket must be an absolute Docker-host path using letters, digits, /, _, ., spaces and - only'
-  case "/$SSH_AGENT_SOCKET/" in */../*|*/./*) fail '--ssh-agent-socket must not contain traversal segments' ;; esac
+  # The agent is optional. Without it the container has no SSH_AUTH_SOCK, and
+  # host SSH_AUTH_SOCK is still never read.
+  if [[ -n "$SSH_AGENT_SOCKET" ]]; then
+    [[ "$SSH_AGENT_SOCKET" =~ ^/[a-zA-Z0-9_./\ -]+$ ]] ||
+      fail '--ssh-agent-socket must be an absolute Docker-host path using letters, digits, /, _, ., spaces and - only'
+    case "/$SSH_AGENT_SOCKET/" in */../*|*/./*) fail '--ssh-agent-socket must not contain traversal segments' ;; esac
+  elif [[ "$BOOTSTRAP" == 1 ]]; then
+    fail '--bootstrap requires --ssh-agent-socket: the Dev Bootstrap installer clones over SSH'
+  fi
   if [[ -n "$SSH_KNOWN_HOSTS" ]]; then
     [[ "$SSH_KNOWN_HOSTS" == /* && "$SSH_KNOWN_HOSTS" != *,* &&
        "$SSH_KNOWN_HOSTS" != *$'\n'* && "$SSH_KNOWN_HOSTS" != *$'\r'* ]] ||
@@ -469,9 +474,11 @@ prepare_arguments() {
   fi
   # The standard SSH environment exists only inside the container. Its value is
   # generated from the explicit flag, never inherited from the launcher host.
-  ARGS+=(--env "SSH_AUTH_SOCK=$SSH_AGENT_SOCKET"
-    --env "DEVHARBOUR_KNOWN_HOSTS=${SSH_KNOWN_HOSTS:+1}"
-    --mount "type=bind,source=$SSH_AGENT_SOCKET,target=$SSH_AGENT_SOCKET,readonly")
+  ARGS+=(--env "DEVHARBOUR_KNOWN_HOSTS=${SSH_KNOWN_HOSTS:+1}")
+  if [[ -n "$SSH_AGENT_SOCKET" ]]; then
+    ARGS+=(--env "SSH_AUTH_SOCK=$SSH_AGENT_SOCKET"
+      --mount "type=bind,source=$SSH_AGENT_SOCKET,target=$SSH_AGENT_SOCKET,readonly")
+  fi
   if [[ -n "$SSH_KNOWN_HOSTS" ]]; then
     ARGS+=(--mount "type=bind,source=$SSH_KNOWN_HOSTS,target=/etc/ssh/ssh_known_hosts,readonly")
   fi
