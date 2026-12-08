@@ -14,6 +14,7 @@ import { serviceProtocol } from './lib/server/serviceProtocol.js';
 import docker from './lib/server/docker.js';
 import { allocateServePort, createServeConfigClient } from './lib/server/tailscaleServe.js';
 import { startTailscaleServices, tailscaleSettings } from './lib/server/tailscaleServiceRuntime.js';
+import { dashboardRoute, startDashboardServe } from './lib/server/tailscaleDashboard.js';
 import { installShutdown } from './lib/server/shutdown.js';
 import { startAi, inspectAi } from './lib/server/aiRuntime.js';
 import {
@@ -99,6 +100,7 @@ attachBrainTerminalServer(server);
 // The MCP endpoint has its own listener, so publishing it never exposes the dashboard.
 const brainServer = brain ? createBrainServer(brain) : null;
 let funnel: Awaited<ReturnType<typeof startBrainFunnel>> | null = null;
+let dashboardServe: Awaited<ReturnType<typeof startDashboardServe>> | null = null;
 /** Close only the owned Funnel and all local resources, including on failed startup. */
 async function closeResources() {
 	// Editors keep running in their containers and stop when their idle time ends.
@@ -109,6 +111,8 @@ async function closeResources() {
 	}
 	await stopAllExecutions('The dashboard is shutting down');
 	try {
+		// Remove the DevHarbour route first; a failure must not keep the other routes.
+		await dashboardServe?.close().catch(() => {});
 		await funnel?.close();
 	} finally {
 		try {
@@ -146,6 +150,11 @@ try {
 		server.once('error', reject);
 		server.listen(PORT, tailscale ? '127.0.0.1' : '0.0.0.0', resolve);
 	});
+	if (tailscaleClient) {
+		// DevHarbour serves its own port on its Tailscale HTTPS address. This never throws.
+		dashboardServe = await startDashboardServe(tailscaleClient, dashboardRoute(process.env));
+		if (dashboardServe.state) console.log(`Tailscale: ${dashboardServe.state.message}`);
+	}
 } catch (error) {
 	await closeResources();
 	throw error;

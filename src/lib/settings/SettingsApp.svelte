@@ -11,6 +11,7 @@
 	import SettingField from '$lib/settings/SettingField.svelte';
 	import ApplyPill from '$lib/settings/ApplyPill.svelte';
 	import SourceRefPicker from '$lib/settings/SourceRefPicker.svelte';
+	import TailscaleGuide from '$lib/settings/TailscaleGuide.svelte';
 	import EnvironmentEditor from '$lib/settings/EnvironmentEditor.svelte';
 	import {
 		APPLY_POLICIES,
@@ -497,17 +498,14 @@ devharbour reset-password</pre>
 										>
 									</div>
 								{/if}
-								{#if section === 'tailscale' && accessMode !== 'tailscale'}
-									<div class="special">
-										<strong>Tailscale access is off</strong>
-										<small
-											>To reach DevHarbour from your other devices, open Access and select Tailscale
-											HTTPS as the access mode. Tailscale must run on this host first.</small
-										>
-										<button type="button" onclick={() => selectSection('access')}
-											>Open Access</button
-										>
-									</div>
+								{#if section === 'tailscale'}
+									<TailscaleGuide
+										selected={accessMode === 'tailscale'}
+										onEnable={(origin) => {
+											access('tailscale');
+											change('origin', origin);
+										}}
+									/>
 								{/if}
 								{#if section === 'version'}
 									<div class="special">

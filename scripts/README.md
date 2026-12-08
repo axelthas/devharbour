@@ -46,7 +46,7 @@ Common flags:
 | `--host-uid UID`                                 | Required Docker-host operator UID.                                                                                                                     |
 | `--host-gid GID`                                 | Required Docker-host operator primary GID.                                                                                                             |
 | `--host-home PATH`                               | Required canonical absolute Docker-host operator home.                                                                                                 |
-| `--ssh-agent-socket PATH`                        | Required existing Docker-host SSH agent socket.                                                                                                        |
+| `--ssh-agent-socket PATH`                        | Optional existing Docker-host SSH agent socket.                                                                                                        |
 | `--host-name NAME`                               | Optional host label; defaults to unset, not host HOSTNAME.                                                                                             |
 | `--workspace PATH`                               | Workspace bind, source and target identical. Registry default `HOST_HOME/devharbour-workspaces`, build default `HOST_HOME/ddash-production-workspace`. |
 | `--socket PATH`                                  | Docker-host socket (default `/var/run/docker.sock`).                                                                                                   |
@@ -281,250 +281,67 @@ shell arguments for build paths remain coordinated with issue #11.
 
 ### Installation and prerequisites
 
-`bash scripts/install-devharbour.sh --source "$PWD"` installs the current checkout's
-CLI and launcher into a versioned user-local runtime directory. `--ref COMMIT`
-selects a remote GitHub revision instead of `--source`. Without either option, the
-installer resolves `main` to one immutable commit before downloading its archive.
-It reads only allowlisted regular runtime files from the archive rather than
-extracting arbitrary archive paths. It records the revision for local builds
-without cloning the repository. Pinned terminal packages install into a private
-Python environment.
+The installer needs Linux, Bash, `curl` and Python 3.9+. The command uses the Python
+standard library only; it has no menu dependencies and no virtual environment. The
+installer publishes the command files in a versioned private directory and replaces
+only its own `devharbour` wrapper.
 
-Required host tools for the published image: Linux, Python 3.9+ with venv/pip,
-Bash, curl and Docker. Use an existing non-root Docker operator. Host Node.js,
-npm and sudo are not needed. Git and Docker Buildx are needed for local builds.
-Optional integrations retain their own prerequisites. The installer never
-provisions Docker/Tailscale or changes host permissions.
+### Commands
 
-The installer creates `devcontainer.env` (mode 0600) in the configuration
-directory once, with `TERN_USE_CCACHE=1`, a random `OPENCODE_PASSWORD`,
-`OPENCODE_SKIP_START=true` and `OPENCODE_PORT=4096`. It never overwrites an
-existing file. `--config-dir PATH` defaults to
-`${XDG_CONFIG_HOME:-$HOME/.config}/devharbour`; `--no-env-file` skips the file.
-A new configuration lists the file in `env-file` automatically when it exists
-next to the configuration. Current dev-bootstrap templates forward only
-`OPENCODE_PASSWORD` and `TERN_USE_CCACHE` through `${localEnv:NAME}`.
+The command controls one DevHarbour instance and selects its version. Settings live
+in the JSON configuration file. Change them in DevHarbour **Settings**, or edit the
+file while DevHarbour is stopped. The command has no setting options, and the
+commands `setup`, `configure`, `apply` and `build` no longer exist.
 
-`--bin-dir PATH` defaults to `~/.local/bin`. `--data-dir PATH` defaults to
-`${XDG_DATA_HOME:-$HOME/.local/share}/devharbour` and must be private (0700).
-The installer refuses to overwrite unrelated commands or symlinks. It installs
-versioned runtime files and atomically publishes its own wrapper. Reinstallation
-does not touch config, credentials, volumes or containers. It does not edit shell
-startup files. Follow its printed PATH instruction if needed. `--version` reports
-the CLI version and installed source identity; the CLI does not upgrade itself.
+| Command                             | Purpose                                                  |
+| ----------------------------------- | -------------------------------------------------------- |
+| `devharbour` or `devharbour start`  | Start DevHarbour and print its address                   |
+| `devharbour stop`                   | Stop DevHarbour. Devcontainers keep running              |
+| `devharbour restart`                | Restart DevHarbour. Saved Recreate settings are applied  |
+| `devharbour status`, `logs`, `open` | Show state, show the log, open the browser               |
+| `devharbour use <version>`          | Run a published image version, or a full image reference |
+| `devharbour use --branch <ref>`     | Build and run a source branch, tag or commit             |
+| `devharbour reset-password`         | Print a new one-time link that sets the login password   |
 
-### Commands and precedence
+| Option              | Purpose                                                                         |
+| ------------------- | ------------------------------------------------------------------------------- |
+| `--config PATH`     | Configuration file of the instance (default `~/.config/devharbour/config.json`) |
+| `--non-interactive` | Never ask. An action that needs approval is refused                             |
+| `--replace`         | Approve a restart or the replacement of the container; volumes stay             |
+| `--adopt`           | Approve reuse of reviewed retained volumes or a legacy container                |
+| `--allow-exposure`  | Approve newly enabled remote access, Tailscale or public MCP access             |
+| `--rebuild`         | Build the selected source again                                                 |
 
-```bash
-devharbour [run|start] [configuration options]
-devharbour setup [configuration options]
-devharbour apply [configuration options]
-devharbour restart
-devharbour open
-devharbour configure [configuration options]
-devharbour status
-devharbour logs
-devharbour stop
-devharbour build --source-checkout /absolute/path/to/checkout [options]
-devharbour --help
-devharbour --version
-```
+### First start
 
-`run` is the default. It merges explicit flags, validates the result, saves JSON,
-and ensures the managed instance is ready. With no saved settings it uses minimal local startup and asks only for a password when host prerequisites are unambiguous. Use `setup` or `configure` for the full wizard.
-With complete saved settings it asks no repeated setup questions. `configure`
-uses the same validation and saving path but makes no Docker calls. It asks about
-advanced settings when interactive. Supply arguments to change required values
-or an existing password-file reference.
+Without a configuration file, `devharbour` starts without a question:
 
-Precedence is explicit flags, then saved settings, then documented defaults.
-`--env-file` replaces the saved list when supplied; repeat it to layer files in
-argument order. `--clear KEY` removes an optional saved setting. An omitted flag
-never disables a saved feature. Optional booleans can also be `false` in JSON.
-Clearing `brain` also clears its enabling token/port/Funnel options; clearing
-`brain-funnel` clears its public-port setting; clearing `tailscale-socket` clears
-Tailscale-only controls and Funnel. Contradictory `brain=false` and enabling
-options are rejected rather than silently enabling Brain.
+- The operator identity is the current non-root user.
+- The web port is 3000, or the next free port. The command saves the selected port.
+  A later start uses the saved port and reports a conflict.
+- The SSH agent is connected when exactly one trusted host agent exists (see
+  [Host SSH-agent discovery](#host-ssh-agent-discovery)). Otherwise DevHarbour starts
+  without an agent. A forwarded `SSH_AUTH_SOCK` is never used.
+- The first password is random and unknown to everyone. The command prints a link
+  `http://127.0.0.1:<port>/setup#<code>`. The page sets the login password. The
+  code works once and for 24 hours, and ten wrong codes remove it. Only the digest
+  of the code is stored, in `config.json.setup.json`.
 
-All current launcher deployment settings are supported under their existing flag
-names except `--password VALUE`, which is intentionally not accepted by the new
-CLI. Use a hidden prompt or `--password-file`. `--build` aliases the isolated
-`build` command. `--source-checkout` identifies its actual source directory;
-`--platform` and `--name` remain build-only. Managed `--health-timeout` is a CLI
-readiness deadline (1 to 86400 seconds), while direct build mode uses the launcher's
-existing deadline. An installed command does not build from its runtime directory.
-An explicit image or bind-address setting cannot be used for a checkout build;
-use a separate build config. Build creates a separate test instance, does not
-replace the managed instance and does not write managed last-applied state.
+### Source builds
 
-`status`, `logs` (last 200 lines) and `stop` require a saved config and its ownership
-label. They do not require a usable saved password or agent, and never update
-configuration. They reject setting changes. `--help` and `--version` need neither
-Docker nor configuration. There is no automatic image refresh. A missing selected
-image is pulled on creation; existing image tags are not pulled again implicitly.
-
-### Menu-based setup and source builds
-
-Advanced `setup` / `configure` uses the same Questionary/prompt-toolkit approach as devbootstrap,
-not a sequence of raw flag questions. Arrow keys choose, Space toggles checkboxes,
-Enter accepts, Escape goes back, and Ctrl+C cancels. The wizard starts with a
-coloured puffin banner (`devharbour_banner.py`), with a plain fallback for
-`NO_COLOR`, `TERM=dumb` and non-terminal output. Saved settings open at grouped
-review. Five editable steps collect run mode, host/workspace/SSH, access/login,
-devcontainer environment and optional features. Step 6 is the review and step 7
-applies an approved plan. Review can jump straight to any earlier step.
-
-Each step states its purpose and trust boundary. Each question is a full sentence,
-separated from the previous answer by a blank line, and each answer has a short
-description. Value questions offer `Keep <saved value>`, `Use the default: <value>`,
-fixed choices, `None: <result>` (only for settings without a default) and
-`Enter a different value`. Host values are confirmed as a group with a change
-option. On the local host, known_hosts is set to `<host-home>/.ssh/known_hosts`
-when that file exists; otherwise it is reported and not mounted. Access choices
-are local-only (recommended), Tailscale HTTPS, or a custom binding. Optional
-features are checkboxes with plain-language explanations; only selected features
-ask follow-up questions. Invalid plans show edit choices instead of Save/Start.
-Credentials remain hidden and separate from JSON.
-
-The MCP server option (`brain` settings and `--brain*` flags, names kept for
-compatibility) starts a separate MCP listener so AI agents can run commands in
-containers that the operator grants one by one. With public MCP access, DevHarbour
-adds a Tailscale Funnel route for only that listener after it binds, and removes
-the exact route that it added when it stops. The CLI never runs Funnel commands.
-
-The devcontainer environment step shows `devcontainer.env` values with the
-password masked. The operator can use the file, edit values, or skip it. Edits are
-written only after approval and keep other lines and comments.
-
-`configure` offers save-only, never start. Save-only does not clone build source,
-build images, or touch containers. Cancel/back does not persist partial answers.
-Exact-container replacement/adoption is a separate default-no approval even after
-setup approval. Non-interactive flags remain available and do not import the
-terminal dependencies.
-
-The one-command installer creates a versioned private Python virtual environment
-with the pinned `requirements-cli.txt` dependencies. It records the source
-revision in `SOURCE.json` without cloning a checkout or installing system
-packages. Local `--source` installation uses Git to identify the checkout revision
-and copies the current CLI files without modifying the checkout.
-
-Choose published images or **Build locally** in the run-mode step. Local builds
-can use the installed revision, `main`, or an entered branch/tag/commit. New source
-is cloned into a separate revision-pinned directory; existing modified, wrong-origin
-or wrong-revision checkouts are refused, never reset. Buildx uses the selected
-checkout as context. An immutable built image ID is used for the same managed
-instance, retained volumes, replacement review and readiness checks. Cached image
-revision labels are verified before reuse; `--rebuild` opts into a new build. A
-failed build happens before any existing container can be stopped or removed.
-
-CLI equivalents for an already-complete config:
-
-```bash
-devharbour configure --non-interactive --image-source build --source-ref main
-devharbour --non-interactive
-# Explicit rebuild, still requiring exact-container replacement approval if changed:
-devharbour --rebuild
-# Switch back to the published-image mode:
-devharbour configure --non-interactive --image-source published
-```
-
-`--source-checkout PATH` selects an existing clean expected-origin checkout when
-managed build mode is selected; paths are resolved against the config directory.
-The existing isolated `build` command / `--build` option is separate: it still
-needs explicit complete settings and `--source-checkout` and creates an isolated
-test instance rather than replacing the managed one.
-
-Effective defaults: DevHarbour **3000**, AI **3002**, loopback **127.0.0.1**, Docker
-socket **/var/run/docker.sock**, timeout **180 seconds**, restart policy **always**.
-AI state is **dashboard_ai** (or **<instance>-ai**). Optional capabilities default
-to off. A selected MCP server uses local port **3100**. Selected public MCP access uses
-HTTPS port **10000** (allowed: 443, 8443, 10000). Tailscale service ports default to
-**8400-8499**, with internal gateway **3003**. Disabled features do not receive
-port/token values merely because those defaults exist.
-
-To run the terminal regressions, use a private Python environment with the pinned
-CLI requirements and select it for the test process:
-
-```bash
-python3 -m venv /tmp/devharbour-cli-tests
-/tmp/devharbour-cli-tests/bin/python -m pip install -r scripts/requirements-cli.txt
-DEVHARBOUR_TEST_PYTHON=/tmp/devharbour-cli-tests/bin/python npm run test:cli
-```
-
-The tests use disposable PTYs, Unix sockets, empty OpenSSH agents and Git fixtures;
-they do not use operator keys or existing Docker resources.
-
-#### Tailscale origin autodiscovery
-
-In the Tailscale access step, a CLI running on the actual Docker host executes
-`tailscale --socket=<selected-path> whoami --json`. It derives only the local
-`Node.Name`, removes the final DNS dot, validates a device `*.ts.net` hostname,
-and offers `https://<name>` for confirmation. It never uses `UserProfile.LoginName`,
-a peer's DNS name, a service advertisement or the account/tailnet display name.
-
-Older clients can fall back to
-`tailscale --socket=<selected-path> status --json --peers=false`, using
-`Self.DNSName` only when `BackendState` is `Running` and the node is not explicitly
-offline. Disabled MagicDNS, an unauthorized machine, mismatched tailnet metadata
-or an invalid hostname is not guessed around. Missing commands, socket/login
-permissions, malformed JSON and timeouts produce actionable manual-entry guidance.
-Raw identity output, node keys and endpoint lists are never printed or saved.
-
-An explicit `--origin` bypasses discovery. A saved origin, including a nonstandard
-HTTPS port, stays the highlighted default; the detected suggestion is a separate
-choice. Remote-host setup does not query the current machine's Tailscale identity.
-Jumping straight from saved review to access requires confirmation of which host
-the CLI is running on before attempting local discovery.
-
-The detected DNS name suggests HTTPS port 443 only. It does not inspect existing
-Serve ports, prove certificate/HTTPS availability, or establish a route. Operators
-can retain or enter a configured custom port. Discovery runs only read-only
-identity/status commands with a five-second timeout each and the configured socket;
-it never invokes sudo, login, up, cert, serve or funnel. The overall apply step
-still has its separate existing Tailscale trust and startup behavior.
-
-Reference: [Tailscale CLI documentation](https://tailscale.com/docs/reference/tailscale-cli).
-The current CLI source also documents `whoami --json`; the status JSON format can
-vary by release, so unknown shapes retain the manual path rather than inventing a
-hostname.
+`devharbour use --branch <ref>` clones the DevHarbour repository into the data
+directory, resolves the ref to a commit, and builds the image before it replaces the
+container. The running DevHarbour keeps running during the build. A failed build
+changes nothing. `devharbour use latest` selects the published image again. Settings,
+**Version** offers the same choice with a menu of the branches and tags.
 
 #### Host SSH-agent discovery
 
-Interactive setup on the local Docker host ignores `SSH_AUTH_SOCK` and does not
-scan temporary `/tmp/ssh-*` session sockets. It checks the selected host UID's
-stable provider paths under `/run/user/<uid>` and `/var/run/user/<uid>`: `gcr/ssh`,
-`openssh_agent`, `ssh-agent.socket`, `ssh-agent`, `keyring/ssh`, and
-`gnupg/S.gpg-agent.ssh`. It also checks the selected home directory's
-`.ssh/agent.sock` and `.gnupg/S.gpg-agent.ssh`. These cover common provider
-conventions, not every distribution or custom service.
-
-Discovery resolves/deduplicates aliases, requires an owned Unix socket within the
-selected runtime/home roots, checks Linux peer UID and process identity, and reads
-a bounded SSH-agent identities response. It accepts recognized OpenSSH/GCR/GPG/
-GNOME providers and existing systemd socket activation at known runtime paths.
-The executable is preferred; a protected non-dumpable agent can require its kernel
-process name instead. SSH daemon peers and unrecognized proxies are not auto-picked.
-These checks are provider identification, not attestation against malicious code
-already running as the same user.
-
-No keys are loaded and no signing request is sent. The discovery does not create a
-replacement agent or alter permissions. Connecting an existing systemd socket can
-activate its already-configured host-agent service. The temporary sockets created
-by SSH forwarding are never used as automatic defaults. A reachable empty agent
-is shown as zero loaded identities, not mistaken for an unreachable socket.
-
-One verified candidate is suggested for confirmation. Multiple candidates are
-listed and require a choice unless the saved selection is among them. No match
-means an explicit manual host path is needed; there is no forwarded-environment
-fallback. Inspection of another UID, another host or an inaccessible process may
-prevent discovery. Explicit `--ssh-agent-socket` values are preserved and bypass
-autodiscovery. The container startup and reused-instance checks still validate the
-selected agent as the configured non-root operator.
-
-Repeat the installer to get CLI updates without overwriting configuration. Use
-`devharbour configure` to revisit the wizard and socket discovery; it saves settings
-without touching containers. The next run separately reviews any required
-container replacement.
+The first start looks for an agent only at stable provider paths below the runtime
+directory and the home directory of the operator. It checks the socket owner, the
+peer process and the SSH identities protocol. It never requests a signature, loads a
+key, changes a socket mode or starts an agent. It ignores `SSH_AUTH_SOCK`, because a
+forwarded agent belongs to another computer.
 
 ### Version 1 JSON schema
 
@@ -566,7 +383,7 @@ Optional source metadata (existing schema-1 configs without it remain valid):
 
 `mode` is `published` or `build`. `ref` is the requested Git ref. Successful source
 preparation records `checkout` and resolved `revision`; future runs stay pinned.
-`--source-ref REF` explicitly clears the old resolution to request another ref.
+`devharbour use --branch REF` clears the old resolution to request another ref.
 All source fields are non-secret metadata. Existing checkout origins/content and
 revisions are verified before building. Managed local images save their immutable
 image ID in `settings.image` after successful build, before the instance lifecycle.
@@ -590,7 +407,7 @@ image ID in `settings.image` after successful build, before the instance lifecyc
   `host-home/devharbour-workspaces` (the separate build default uses
   `ddash-production-workspace`). Advanced integrations are off by default.
   An explicit `workspace` path is unchanged. To keep a previous implicit path,
-  set it with `devharbour configure --workspace /absolute/path` before applying.
+  set `workspace` to that absolute path in Settings or the configuration file before applying.
   Changing the default does not move any repositories.
 
 Relative file and bind-source paths resolve against the config directory, not the
@@ -610,23 +427,18 @@ unrelated host paths. Config writes are atomic and synced, and a per-config lock
 rejects concurrent CLI updates. Failed validation/cancelled setup preserves prior
 configuration. Never hand-edit files while the CLI is running.
 
-Password values and Brain tokens are never written to configuration JSON. Guided
-password entry uses a hidden terminal prompt and writes a separate private file
-only after validation and approval. Env files are trusted Docker runtime inputs,
+Password values and Brain tokens are never written to configuration JSON. The
+login password is set in the browser and stored in a separate private file. Env files are trusted Docker runtime inputs,
 not a secret store. Protect them separately. Docker administrators and privileged
 container processes can still inspect runtime environment values.
 
-Prepare a private password file, then supply explicit settings:
+For an unattended installation, write the configuration file first, then start:
 
 ```bash
 install -d -m 700 "$HOME/.config/devharbour"
-# Create dashboard-password here with mode 0600 using your preferred secure editor.
-devharbour --non-interactive \
-  --host-user operator --host-uid 1000 --host-gid 1000 \
-  --host-home /home/operator \
-  --ssh-agent-socket /run/user/1000/ssh-agent.socket \
-  --workspace /home/operator/workspaces \
-  --password-file dashboard-password
+# Create config.json and the password file here with mode 0600. The password file
+# is named by settings."password-file" in config.json.
+devharbour --non-interactive
 ```
 
 `--non-interactive` never opens a terminal. Missing required inputs or approval
@@ -679,9 +491,8 @@ Custom instance names remain immutable and keep separate volume mappings.
 1. Reinstall the CLI from the updated branch or commit.
 2. Back up the saved configuration and review the old container's mounts and
    writable-layer data before any container removal.
-3. Run `devharbour configure --instance-name devharbour` (add `--config PATH`
-   if needed). This changes only a saved `devcontainer-dashboard` default to
-   `devharbour`; other saved-name changes are refused. It makes no Docker calls.
+3. Stop the old instance. In the configuration file, change `instanceName` from
+   `devcontainer-dashboard` to `devharbour`. Change nothing else.
 4. Separately review the old container's retirement. A stopped container still
    holds its volumes. Remove it only after preserving required writable-layer
    data, without removing the retained volumes. The CLI does not do this as part
@@ -689,8 +500,7 @@ Custom instance names remain immutable and keep separate volume mappings.
 5. Run `devharbour --adopt` and approve reuse of the reviewed retained volumes.
    New container creation is separate from the save-only configuration change.
 
-The migration is not allowed through `run`, `build`, `status`, `logs` or `stop`.
-It does not rename a Docker container, touch another installation, delete state,
+The name change does not rename a Docker container, touch another installation, delete state,
 change credentials or copy data. Last-applied state remains unchanged until a
 successful subsequent launch. A collision with an existing `devharbour` container
 still follows the normal ownership and explicit adoption/replacement checks.
@@ -725,8 +535,7 @@ Direct and isolated launches leave Settings disabled unless explicitly configure
 The production image copies the Python Settings bridge and shared schema. The
 Node settings API invokes the fixed script using bounded stdin and literal argv.
 The bridge shares the host CLI flock, schema and no-Docker launcher validator.
-No additional Python packages are needed for browser editing. CLI menu dependencies
-stay in the installer's private virtual environment.
+No additional Python packages are needed.
 
 `GET /api/settings` returns redacted desired configuration, schema metadata, an
 editor revision and pending-apply status. Same-origin authenticated POST operations
@@ -737,11 +546,11 @@ files and an atomic config-reference update; prior files remain for recovery.
 Environment editing removes duplicate assignments of an updated key so Docker's
 last-value precedence cannot shadow the requested value.
 
-All Settings apply badges currently say Recreate. Live reload and per-build env
-loading are future work. `apply` compares exposure with last-applied deployment,
-not only the already-saved JSON, then uses the established exact-container
-replacement/adoption review. `restart` affects only the existing owned instance;
-it does not reconcile settings. `open` uses the last successfully applied URL.
+Each setting has one apply policy in the schema (`x-apply`): `live` or `recreate`.
+A save applies the live changes at once. When every change is live, the last-applied
+state advances and nothing stays pending. `restart` and the browser review compare
+exposure with the last-applied deployment, then use the exact-container replacement
+review. `open` uses the last successfully applied address.
 
 Validation commands for this feature:
 

@@ -4,7 +4,7 @@
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
 import { once } from 'node:events';
-import { mkdtemp, writeFile, readFile, rm } from 'node:fs/promises';
+import { mkdtemp, writeFile, readFile, rm, stat } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createServer } from 'node:net';
@@ -272,6 +272,30 @@ async function main() {
 
 		await page.goto(origin + '/');
 		await page.getByRole('link', { name: 'Settings', exact: true }).waitFor();
+		// Home without a workspace: the first-workspace panel.
+		await page.getByRole('heading', { name: 'Start your first workspace' }).waitFor();
+		await page.getByLabel('Folder name', { exact: true }).fill('../escape');
+		assert.ok(await page.getByRole('button', { name: 'Create workspace' }).isDisabled());
+		await page.getByLabel('Folder name', { exact: true }).fill('first-project');
+		await page.getByRole('button', { name: 'Create workspace' }).click();
+		await page.getByLabel('Clone a repository into this workspace').waitFor();
+		assert.ok((await stat(join(dir, 'first-project', '.devharbour-workspace'))).isFile());
+		// A local path is not a repository URL; nothing is cloned.
+		await page.getByLabel('Clone a repository into this workspace').fill('/etc');
+		await page.getByRole('button', { name: 'Clone', exact: true }).click();
+		await page.getByText('Use an https:// URL', { exact: false }).waitFor();
+
+		// Tailscale: the guide shows the checks and the list of served routes.
+		await page.getByRole('link', { name: 'Settings', exact: true }).click();
+		await page
+			.getByRole('navigation', { name: 'Settings sections' })
+			.getByRole('button', { name: 'Tailscale', exact: true })
+			.click();
+		await page.getByText('Tailscale runs on this host', { exact: true }).waitFor();
+		await page
+			.getByRole('heading', { name: 'Everything that this host serves through Tailscale' })
+			.waitFor();
+		await page.goto(origin + '/');
 		assert.equal(await page.locator('a[aria-label="Settings"] svg').count(), 1);
 		await page.setViewportSize({ width: 800, height: 1000 });
 		assert.ok(

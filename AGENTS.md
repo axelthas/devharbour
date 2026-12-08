@@ -6,9 +6,9 @@ puffin icon is `src/lib/assets/favicon.svg`; the full logo is `static/devharbour
 `node scripts/generate-app-icons.mjs`; regenerate and commit it when the icon changes.
 New CLI and direct registry launches use the container name `devharbour`.
 Isolated checkout builds default to unique `devharbour-local-*` names. Existing
-saved configurations retain their name unless the operator explicitly runs
-`devharbour configure --instance-name devharbour` to migrate the legacy default.
-That command saves configuration only and makes no Docker calls. Both default
+saved configurations retain their name unless the operator explicitly sets
+`instanceName` to `devharbour` in the configuration file to migrate the legacy
+default. That edit makes no Docker calls. Both default
 names retain `dashboard_data`, `ddash_zsh_data` and `dashboard_ai`; never rename
 or delete those volumes as part of this change. Keep repository/image references,
 configuration keys, storage keys and the MCP server identifier compatible.
@@ -17,7 +17,12 @@ A SvelteKit web dashboard for managing and monitoring local Docker containers. D
 
 ## Managed Settings
 
-`/settings` edits the same host JSON as the Python CLI through
+Settings opens in the desktop main area at `/apps/devharbour/settings` (the phone
+layout keeps `/settings`). The `devharbour` command has no setting flags: it only
+controls the instance and selects the version. Each setting takes its explanation
+and apply policy (`x-apply`: Live or Recreate) from `scripts/devharbour.schema.json`
+and shows one pill. Live settings apply through `src/lib/server/liveSettings.ts`.
+Settings edits the same host JSON as the Python CLI through
 `src/lib/server/settings.ts` and `scripts/devharbour_settings.py`. The fixed
 bridge owns the shared schema, flock and atomic writes. Keep secrets out of read
 responses and preserve stale-editor checks. Save only is desired state. `devharbour_apply.py` runs reviewed recreation in a
@@ -65,7 +70,7 @@ npm run test             # deployment + unit + e2e combined
 
 | Variable                   | Default                          | Purpose                                                                                  |
 | -------------------------- | -------------------------------- | ---------------------------------------------------------------------------------------- |
-| `DASHBOARD_PASSWORD`       | required                         | Shared password used to create authenticated sessions                                    |
+| `DASHBOARD_PASSWORD`       | required                         | Initial shared password; a password saved in Settings replaces it without a restart      |
 | `WORKSPACE_ROOT`           | `/workspaces`                    | Root directory scanned for local workspace discovery                                     |
 | `HOST_HOSTNAME`            | `os.hostname()`                  | Displayed hostname in dashboard header                                                   |
 | `VSCODE_SSH_HOST`          | (empty)                          | SSH host for VS Code remote URIs                                                         |
@@ -106,6 +111,12 @@ npm run test             # deployment + unit + e2e combined
 | `/service`                                             | Identity-validated service viewer; SSR load decides the iframe target                             |
 | `/service-proxy/[id]/[port]/`                          | Opt-in authenticated streaming gateway to a running container web service                         |
 | `/demo/playwright`                                     | Playwright test target page                                                                       |
+| `/setup`                                               | One-time first-run page that sets the login password from the setup link                          |
+| `/apps/devharbour/settings`                            | Settings in the desktop main area; `/settings` is the phone page                                  |
+| `/api/tailscale` (GET)                                 | Tailscale readiness checks and every route that the host serves or funnels                        |
+| `/api/settings/source-refs` (GET)                      | Branches and tags of the DevHarbour repository for the local-build dropdown                       |
+| `/api/workspaces` (POST)                               | Creates a workspace folder below the workspace root                                               |
+| `/api/workspaces/clone` (POST)                         | Clones a repository by HTTPS or SSH URL into a workspace                                          |
 | `/healthz`                                             | Public production readiness (GET or HEAD)                                                         |
 | `/api/containers` (GET)                                | Returns devcontainers and eligible Docker services as JSON                                        |
 | `/api/containers/[id]/[action]` (POST)                 | Executes `start`, `stop`, `restart`, or `delete` on a container                                   |
