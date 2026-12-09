@@ -14,21 +14,31 @@
 		TriangleAlert,
 		FileText,
 		X,
-		Boxes
+		Boxes,
+		Check
 	} from 'lucide-svelte';
-	import { onDestroy, untrack } from 'svelte';
-	import { errorMessage, requestJson, RequestError as RequestFailure } from '$lib/requests';
+	import { onDestroy, untrack, onMount } from 'svelte';
+	import { useNotices } from '$lib/notices.svelte';
+	import {
+		errorMessage,
+		requestJson,
+		RequestError as RequestFailure,
+		SESSION_EXPIRED
+	} from '$lib/requests';
 	import RequestError from './RequestError.svelte';
 	import { SvelteMap, SvelteSet } from 'svelte/reactivity';
 	import { generateId } from '$lib/index';
 	import type { ContainerData, LocalWorkspaceData, RepositoryData } from '$lib/types';
+	import NewWorkspaceMenu from './NewWorkspaceMenu.svelte';
+	import CloneRepositoryForm from './CloneRepositoryForm.svelte';
 	import BootstrapStatus from './BootstrapStatus.svelte';
 	import LogViewer from './LogViewer.svelte';
 	import ServiceButton from './ServiceButton.svelte';
+	import SandboxServicesMenu from './SandboxServicesMenu.svelte';
+	import type { ServiceAccess, ServicePortPolicy } from '$lib/types';
 	import OpenWithMenu from './OpenWithMenu.svelte';
 	import WorkspaceMoreMenu from './WorkspaceMoreMenu.svelte';
 	import ComposeSandboxPanel from './ComposeSandboxPanel.svelte';
-	import { resolve } from '$app/paths';
 	import TerminalTab from './TerminalTab.svelte';
 	import GitRefMenu from './GitRefMenu.svelte';
 	import type { RefTarget } from '$lib/gitRefs';
@@ -39,6 +49,8 @@
 		containers: ContainerData[];
 		vscodeSshHost: string;
 		serviceProxyEnabled?: boolean;
+		servicePorts?: ServicePortPolicy;
+		serviceAccess?: ServiceAccess;
 		onOpenTerminal: (id: string, command: string, name: string, cwd: string) => void;
 		onRefreshWorkspaces: () => Promise<void>;
 		onBootstrap?: () => void;
@@ -52,6 +64,8 @@
 		containers,
 		vscodeSshHost,
 		serviceProxyEnabled,
+		servicePorts,
+		serviceAccess,
 		onOpenTerminal,
 		onRefreshWorkspaces,
 		onBootstrap,
@@ -60,6 +74,36 @@
 	}: Props = $props();
 
 	let workspaces = $state<LocalWorkspaceData[]>(untrack(() => workspacesProp));
+
+	// First workspace: the Dev Bootstrap strip, the create form and the setup-done line.
+	let bootstrapStrip = $state<ReturnType<typeof BootstrapStatus>>();
+	let bootstrapInstalled = $state<boolean | undefined>();
+	let guidedReady = $state(false);
+	let guidedHint = $state('');
+	const SETUP_LINE_KEY = 'devharbour-setup-line';
+	let setupLineClosed = $state(true);
+	onMount(() => {
+		setupLineClosed = localStorage.getItem(SETUP_LINE_KEY) === 'closed';
+	});
+	/** The line shows on a new installation, until a devcontainer exists or it is closed. */
+	const setupLine = $derived(!setupLineClosed && containers.length === 0);
+	const nextStep = $derived(
+		workspaces.length === 0
+			? 'Next: start your first workspace.'
+			: workspaces.every((ws) => ws.repos.length === 0)
+				? 'Next: clone a repository into your workspace.'
+				: 'Next: select Build & Start on a repository.'
+	);
+	function closeSetupLine() {
+		setupLineClosed = true;
+		localStorage.setItem(SETUP_LINE_KEY, 'closed');
+	}
+	/** Show the new workspace expanded, so that its clone form is visible. */
+	async function workspaceCreated(path: string) {
+		await onRefreshWorkspaces();
+		const created = workspacesProp.find((ws) => ws.path === path);
+		if (created && !expanded.has(created.id)) toggleExpand(created.id);
+	}
 
 	// Keep in sync with parent (active-build auto-polling, etc.)
 	$effect(() => {
@@ -93,6 +137,7 @@
 	let checkoutInProgress = $state<string | null>(null);
 	let startingRepos = $state<Set<string>>(new Set());
 	let refreshError = $state('');
+	const notices = useNotices();
 	let operationErrors = $state<Record<string, string>>({});
 	const pendingOperations = new SvelteSet<string>();
 	let refreshCount = 0;
@@ -121,7 +166,7 @@
 		};
 	});
 
-	/** Catch event-handler failures and keep the error next to its workspace or repository. */
+	/** Report action outcomes once; keep authentication recovery next to its action. */
 	async function operate(key: string, work: () => Promise<void>) {
 		if (pendingOperations.has(key)) return;
 		pendingOperations.add(key);
@@ -129,7 +174,12 @@
 		try {
 			await work();
 		} catch (cause) {
-			if (!disposed) operationErrors[key] = errorMessage(cause);
+			if (!disposed) {
+				const message = errorMessage(cause);
+				if (notices && !message.includes(SESSION_EXPIRED))
+					notices.record(message, 'Local workspace action failed', true);
+				else operationErrors[key] = message;
+			}
 		} finally {
 			pendingOperations.delete(key);
 		}
@@ -391,17 +441,23 @@
 	<div class="mb-4 flex items-center gap-2 border-b border-[#d8dee9] pb-2 dark:border-[#4c566a]">
 		<FolderGit2 size={20} class="text-[#a3be8c] dark:text-[#a3be8c]" />
 		<h2 class="text-xl font-extrabold text-[#2e3440] dark:text-[#eceff4]">Local Workspaces</h2>
-		<a href={resolve('/ai')} class="text-sm text-[#5e81ac] underline dark:text-[#88c0d0]"
-			>AI folders</a
-		>
 		<span class="ml-1 text-sm font-medium text-[#4c566a] dark:text-[#d8dee9]/60"
 			>({workspaceRoot})</span
 		>
+		<NewWorkspaceMenu
+			{workspaceRoot}
+			{bootstrapInstalled}
+			{guidedReady}
+			{guidedHint}
+			onCreated={workspaceCreated}
+			onGuided={() => bootstrapStrip?.openGuided()}
+			onInstallBootstrap={() => bootstrapStrip?.openInstall()}
+		/>
 		<button
 			onclick={refresh}
 			disabled={refreshing}
 			type="button"
-			class="ml-auto rounded p-1.5 text-[#4c566a] transition-colors hover:bg-[#e5e9f0] hover:text-[#2e3440] disabled:opacity-40 dark:text-[#d8dee9]/60 dark:hover:bg-[#4c566a] dark:hover:text-[#eceff4]"
+			class="rounded p-1.5 text-[#4c566a] transition-colors hover:bg-[#e5e9f0] hover:text-[#2e3440] disabled:opacity-40 dark:text-[#d8dee9]/60 dark:hover:bg-[#4c566a] dark:hover:text-[#eceff4]"
 			aria-label="Refresh workspaces"
 		>
 			<RefreshCw size={15} class={refreshing ? 'animate-spin' : ''} />
@@ -410,13 +466,45 @@
 
 	<!-- Bootstrap tool info bar -->
 	<RequestError message={refreshError} onRetry={() => void refresh()} />
+	{#if setupLine}
+		<div
+			class="mb-4 flex items-center gap-2 rounded-lg border border-[#a3be8c]/50 bg-[#a3be8c]/10 px-3 py-2 text-sm text-[#2e3440] dark:text-[#eceff4]"
+			role="status"
+			data-testid="setup-done"
+		>
+			<Check size={15} class="shrink-0 text-[#a3be8c]" />
+			<span><strong>DevHarbour is set up.</strong> {nextStep}</span>
+			<button
+				type="button"
+				onclick={closeSetupLine}
+				class="ml-auto rounded p-1 text-[#4c566a] hover:bg-[#a3be8c]/20 dark:text-[#d8dee9]/70"
+				aria-label="Close"><X size={14} /></button
+			>
+		</div>
+	{/if}
 	<div class="mb-4">
-		<BootstrapStatus {onBootstrap} />
+		<BootstrapStatus
+			bind:this={bootstrapStrip}
+			{onBootstrap}
+			hideInstallHint
+			onStatus={(installed, ready, hint) => {
+				bootstrapInstalled = installed;
+				guidedReady = ready;
+				guidedHint = hint;
+			}}
+		/>
 	</div>
 
 	{#if workspaces.length === 0}
-		<p class="text-[#4c566a] italic dark:text-[#d8dee9]/60">
-			No workspaces found in {workspaceRoot}.
+		<p class="px-1 text-sm text-[#4c566a] dark:text-[#d8dee9]/70" data-testid="no-workspace">
+			No workspace yet. Select <strong class="text-[#2e3440] dark:text-[#eceff4]"
+				>New workspace</strong
+			>
+			to create a folder{bootstrapInstalled
+				? ' or to start a guided setup'
+				: bootstrapInstalled === false
+					? ' or to install Dev Bootstrap'
+					: ''}. A workspace is a folder for the repositories of one project.
 		</p>
 	{:else}
 		<div
@@ -582,6 +670,9 @@
 									/>
 								</div>
 							{/if}
+							{#if ws.repos.length === 0 && !ws.buildSession}
+								<CloneRepositoryForm workspacePath={ws.path} onCloned={onRefreshWorkspaces} />
+							{/if}
 							{#each ws.repos as repo (repo.path)}
 								{@const matchedContainer = findContainerForRepo(repo.path)}
 								{@const repoExpandable = repo.buildSession?.status === 'running'}
@@ -632,6 +723,11 @@
 									<!-- Service buttons (when container exists) -->
 									{#if matchedContainer && Object.keys(matchedContainer.ports).length > 0}
 										<div class="mx-3 flex flex-wrap gap-1.5">
+											<SandboxServicesMenu
+												container={matchedContainer}
+												{servicePorts}
+												{serviceAccess}
+											/>
 											{#each Object.entries(matchedContainer.ports) as [containerPort, hostPort] (containerPort)}
 												<ServiceButton
 													{containerPort}
@@ -644,6 +740,9 @@
 													allPorts={matchedContainer.ports}
 													containerId={matchedContainer.id}
 													{serviceProxyEnabled}
+													{servicePorts}
+													{serviceAccess}
+													container={matchedContainer}
 												/>
 											{/each}
 										</div>

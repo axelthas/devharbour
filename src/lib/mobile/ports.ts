@@ -34,15 +34,17 @@ export function portEntries(container: ContainerData, policy: ServicePortPolicy)
 	const seen = new Set<string>();
 	const entries: PortEntry[] = [];
 	for (const port of folded(container)) {
-		const web = container.isDevcontainer
-			? port.protocol === 'tcp'
+		const identity =
+			port.protocol === 'tcp' ? container.serviceIdentities?.[port.containerPort] : undefined;
+		const web = identity
+			? identity.protocol !== 'off'
 			: webProtocol(policy, port.containerPort, port.protocol) !== null;
 		if (web && seen.has(port.containerPort)) continue;
 		if (web) seen.add(port.containerPort);
 		entries.push({
 			containerPort: port.containerPort,
 			hostPort: container.ports[port.containerPort] ?? port.hostPort,
-			label: getPortLabel(port.containerPort),
+			label: identity?.name ?? getPortLabel(port.containerPort),
 			web,
 			port
 		});

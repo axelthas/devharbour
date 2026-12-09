@@ -7,9 +7,10 @@ This document is a living architecture reference for DevHarbour (formerly Devcon
 New CLI and direct registry launches use the container name `devharbour`.
 Isolated checkout builds default to unique `devharbour-local-*` names. Existing
 saved configurations keep their name until an explicit save-only legacy migration
-with `devharbour configure --instance-name devharbour`. This does not rename or
-remove a Docker container. Both default names use the existing `dashboard_data`,
-`ddash_zsh_data` and `dashboard_ai` volumes; reusing retained volumes needs the
+that sets `instanceName` to `devharbour` in the configuration file. This does not rename or
+remove a Docker container. Both default names use the `devharbour_data`, `devharbour_history` and `devharbour_ai`
+volumes. An installation that has the old volumes `dashboard_data`, `ddash_zsh_data`
+or `dashboard_ai` keeps each old volume while its new name does not exist; reusing retained volumes needs the
 normal adoption review, and volumes attached to another container are refused.
 Repository/image references, configuration keys, saved browser settings and the
 MCP server identifier remain compatible.
@@ -57,7 +58,7 @@ MCP server identifier remain compatible.
 
 Key source areas:
 
-- [src/routes/+page.server.ts](src/routes/+page.server.ts) loads the dashboard state for SSR.
+- [src/routes/(desktop)/+layout.server.ts](<src/routes/(desktop)/+layout.server.ts>) loads the dashboard state for SSR.
 - [src/server.ts](src/server.ts) is the production Node entry point and attaches the terminal WebSocket server.
 - [src/lib/server/](src/lib/server) contains Docker, git, workspace, bootstrap, and session-tracking helpers.
 - [src/routes/api/](src/routes/api) contains the HTTP surface used by the dashboard and polling client.

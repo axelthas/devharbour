@@ -229,6 +229,7 @@ export function brainStatus(now = Date.now()): BrainStatus {
 	return {
 		enabled: Boolean(brainState.gateway),
 		publicUrl: brainState.gateway?.publicUrl,
+		localOnly: brainState.gateway?.localOnly ?? false,
 		grants: [...brainState.grants.values()].map(grantView),
 		executions: [...brainState.executions.values()]
 			.sort((a, b) => b.startedAt - a.startedAt)

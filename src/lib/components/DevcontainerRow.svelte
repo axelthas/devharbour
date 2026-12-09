@@ -1,10 +1,10 @@
 <script lang="ts">
-	import PublishedPorts from './PublishedPorts.svelte';
+	import { containerSolution } from '$lib/devcontainerIdentity';
+	import PortList from './PortList.svelte';
 	import { onDestroy } from 'svelte';
-	import { Check, ChevronRight, Copy, FolderGit2, Loader2, Play, Plus } from 'lucide-svelte';
+	import { Check, ChevronRight, Copy, FolderGit2, Loader2, Plus } from 'lucide-svelte';
 	import type { ContainerData } from '$lib/types';
 	import { ContainerActions, TRANSITION_LABELS } from '$lib/containerActions.svelte';
-	import { getPortLabel } from '$lib/portConfig';
 	import {
 		containerOpenCodeBlocker,
 		containerOpenCodeCommand,
@@ -13,16 +13,16 @@
 	} from '$lib/containerOpenTargets';
 	import { DEFAULT_NETWORKS } from '$lib/networkRules';
 	import { NetworkActions } from '$lib/networkActions.svelte';
-	import ServicesMenu from './ServicesMenu.svelte';
+	import type { ServicePortPolicy } from '$lib/types';
 	import NetworkChips from './NetworkChips.svelte';
-	import OpenWithMenu from './OpenWithMenu.svelte';
-	import ContainerMoreMenu from './ContainerMoreMenu.svelte';
+	import DevcontainerControls from './DevcontainerControls.svelte';
 	import BrainAccessButton from './BrainAccessButton.svelte';
+	import ServiceIdentityDialog from './ServiceIdentityDialog.svelte';
 
 	interface Props {
 		container: ContainerData;
 		vscodeSshHost?: string;
-		serviceProxyEnabled?: boolean;
+		servicePorts?: ServicePortPolicy;
 		onRefresh: () => Promise<void>;
 		onOpenTerminal?: (id: string, command: string, name: string, cwd: string) => void;
 		/** Open the network drawer for this container, optionally on a network and a seat */
@@ -32,7 +32,7 @@
 	let {
 		container,
 		vscodeSshHost,
-		serviceProxyEnabled,
+		servicePorts,
 		onRefresh,
 		onOpenTerminal,
 		onConnectNetwork
@@ -59,13 +59,13 @@
 	const uid = $props.id();
 	const detailsId = `devcontainer-details-${uid}`;
 	let expanded = $state(false);
+	let configuredPort = $state<string | null>(null);
 	const isRunning = $derived(container.state === 'running');
 	const transition = $derived(
 		actions.loadingAction ? TRANSITION_LABELS[actions.loadingAction] : ''
 	);
 	const containerName = $derived(container.name.replace(/^\//, ''));
-	const workspaceName = $derived(container.localWorkspacePath?.split('/').filter(Boolean).at(-2));
-	const portCount = $derived(Object.keys(container.ports).length);
+	const workspaceName = $derived(containerSolution(container.localWorkspacePath));
 	/** Paths and labels that the menus act on; unknown values are left out. */
 	const details = $derived(
 		(
@@ -78,15 +78,6 @@
 		).filter((entry): entry is [string, string] => Boolean(entry[1]))
 	);
 	/** Published ports, sorted by container port: container port → host port. */
-	const portMappings = $derived(
-		Object.entries(container.ports)
-			.map(([containerPort, hostPort]) => ({
-				containerPort,
-				hostPort,
-				label: getPortLabel(containerPort)
-			}))
-			.sort((a, b) => Number(a.containerPort) - Number(b.containerPort))
-	);
 	/** The exact commands that Open with runs in the terminal drawer, or why it cannot. */
 	const commands = $derived([
 		{
@@ -132,9 +123,6 @@
 			isDefault: DEFAULT_NETWORKS.has(network.name)
 		}))
 	);
-
-	const openTerminal = (id: string, command: string, name: string, cwd: string) =>
-		onOpenTerminal?.(id, command, name, cwd);
 </script>
 
 <!-- Same skeleton as a local workspace row: chevron, identity, chips, then the action pill. -->
@@ -200,43 +188,14 @@
 					<Loader2 size={12} class="animate-spin" />
 					{transition}…
 				</span>
-			{:else if isRunning}
-				{#if portCount > 0}
-					<ServicesMenu {container} {serviceProxyEnabled} />
-				{/if}
-			{:else}
-				<button
-					type="button"
-					onclick={() => void actions.run('start')}
-					class="flex items-center gap-1 rounded-lg px-2 py-1 text-xs font-medium whitespace-nowrap text-[#a3be8c] transition-colors hover:bg-[#e5e9f0] dark:hover:bg-[#434c5e]"
-				>
-					<Play size={12} class="fill-current" />
-					Start
-				</button>
 			{/if}
-			{#if !transition}
-				<BrainAccessButton {container} />
-			{/if}
-			<!-- The same pill as local workspaces: Open with first, then container control. -->
-			<div
-				class="flex items-center rounded-xl border border-[#d8dee9] bg-[#eceff4] p-1 shadow-sm dark:border-[#434c5e] dark:bg-[#2e3440]"
-			>
-				<OpenWithMenu
-					path={container.localWorkspacePath ?? ''}
-					{container}
-					{vscodeSshHost}
-					{serviceProxyEnabled}
-					disabled={Boolean(transition)}
-					onOpenTerminal={openTerminal}
-				/>
-				<div class="mx-0.5 h-4 w-px shrink-0 bg-[#d8dee9] dark:bg-[#434c5e]"></div>
-				<ContainerMoreMenu
-					{container}
-					{actions}
-					onConnectNetwork={onConnectNetwork ? connectThis : undefined}
-					onDisconnectNetwork={(network) => void networkActions.disconnect(network)}
-				/>
-			</div>
+			{#if !transition}<BrainAccessButton {container} />{/if}
+			<DevcontainerControls
+				{container}
+				{actions}
+				{vscodeSshHost}
+				onConnectNetwork={onConnectNetwork ? connectThis : undefined}
+			/>
 		</div>
 	</div>
 
@@ -281,23 +240,11 @@
 
 				<dt class="text-[#4c566a] dark:text-[#d8dee9]/60">Ports</dt>
 				<dd class="min-w-0">
-					{#if portMappings.length > 0}
-						<ul aria-label="Port mapping" class="grid gap-0.5">
-							{#each portMappings as port (port.containerPort)}
-								<li class="flex gap-2">
-									<span class="w-24 shrink-0 truncate text-[#4c566a] dark:text-[#d8dee9]/60"
-										>{port.label}</span
-									>
-									<span class="font-mono text-[#2e3440] dark:text-[#d8dee9]"
-										>{port.containerPort} → host {port.hostPort}</span
-									>
-								</li>
-							{/each}
-						</ul>
-					{:else}
-						<span class="text-[#4c566a] dark:text-[#d8dee9]/60">No published ports</span>
-					{/if}
-					<PublishedPorts bindings={container.portBindings} />
+					<PortList
+						{container}
+						policy={servicePorts}
+						onConfigure={(port) => (configuredPort = port)}
+					/>
 				</dd>
 
 				<dt class="text-[#4c566a] dark:text-[#d8dee9]/60">Networks</dt>
@@ -367,8 +314,7 @@
 			</dl>
 			{#if !isRunning}
 				<p class="text-xs text-[#4c566a] dark:text-[#d8dee9]/60">
-					The commands run when the container is running. While it is stopped, Open with opens the
-					host folder.
+					The commands run when the container is running. Start the container to use them.
 				</p>
 			{/if}
 			{#if copyError}
@@ -377,3 +323,11 @@
 		</div>
 	{/if}
 </div>
+
+{#if configuredPort}<ServiceIdentityDialog
+		{container}
+		port={configuredPort}
+		policy={servicePorts ?? {}}
+		onClose={() => (configuredPort = null)}
+		onSaved={() => void onRefresh()}
+	/>{/if}

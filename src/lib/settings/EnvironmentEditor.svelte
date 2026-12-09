@@ -133,12 +133,13 @@
 	}
 	.panel {
 		border: 1px solid var(--settings-edge);
-		border-radius: 0.5rem;
+		border-radius: 0.75rem;
+		box-shadow: 0 1px 2px 0 rgb(0 0 0 / 0.05);
 		background: var(--settings-surface);
 		overflow: hidden;
 	}
 	.row {
-		padding: 1.1rem;
+		padding: var(--s-pad, 1.1rem);
 		border-bottom: 1px solid var(--settings-edge);
 	}
 	.row:last-child {
@@ -158,12 +159,13 @@
 	input {
 		min-width: 0;
 		width: 100%;
-		min-height: 2.75rem;
+		min-height: var(--s-control-h, 2.75rem);
 		background: var(--settings-bg);
 		color: inherit;
 		border: 1px solid var(--settings-edge);
-		border-radius: 0.4rem;
-		padding: 0.5rem 0.7rem;
+		border-radius: 0.5rem;
+		padding: 0.375rem 0.75rem;
+		font-size: var(--s-control-text, 1rem);
 	}
 	small {
 		display: block;
@@ -182,19 +184,31 @@
 		flex: 1 1 10rem;
 	}
 	button {
-		min-height: 2.75rem;
+		min-height: var(--s-button-h, 2.75rem);
 		border: 1px solid var(--settings-edge);
-		border-radius: 0.4rem;
-		padding: 0.5rem 0.8rem;
+		border-radius: 0.5rem;
+		padding: var(--s-button-pad, 0.5rem 0.8rem);
+		background: var(--s-button-bg, transparent);
+		color: var(--s-button-fg, inherit);
+		font-size: var(--s-button-text, inherit);
+		font-weight: var(--s-button-weight, 400);
 		cursor: pointer;
+	}
+	button:hover:not(:disabled) {
+		background: var(--s-button-hover, transparent);
 	}
 	button:disabled {
 		opacity: 0.5;
 		cursor: default;
 	}
 	.primary {
-		background: var(--settings-accent);
-		color: var(--settings-on-accent);
+		background: #88c0d0;
+		border-color: #88c0d0;
+		color: #2e3440;
+		font-weight: 600;
+	}
+	.primary:hover:not(:disabled) {
+		background: #81a1c1;
 	}
 	.actions span {
 		margin-right: auto;

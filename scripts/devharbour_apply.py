@@ -21,7 +21,7 @@ MESSAGES = {'queued': 'Starting independent worker', 'validate': 'Validating rev
             'recreate': 'Recreating the reviewed DevHarbour instance',
             'health': 'Checking application, Docker and SSH-agent readiness',
             'succeeded': 'DevHarbour is ready. Sign in again.',
-            'failed': 'Apply failed. Last-applied state was not advanced unless readiness completed. Use host logs and apply to recover.'}
+            'failed': 'Apply failed. Last-applied state was not advanced unless readiness completed. Run devharbour logs and devharbour restart on the host to recover.'}
 
 
 def ledger(path):
@@ -65,7 +65,7 @@ def owned_instance(path, config, require_self=False):
     current = cli.inspect(config['instanceName'])
     owner = hashlib.sha256(str(path).encode()).hexdigest()
     if not current or (current.get('Config', {}).get('Labels') or {}).get(cli.LABEL_OWNER) != owner:
-        raise cli.CliError('The configured instance is missing or not owned; use the host CLI')
+        raise cli.CliError('The configured instance is missing or not owned; run devharbour on the host')
     if require_self:
         verify_self(current['Id'])
     return current
@@ -95,7 +95,7 @@ def helper_arguments(path, record, config, current):
         if item == path.parent or path.parent in item.parents:
             continue
         if not item.is_absolute() or any(c in name for c in ',\n\r') or item in path.parent.parents:
-            raise cli.CliError('Unsafe worker input mount; use the host CLI')
+            raise cli.CliError('Unsafe worker input mount; run devharbour restart on the host')
         args += ['--mount', 'type=bind,source=' + name + ',target=' + name + ',readonly']
     args += [current['Image'], '/app/scripts/devharbour_apply.py', '--config', str(path), '--operation', record['id']]
     return args

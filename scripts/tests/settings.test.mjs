@@ -138,7 +138,7 @@ test('remote exposure requires explicit approval', (t) => {
 		true
 	);
 });
-test('password rotation uses a private new file, never changes the running input', (t) => {
+test('password rotation uses a private new file and keeps the previous file', (t) => {
 	const f = fixture(t);
 	const before = read(f);
 	const result = request(f, {
@@ -152,6 +152,87 @@ test('password rotation uses a private new file, never changes the running input
 	assert.equal(readFileSync(path, 'utf8').trim(), sentinel);
 	assert.equal(statSync(path).mode & 0o777, 0o600);
 	assert.equal(readFileSync(join(f.dir, 'password'), 'utf8'), sentinel);
+});
+/** Record the current configuration as the applied one, as a successful start does. */
+function markDeployed(f) {
+	const code = `import sys
+from pathlib import Path
+sys.path.insert(0,'scripts')
+import devharbour as d
+path=Path(sys.argv[1]); config=d.read_json(path); settings=d.normalized(config,path.parent)
+d.atomic_json(path.with_name(path.name+'.state.json'),{'schemaVersion':1,'fingerprint':d.desired_fingerprint(config,settings),'containerId':'abc','appliedAt':1,'deployment':{},'inputDigests':{}})`;
+	const result = spawnSync('python3', ['-c', code, f.path], { cwd: root, encoding: 'utf8' });
+	assert.equal(result.status, 0, result.stderr);
+}
+test('a save reports which changes apply live and which need recreation', (t) => {
+	const f = fixture(t);
+	markDeployed(f);
+	const before = read(f);
+	const live = structuredClone(before.config);
+	live.settings['host-name'] = 'harbour';
+	live.restartPolicy = 'unless-stopped';
+	const saved = request(f, { operation: 'save', revision: before.revision, config: live });
+	assert.equal(saved.ok, true);
+	assert.deepEqual(saved.data.liveChanges, ['host-name', 'restartPolicy']);
+	assert.equal(saved.data.liveOnly, true);
+	assert.equal(saved.data.pending, true);
+	const applied = request(f, {
+		operation: 'mark-applied',
+		revision: saved.data.revision,
+		previous: before.config
+	});
+	assert.equal(applied.ok, true);
+	assert.equal(applied.data.pending, false);
+	const state = JSON.parse(readFileSync(f.path + '.state.json', 'utf8'));
+	assert.equal(state.containerId, 'abc');
+	assert.equal(state.deployment['host-name'], 'harbour');
+
+	const mixed = structuredClone(applied.data.config);
+	mixed.settings['host-name'] = 'other';
+	mixed.settings.port = 3010;
+	const second = request(f, { operation: 'save', revision: applied.data.revision, config: mixed });
+	assert.deepEqual(second.data.liveChanges, ['host-name']);
+	assert.equal(second.data.liveOnly, false);
+	const refused = request(f, {
+		operation: 'mark-applied',
+		revision: second.data.revision,
+		previous: applied.data.config
+	});
+	assert.equal(refused.ok, false);
+	assert.equal(refused.status, 409);
+	assert.equal(read(f).pending, true);
+});
+test('applied state does not advance from a configuration that was not the applied one', (t) => {
+	const f = fixture(t);
+	markDeployed(f);
+	const before = read(f);
+	const pending = structuredClone(before.config);
+	pending.settings.port = 3010;
+	const first = request(f, { operation: 'save', revision: before.revision, config: pending });
+	const live = structuredClone(first.data.config);
+	live.settings['host-name'] = 'harbour';
+	const second = request(f, { operation: 'save', revision: first.data.revision, config: live });
+	assert.equal(second.data.liveOnly, true);
+	const result = request(f, {
+		operation: 'mark-applied',
+		revision: second.data.revision,
+		previous: first.data.config
+	});
+	assert.equal(result.ok, true);
+	assert.equal(result.data.pending, true, 'the pending port change must stay pending');
+});
+test('every setting has a section, one apply policy and a real explanation', (t) => {
+	const data = read(fixture(t));
+	const sections = new Set(['general', 'access', 'tailscale', 'host', 'env', 'ai', 'version']);
+	for (const [key, definition] of Object.entries(data.schema.properties.settings.properties)) {
+		assert.ok(sections.has(definition['x-section']), key + ' has no known section');
+		assert.ok(['live', 'recreate'].includes(definition['x-apply']), key + ' has no apply policy');
+		assert.ok(
+			definition.title && definition.description.length >= 40,
+			key + ' lacks an explanation'
+		);
+		assert.doesNotMatch(definition.description, /Managed launcher setting/);
+	}
 });
 test('env updates preserve comments and existing secrets through copy-on-write', (t) => {
 	const f = fixture(t);
@@ -204,55 +285,112 @@ test('refuses the host CLI lock without losing data', async (t) => {
 });
 test('new CLI lifecycle verbs parse and use the shared setting definitions', () => {
 	const code =
-		"import sys;sys.path.insert(0,'scripts');import devharbour as d;from devharbour_schema import PROPERTIES;assert set(PROPERTIES)==d.STRINGS|d.NUMBERS|d.BOOLEANS|{'env-file'};[d.parser().parse_args([c]) for c in ['start','restart','open','setup','apply']];print('ok')";
+		"import sys;sys.path.insert(0,'scripts');import devharbour as d;from devharbour_schema import PROPERTIES;assert set(PROPERTIES)==d.STRINGS|d.NUMBERS|d.BOOLEANS|{'env-file'};[d.parser().parse_args([c]) for c in ['start','restart','open','use','reset-password','apply']];print('ok')";
 	const result = spawnSync('python3', ['-c', code], { cwd: root, encoding: 'utf8' });
 	assert.equal(result.status, 0, result.stderr);
 	assert.equal(result.stdout.trim(), 'ok');
 });
 
-test('minimal setup asks only for the password twice and keeps integrations off', () => {
-	const code = `import sys,os,pwd
+/** Run a Python snippet against the CLI modules with /.dockerenv hidden. */
+function python(body) {
+	const code = `import sys,os,socket
 from unittest.mock import patch
 from pathlib import Path
 sys.path.insert(0,'scripts')
 import devharbour as d
 import devharbour_quickstart as q
-args=d.parser().parse_args([])
-config={'schemaVersion':1,'instanceName':'devharbour','restartPolicy':'always','settings':{}}
-questions=[]
-def password(prompt):
- questions.append(prompt);return 'fixture-password-12345'
 original=Path.exists
 def exists(path):
  return False if str(path)=='/.dockerenv' else original(path)
-with patch.object(Path,'exists',exists),patch.object(d,'discover_host_agents',return_value=([{'path':'/run/user/1000/gcr/ssh'}],None)),patch.object(q.getpass,'getpass',side_effect=password),patch.object(sys.stdin,'isatty',return_value=True):
+def fresh():
+ return {'schemaVersion':1,'instanceName':'devharbour','restartPolicy':'always','settings':{}}
+${body}
+print('ok')`;
+	const result = spawnSync('python3', ['-c', code], { cwd: root, encoding: 'utf8' });
+	assert.equal(result.status, 0, result.stderr);
+	assert.equal(result.stdout.trim().split('\n').pop(), 'ok');
+}
+test('first start asks no question, selects one agent and returns a random password', () => {
+	python(`args=d.parser().parse_args(['--non-interactive'])
+config=fresh()
+with patch.object(Path,'exists',exists),patch.object(d,'discover_host_agents',return_value=([{'path':'/run/user/1000/gcr/ssh'}],None)),patch.object(q,'port_is_free',return_value=True),patch('builtins.input',side_effect=AssertionError('must not prompt')):
  result=q.quickstart(d,config,args)
-assert result=='fixture-password-12345' and len(questions)==2
+assert isinstance(result,str) and len(result)>=40 and args.first_run is True
 assert config['settings']['port']==3000 and config['settings']['bind-address']=='127.0.0.1'
-assert not any(config['settings'].get(k) for k in ['brain','brain-funnel','bootstrap','tailscale-socket'])
-print('ok')`;
-	const result = spawnSync('python3', ['-c', code], { cwd: root, encoding: 'utf8' });
-	assert.equal(result.status, 0, result.stderr);
-	assert.equal(result.stdout.trim(), 'ok');
+assert config['settings']['ssh-agent-socket']=='/run/user/1000/gcr/ssh' and 'ai-port' not in config['settings']
+assert not any(config['settings'].get(k) for k in ['brain','brain-funnel','bootstrap','tailscale-socket'])`);
 });
-test('ambiguous agent discovery never prompts for or writes a password', () => {
-	const code = `import sys
-from pathlib import Path
-from unittest.mock import patch
-sys.path.insert(0,'scripts')
-import devharbour as d
-import devharbour_quickstart as q
-args=d.parser().parse_args([])
-config={'schemaVersion':1,'instanceName':'devharbour','restartPolicy':'always','settings':{}}
-with patch.object(Path,'exists',return_value=False),patch.object(d,'discover_host_agents',return_value=([],None)),patch.object(q.getpass,'getpass',side_effect=AssertionError('must not prompt')):
- try:q.quickstart(d,config,args)
- except d.CliError:pass
- else:raise AssertionError('ambiguous host agent was accepted')
-assert 'password-file' not in config['settings']
-print('ok')`;
-	const result = spawnSync('python3', ['-c', code], { cwd: root, encoding: 'utf8' });
-	assert.equal(result.status, 0, result.stderr);
-	assert.equal(result.stdout.trim(), 'ok');
+test('first start without one trusted agent starts without an agent', () => {
+	python(`for found in ([], [{'path':'/a'},{'path':'/b'}]):
+ config=fresh(); args=d.parser().parse_args([])
+ with patch.object(Path,'exists',exists),patch.object(d,'discover_host_agents',return_value=(found,None)),patch.object(q,'port_is_free',return_value=True):
+  assert q.quickstart(d,config,args)
+ assert 'ssh-agent-socket' not in config['settings']`);
+});
+test('first start moves to the next free ports and keeps a saved port', () => {
+	python(`busy={3000,3001,3002}
+config=fresh(); args=d.parser().parse_args([])
+with patch.object(Path,'exists',exists),patch.object(d,'discover_host_agents',return_value=([],None)),patch.object(q,'port_is_free',side_effect=lambda port,host='127.0.0.1': port not in busy):
+ q.quickstart(d,config,args)
+ assert config['settings']['port']==3003 and config['settings']['ai-port']==3004, config['settings']
+ saved=fresh(); saved['settings']['port']=3000
+ q.quickstart(d,saved,d.parser().parse_args([]))
+ assert saved['settings']['port']==3000
+ try: q.free_port(3000,span=3)
+ except RuntimeError: pass
+ else: raise AssertionError('no free port was accepted')
+listener=socket.socket(); listener.bind(('127.0.0.1',0)); listener.listen()
+assert q.port_is_free(listener.getsockname()[1]) is False
+listener.close()`);
+});
+test('a setup code is stored as a digest and the link carries it in the fragment', (t) => {
+	const f = fixture(t);
+	python(`import io,json,hashlib,contextlib,stat
+path=Path(${JSON.stringify(f.path)})
+out=io.StringIO()
+with contextlib.redirect_stdout(out):
+ d.print_setup_link(path,{'port':3005,'bind-address':'127.0.0.1'})
+link=[w for w in out.getvalue().split() if w.startswith('http')][0]
+base,code=link.split('#')
+assert base=='http://127.0.0.1:3005/setup' and len(code)>=40
+file=d.setup_code_path(path)
+record=json.loads(file.read_text())
+assert record['digest']==hashlib.sha256(code.encode()).hexdigest() and code not in file.read_text()
+assert stat.S_IMODE(file.stat().st_mode)==0o600 and 0 < record['expiresAt']-__import__('time').time() <= 86400`);
+});
+test('a live change is applied state only for the exact container', () => {
+	python(`container={'Id':'abc','Config':{'Labels':{d.LABEL_FINGERPRINT:'old'}}}
+assert d.deployed(container,'old',None)
+assert not d.deployed(container,'new',None)
+assert d.deployed(container,'new',{'containerId':'abc','fingerprint':'new'})
+assert not d.deployed(container,'new',{'containerId':'other','fingerprint':'new'})
+assert not d.deployed(container,'new',{'containerId':'abc','fingerprint':'old'})`);
+});
+test('a live password change advances applied state only when nothing else is pending', (t) => {
+	for (const pendingBefore of [false, true]) {
+		const f = fixture(t);
+		const statePath = f.path + '.state.json';
+		python(`import json
+path=Path(${JSON.stringify(f.path)})
+config=json.loads(path.read_text())
+settings=d.normalized(config,path.parent)
+fingerprint=${pendingBefore ? "'0'*64" : 'd.desired_fingerprint(config,settings)'}
+d.atomic_json(Path(${JSON.stringify(statePath)}),{'schemaVersion':1,'fingerprint':fingerprint,'containerId':'abc','appliedAt':1,'deployment':{},'inputDigests':{}})`);
+		const before = read(f);
+		assert.equal(before.pending, pendingBefore);
+		const result = request(f, {
+			operation: 'password',
+			revision: before.revision,
+			password: sentinel,
+			live: true
+		});
+		assert.equal(result.ok, true);
+		assert.equal(result.data.pending, pendingBefore);
+		const state = JSON.parse(readFileSync(statePath, 'utf8'));
+		assert.equal(state.containerId, 'abc');
+		if (!pendingBefore)
+			assert.equal(state.deployment['password-file'], result.data.config.settings['password-file']);
+	}
 });
 test('the managed CLI launcher passes the canonical config path as literal data', (t) => {
 	const f = fixture(t);

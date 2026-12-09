@@ -20,8 +20,7 @@ agent activity.
 ## Quickstart
 
 **You need:** A Linux host with running Docker that your user can access, Bash,
-`curl`, and Python 3.9+ with `venv` and `pip`. The quickstart also needs one
-SSH agent that DevHarbour can verify on the Docker host. You do not need Node.js.
+`curl`, and Python 3.9+. You do not need Node.js.
 
 1. On the Docker host, run the [installer](scripts/install-devharbour.sh) as your
    normal user, without `sudo`. The command runs the installer from `main`.
@@ -31,7 +30,7 @@ SSH agent that DevHarbour can verify on the Docker host. You do not need Node.js
    curl -fsSL https://raw.githubusercontent.com/axelthas/devharbour/main/scripts/install-devharbour.sh | bash
    ```
 
-2. Start DevHarbour and set a login password of at least 12 characters when asked.
+2. Start DevHarbour. The command asks no question.
 
    ```bash
    devharbour
@@ -40,27 +39,44 @@ SSH agent that DevHarbour can verify on the Docker host. You do not need Node.js
    If the command is not on your `PATH`, use `~/.local/bin/devharbour` or follow
    the installer's `PATH` instructions.
 
-3. Open [http://127.0.0.1:3000](http://127.0.0.1:3000) on the host and sign in.
+3. Open the setup link that the command prints, and set your login password. The
+   page also shows what the first start decided for you.
+   The link works once and for 24 hours. `devharbour reset-password` prints a new link.
 
-The installer installs the CLI without cloning the repository. The first run
-uses `ghcr.io/axelthas/devharbour:latest` and binds to localhost. DevHarbour pulls
-the image if it is not already present. If DevHarbour cannot identify your host account or
-SSH agent, run `devharbour setup` to choose them explicitly.
+The first start uses `ghcr.io/axelthas/devharbour:latest`, listens on this
+computer only, and uses port 3000. When port 3000 is in use, it uses the next free
+port and prints it. When exactly one SSH agent runs on the host, DevHarbour connects
+it. Otherwise DevHarbour starts without an agent, and Git over SSH does not work
+until you select an agent in **Settings**, **Workspace and SSH**.
 
-**Use `devharbour setup`** for a custom workspace, private Tailscale HTTPS, or a
-local image build. Choose **Save only**, then run `devharbour apply` to review and
-start the deployment. Merging to `main` does not publish a Docker image. To use
-changes that are not in a release yet, select a local build from `main` in setup
-(requires Git and Docker Buildx).
+You configure everything else in DevHarbour: select the gear in the header.
 
 ## Open your first project
 
-1. Put a Git repository with a `devcontainer.json` under your workspace root in
-   `<workspace-root>/<project>/<repository>` order. The quickstart workspace
-   root is `~/devharbour-workspaces`.
-2. In **Local Workspaces**, find the repository and select **Build & Start**.
-3. Use **Open with** to open a terminal or editor. Use **Services** to open the
-   ports the container publishes.
+Select **New workspace** in the title row of **Local Workspaces**. The menu has two
+items:
+
+- **Empty workspace.** Enter a folder name and select **Create**. Paste the Git URL of
+  a repository and select **Clone**. A repository with a `devcontainer.json` then
+  shows **Build & Start**.
+- **Complete solution.** A guided setup with Dev Bootstrap. When Dev Bootstrap is not
+  installed, the item is **Install Dev Bootstrap**.
+
+The workspace root of a new installation is `~/devharbour-workspaces`. Workspaces
+have the order `<workspace-root>/<project>/<repository>`. Use **Open with** to open a
+terminal or editor. Use **Services** to open the ports that the container publishes.
+
+## Switch between services on desktop
+
+With private Tailscale HTTPS configured, **Services → Open in DevHarbour** opens
+an approved service in the main area and adds it to the left dock. Switch back
+with **Home** or the dock. The six most recently used app frames stay loaded.
+Brain and the terminal drawer remain available while you switch.
+
+Use **Open in new tab**, Ctrl/Cmd-click, or middle-click to open an app separately.
+An app that blocks framing or requires an external sign-in can still use this
+path. Without an isolated HTTPS origin, DevHarbour keeps the existing separate
+launch behavior. Phone controls are unchanged.
 
 ## Run more copies of a Compose sandbox
 
@@ -78,31 +94,39 @@ template and `DEVHARBOUR_INSTANCE_RESERVED` to keep CIDR ranges free.
 
 ## Manage DevHarbour
 
-Open **Settings** in the desktop header or the mobile **Host** sheet to edit the
-same configuration as the CLI. **Save only** does not change the running
-instance. Use **Save & recreate** to review and apply new edits, or **Review and
-recreate** to apply changes you already saved. Recreation retains named volumes,
-but ends DevHarbour login sessions, agent grants, and active terminals. Direct
-launcher deployments do not have managed Settings by default. Older managed
-instances may need one reviewed recreation from the CLI to enable Settings.
+Select the gear in the desktop header, or **Settings** in the mobile **Host** sheet.
+Each setting states what it is for and has one pill:
 
-| Command              | What it does                                            |
-| -------------------- | ------------------------------------------------------- |
-| `devharbour status`  | Show the managed instance status.                       |
-| `devharbour logs`    | Show its logs.                                          |
-| `devharbour open`    | Open the last successfully applied URL.                 |
-| `devharbour apply`   | Review and apply saved configuration.                   |
-| `devharbour restart` | Restart the current container without applying changes. |
-| `devharbour stop`    | Stop the managed instance.                              |
+- **Live:** the change applies at once. Nothing restarts.
+- **Recreate:** DevHarbour replaces its container and keeps its volumes. Your
+  devcontainers keep running. You sign in again.
 
-Run the installer again to update the CLI. It preserves your configuration and
+**Save only** stores Recreate changes without applying them. **Save & recreate**
+reviews and applies them. Direct launcher deployments do not have managed Settings.
+
+The `devharbour` command controls DevHarbour and selects its version. It has no
+setting options.
+
+| Command                         | What it does                                            |
+| ------------------------------- | ------------------------------------------------------- |
+| `devharbour`                    | Start DevHarbour and print its address.                 |
+| `devharbour stop`               | Stop DevHarbour. Devcontainers keep running.            |
+| `devharbour restart`            | Restart DevHarbour and apply saved settings.            |
+| `devharbour status`             | Show the state and whether saved settings are applied.  |
+| `devharbour logs`               | Show the logs.                                          |
+| `devharbour open`               | Open the last successfully applied address.             |
+| `devharbour use <version>`      | Run a published image version, for example `latest`.    |
+| `devharbour use --branch <ref>` | Build and run a source branch, tag or commit.           |
+| `devharbour reset-password`     | Print a new one-time link that sets the login password. |
+
+Run the installer again to update the command. It preserves your configuration and
 data. It does not update the running Docker image. See the
-[CLI reference](scripts/README.md#installed-devharbour-cli) for image choices,
-unattended setup, and upgrades from Devcontainer Dashboard.
+[command reference](scripts/README.md#installed-devharbour-cli) for approvals,
+private files, and upgrades from Devcontainer Dashboard.
 
 ## Optional: connect an external agent over MCP
 
-Enable the DevHarbour MCP server in Settings or the setup wizard. It is off by
+Enable the DevHarbour MCP server in Settings. It is off by
 default. In your agent's MCP client, enter the `/mcp` URL shown in the **Brain**
 panel and set `Authorization: Bearer <token>`. If the agent runs off-host, it
 needs a reachable HTTPS endpoint.
@@ -140,3 +164,14 @@ screenshots from demo data.
   instances, kinds, the `x-devharbour` descriptor and presenters.
 - [Developer guide](AGENTS.md) and [architecture](ARCHITECTURE.md): local
   development, project conventions, and checks.
+
+### Native OpenCode chat and existing AI volumes
+
+The Agent app provides a native chat and an OpenCode TUI. Native chat requires
+OpenCode v2.4.4 or later in the v2 series. New AI volumes are seeded with 2.4.4;
+an existing AI volume keeps its own executable. To update an older persisted
+installation, run `~/.opencode/bin/opencode upgrade 2.4.4` as the DevHarbour
+operator inside its container, then restart DevHarbour. Do not remove the AI
+volume: it holds conversations and configuration. OpenCode permission prompts
+follow its configured policy; they are not a sandbox for its Docker or filesystem
+access.

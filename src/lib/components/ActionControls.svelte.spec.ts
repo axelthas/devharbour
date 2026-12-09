@@ -1,9 +1,8 @@
-/** Browser regressions for rebuild confirmation, errors, lifecycle, and both devcontainer views. */
+/** Browser regressions for rebuild confirmation, errors, lifecycle, and the devcontainer row. */
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { page } from 'vitest/browser';
 import { mount, unmount } from 'svelte';
 import ActionControls from './ActionControls.svelte';
-import DevcontainerCard from './DevcontainerCard.svelte';
 import DevcontainerRow from './DevcontainerRow.svelte';
 import type { ContainerData } from '$lib/types';
 
@@ -38,19 +37,15 @@ afterEach(async () => {
 });
 
 describe('Rebuild and restart', () => {
-	it.each([
-		['grid', DevcontainerCard],
-		['list', DevcontainerRow]
-	] as const)('is available in the %s view container menu', async (_name, Component) => {
+	it('is visible in the devcontainer row controls', async () => {
 		mounted.push(
-			mount(Component, {
+			mount(DevcontainerRow, {
 				target: target(),
 				props: { container, onRefresh: async () => {} }
 			})
 		);
-		await page.getByRole('button', { name: 'Container actions: fixture' }).click();
 		await expect
-			.element(page.getByRole('menuitem', { name: 'Rebuild and restart…' }))
+			.element(page.getByRole('button', { name: 'Rebuild and restart fixture' }))
 			.toBeEnabled();
 	});
 
@@ -194,7 +189,7 @@ describe('Rebuild and restart', () => {
 		await expect.element(page.getByRole('button', { name: 'Rebuild and restart' })).toBeDisabled();
 	});
 
-	it('disables rebuilding in the container menu when the configuration label is absent', async () => {
+	it('disables the visible rebuild control when the configuration label is absent', async () => {
 		mounted.push(
 			mount(DevcontainerRow, {
 				target: target(),
@@ -204,9 +199,8 @@ describe('Rebuild and restart', () => {
 				}
 			})
 		);
-		await page.getByRole('button', { name: 'Container actions: fixture' }).click();
 		await expect
-			.element(page.getByRole('menuitem', { name: 'Rebuild and restart…' }))
+			.element(page.getByRole('button', { name: 'Rebuild and restart fixture' }))
 			.toBeDisabled();
 	});
 

@@ -1,7 +1,23 @@
 import { AUTH_COOKIE_NAME, assertAuthConfigured, isSessionValid } from '$lib/server/auth';
 import { sameOrigin } from '$lib/server/requestPolicy';
 import type { Handle } from '@sveltejs/kit';
-const PUBLIC_PATHS = new Set(['/login', '/robots.txt']);
+const PUBLIC_PATHS = new Set(['/login', '/setup', '/robots.txt']);
+
+/** Prevent an embedded service from navigating its frame into the operator UI. */
+function protectDocument(response: Response, route: string | null): Response {
+	// The dock wrapper sets a stricter per-service frame-src and allows only this parent.
+	if (route === '/api/services/dock/[serviceRef]/[port]' || route === '/api/editor/[id]/frame')
+		return response;
+	if (!response.headers.get('content-type')?.startsWith('text/html')) return response;
+	const headers = new Headers(response.headers);
+	headers.append('content-security-policy', "frame-ancestors 'none'");
+	headers.set('x-frame-options', 'DENY');
+	return new Response(response.body, {
+		status: response.status,
+		statusText: response.statusText,
+		headers
+	});
+}
 
 /** Enforce browser-origin writes before authentication in HTTP and Tailscale deployments. */
 export const handle: Handle = async ({ event, resolve }) => {
@@ -22,8 +38,9 @@ export const handle: Handle = async ({ event, resolve }) => {
 			return new Response('Dashboard origin required', { status: 403 });
 	}
 	if (PUBLIC_PATHS.has(event.url.pathname) || event.url.pathname.startsWith('/_app/'))
-		return resolve(event);
-	if (isSessionValid(event.cookies.get(AUTH_COOKIE_NAME))) return resolve(event);
+		return protectDocument(await resolve(event), event.route.id);
+	if (isSessionValid(event.cookies.get(AUTH_COOKIE_NAME)))
+		return protectDocument(await resolve(event), event.route.id);
 	if (event.url.pathname.startsWith('/api/'))
 		return new Response(JSON.stringify({ message: 'Authentication required' }), {
 			status: 401,

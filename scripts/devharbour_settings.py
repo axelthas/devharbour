@@ -51,8 +51,7 @@ def bounded_read(path):
 def document(path):
     """Load the saved document using the same shape checks as the CLI."""
     bounded_read(path)
-    args = cli.parser().parse_args(['configure', '--config', str(path), '--non-interactive'])
-    _, config = cli.merge_config(path, args)
+    _, config = cli.load_config(path)
     validate(config)
     return config
 
@@ -117,7 +116,7 @@ def snapshot(path, config):
             'appliedAt': state.get('appliedAt') if type(state.get('appliedAt')) is int else None,
             'appliedUrl': address(applied) if isinstance(applied, dict) and applied else None,
             'environment': variables, 'environmentEditable': env_path is not None,
-            'applyCommand': 'devharbour --config ' + shlex.quote(str(path)) + ' apply'}
+            'applyCommand': 'devharbour --config ' + shlex.quote(str(path)) + ' restart'}
 
 
 def validate_deployment(config, path):
@@ -144,10 +143,10 @@ def save_config(path, old, payload, publish=True):
     config = copy.deepcopy(config)
     validate(config)
     if config['instanceName'] != old['instanceName']:
-        raise SettingsError('Instance name is immutable. Use the host CLI for legacy migration.')
+        raise SettingsError('Instance name is immutable in Settings. Edit the configuration file on the host to migrate a legacy name.')
     for key, definition in PROPERTIES.items():
         if definition.get('x-web-editable') is False and config['settings'].get(key) != old['settings'].get(key):
-            raise SettingsError('Use the dedicated control or host CLI for ' + key)
+            raise SettingsError('Use the dedicated control or the configuration file for ' + key)
     before_source = old.get('source', {})
     source = config.get('source', {})
     if any(source.get(k) != before_source.get(k) for k in ('checkout', 'revision')):
@@ -222,6 +221,64 @@ def replace_private_input(path, config, payload, password=False):
             new_path.unlink()
 
 
+def advance_applied(path, before, after):
+    """Record a change that the running instance applied without recreation.
+
+    The last-applied state advances only when nothing else was pending. A pending
+    Recreate change keeps the state unchanged, and the instance stays pending.
+    """
+    state_path = path.with_name(path.name + '.state.json')
+    if not state_path.exists():
+        return
+    state = cli.read_json(state_path)
+    try:
+        if not isinstance(state, dict) or state.get('fingerprint') != cli.desired_fingerprint(before, cli.normalized(before, path.parent)):
+            return
+    except OSError:
+        return
+    settings = cli.normalized(after, path.parent)
+    execution = dict(settings)
+    execution.pop('health-timeout', None)
+    state.update({'fingerprint': cli.desired_fingerprint(after, settings),
+                  'deployment': {'instanceName': after['instanceName'], 'restartPolicy': after['restartPolicy'], **execution},
+                  'inputDigests': {source: cli.file_digest(source) for source in [settings['password-file'], *settings.get('env-file', [])]}})
+    cli.atomic_json(state_path, state)
+
+
+def changed_keys(before, after):
+    """Name the settings that differ between two configurations."""
+    keys = {key for key in set(before['settings']) | set(after['settings'])
+            if before['settings'].get(key) != after['settings'].get(key)}
+    if before['restartPolicy'] != after['restartPolicy']:
+        keys.add('restartPolicy')
+    if before.get('source') != after.get('source'):
+        keys.add('source')
+    return keys
+
+
+def is_live(key):
+    """Report whether a changed key applies without recreation."""
+    return key == 'restartPolicy' or PROPERTIES.get(key, {}).get('x-apply') == 'live'
+
+
+def mark_applied(path, config, payload):
+    """Advance last-applied state after the server applied live changes.
+
+    The caller supplies the configuration before its save. The state advances
+    only when that configuration was the applied one and every difference to
+    the saved configuration has the Live policy.
+    """
+    previous = payload.get('previous')
+    if not isinstance(previous, dict):
+        raise SettingsError('The previous configuration is required.')
+    validate(previous)
+    cli.validate_types(previous['settings'])
+    changed = changed_keys(previous, config)
+    if not changed or not all(is_live(key) for key in changed):
+        raise SettingsError('Only live changes apply without recreation.', 409)
+    advance_applied(path, previous, config)
+
+
 def apply_review(path, config, payload):
     """Validate a candidate without saving it and bind a short-lived review token."""
     import devharbour_apply as apply
@@ -288,7 +345,7 @@ def apply_queue(path, config, payload):
     result = cli.run(argv, capture=True, check=False)
     if result.returncode:
         apply.advance(path, identifier, 'failed')
-        raise SettingsError('Settings were saved, but the independent worker could not start. Use host devharbour apply.', 409)
+        raise SettingsError('Settings were saved, but the independent worker could not start. Run devharbour restart on the host.', 409)
     return {'operation': apply.public(record)}
 
 
@@ -307,11 +364,11 @@ def main():
     if not isinstance(payload, dict):
         raise SettingsError('A JSON object is required.')
     operation = payload.get('operation', 'read')
-    if operation not in {'read', 'save', 'environment', 'password', 'apply-review', 'apply-queue', 'apply-status'}:
+    if operation not in {'read', 'save', 'environment', 'password', 'mark-applied', 'apply-review', 'apply-queue', 'apply-status'}:
         raise SettingsError('Unknown Settings operation.')
     # Fail if the mount is absent. Do not create a new private config accidentally.
     if not path.is_file():
-        raise SettingsError('Managed configuration is unavailable. Recreate with the updated host CLI.', 409)
+        raise SettingsError('Managed configuration is unavailable. Install the current devharbour command on the host, then run devharbour restart.', 409)
     if operation == 'apply-status':
         import devharbour_apply as apply
         print(json.dumps({'ok': True, 'data': {'operation': apply.public(apply.status(path))}}))
@@ -328,9 +385,21 @@ def main():
             if payload.get('revision') != revision(path, config):
                 raise SettingsError('Settings changed on the host. Reload before saving.', 409)
             if operation == 'save':
+                before = config
                 config = save_config(path, config, payload)
+                changed = changed_keys(before, config)
+                result = snapshot(path, config)
+                result['liveChanges'] = sorted(key for key in changed if is_live(key))
+                result['liveOnly'] = bool(changed) and len(result['liveChanges']) == len(changed)
+                print(json.dumps({'ok': True, 'data': result}))
+                return
+            if operation == 'mark-applied':
+                mark_applied(path, config, payload)
             else:
+                before = config
                 config = replace_private_input(path, config, payload, operation == 'password')
+                if operation == 'password' and payload.get('live') is True:
+                    advance_applied(path, before, config)
         print(json.dumps({'ok': True, 'data': snapshot(path, config)}))
 
 

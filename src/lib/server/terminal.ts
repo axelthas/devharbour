@@ -73,7 +73,7 @@ export function isCancelledExit(exitCode: number, signal?: number): boolean {
 	return (signal !== undefined && CANCEL_SIGNALS.has(signal)) || CANCEL_SIGNALS.has(exitCode - 128);
 }
 /** Remove dashboard credentials and editor launch hooks from child environments. */
-function buildFilteredEnv(): Record<string, string> {
+export function buildFilteredEnv(): Record<string, string> {
 	const result: Record<string, string> = {};
 	for (const [key, value] of Object.entries(process.env)) {
 		if (

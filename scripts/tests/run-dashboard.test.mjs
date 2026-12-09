@@ -210,8 +210,8 @@ test('registry mode: pulls the default image and runs attached with stable volum
 	assert.equal(run.args[run.args.indexOf('--name') + 1], 'devharbour');
 	assert.ok(run.args.includes('--rm'));
 	assert.ok(run.args.includes('127.0.0.1:3000:3000'));
-	assert.ok(run.args.includes('dashboard_data:/data'));
-	assert.ok(run.args.includes('ddash_zsh_data:/dashboard-history'));
+	assert.ok(run.args.includes('devharbour_data:/data'));
+	assert.ok(run.args.includes('devharbour_history:/dashboard-history'));
 	assert.ok(run.args.includes('type=bind,source=/var/run/docker.sock,target=/var/run/docker.sock'));
 	assert.ok(
 		run.args.includes(
@@ -276,7 +276,7 @@ test('registry mode: forwards only the explicitly selected agent and host name',
 	assert.ok(!runCall(r).args.some((arg) => arg.includes('ignored-environment')));
 });
 
-test('missing socket argument cannot fall back to host SSH_AUTH_SOCK', (t) => {
+test('a missing socket argument starts without an agent and never reads host SSH_AUTH_SOCK', (t) => {
 	const f = fixture(t);
 	const missing = f.run(
 		[
@@ -291,9 +291,25 @@ test('missing socket argument cannot fall back to host SSH_AUTH_SOCK', (t) => {
 		'\n',
 		false
 	);
-	assert.notEqual(missing.status, 0);
-	assert.match(missing.stderr, /--ssh-agent-socket is required/);
-	assert.equal(missing.calls.length, 0);
+	assert.equal(missing.status, 0, missing.stderr);
+	assert.doesNotMatch(JSON.stringify(missing.calls), /environment-agent|SSH_AUTH_SOCK/);
+	const bootstrap = f.run(
+		[
+			...identityFlags,
+			'--non-interactive',
+			'--no-create-workspace',
+			'--bootstrap',
+			'--password-file',
+			f.passwordFile
+		],
+		{},
+		false,
+		'\n',
+		false
+	);
+	assert.notEqual(bootstrap.status, 0);
+	assert.match(bootstrap.stderr, /--bootstrap requires --ssh-agent-socket/);
+	assert.equal(bootstrap.calls.length, 0);
 });
 
 test('removed directory and negative bootstrap flags fail before Docker calls', (t) => {

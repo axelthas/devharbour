@@ -1,4 +1,0 @@
-# Private CLI environment only. Do not install these into system Python.
-questionary==2.1.1
-prompt_toolkit==3.0.52
-wcwidth==0.7.0

@@ -7,13 +7,17 @@ work log or a list of implementation steps.
 ## Find a specification
 
 - [DevHarbour product specification](initial_specification.md)
+- [Desktop app shell and Brain pane](feature_app_shell/feature_specification_app_shell.md)
 - [Local workspaces, terminals, and bootstrap](feature_bootstrap/feature_specification_bootstrap.md)
 - [Brain shell access over MCP](feature_brain_access/feature_specification_brain_access.md)
 - [Compose sandboxes](feature_compose_sandbox/feature_specification_compose_sandbox.md)
 - [Compose instances](feature_compose_instances/feature_specification_compose_instances.md)
+- [Editor](feature_editor/feature_specification_editor.md)
 - [Git ref menu](feature_git_refs/feature_specification_git_refs.md)
 - [Managed Settings and recreation](feature_settings/feature_specification_settings.md)
+- [Service identity and launch](feature_service_identity/feature_specification_service_identity.md)
 - [Terminal engine switcher](feature_terminal_engines/feature_specification_terminal_engines.md)
+- [vscode.dev tunnel](feature_vscode_dev/feature_specification_vscode_dev.md)
 
 Use the [project README](../README.md) for operator instructions, the
 [architecture reference](../ARCHITECTURE.md) for system structure, and the

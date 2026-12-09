@@ -38,6 +38,8 @@ function stubRequests(operation: (url: string, init?: RequestInit) => Promise<Re
 	const fetch = vi.fn(async (url: string, init?: RequestInit) => {
 		if (url === '/api/bootstrap') return Response.json({ installed: false, repoPath: '' });
 		if (url === '/api/bootstrap/providers') return Response.json([]);
+		// The guided status is a read too; without this line it would consume the operation response.
+		if (url === '/api/bootstrap/guided') return Response.json({ available: false, runs: [] });
 		return operation(url, init);
 	});
 	vi.stubGlobal('fetch', fetch);

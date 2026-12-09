@@ -22,9 +22,8 @@ import urllib.error
 import urllib.parse
 import urllib.request
 import subprocess
-import venv
 
-FILES = ('devharbour.schema.json', 'devharbour_schema.py', 'devharbour_quickstart.py', 'devharbour_settings.py', 'devharbour.py', 'devharbour_ui.py', 'devharbour_source.py', 'devharbour_env.py', 'devharbour_banner.py', 'requirements-cli.txt', 'run-dashboard.sh')
+FILES = ('devharbour.schema.json', 'devharbour_schema.py', 'devharbour_quickstart.py', 'devharbour_settings.py', 'devharbour.py', 'devharbour_source.py', 'devharbour_env.py', 'devharbour_banner.py', 'run-dashboard.sh')
 MARKER = '# devharbour-managed-command-v1'
 REPO_SLUG = 'axelthas/devharbour'
 REPO_NAME = REPO_SLUG.rsplit('/', 1)[1]
@@ -99,31 +98,6 @@ def source_metadata(args, identity):
     return {'repository': REPOSITORY, 'revision': identity, 'ref': args.ref}
 
 
-def python_environment(args, runtime):
-    """Install pinned terminal libraries in our own versioned virtual environment only."""
-    identity = hashlib.sha256((runtime / 'requirements-cli.txt').read_bytes()).hexdigest()[:16] + '-' + sys.implementation.cache_tag
-    destination = args.data_dir / ('venv-' + identity)
-    if destination.is_symlink():
-        raise InstallError('Refusing symlink Python environment')
-    python = destination / 'bin/python'
-    if not python.exists():
-        try:
-            venv.EnvBuilder(with_pip=True).create(destination)
-            destination.chmod(0o700)
-        except (OSError, subprocess.SubprocessError) as error:
-            raise InstallError('Create the Python virtual environment: check venv and pip (some Linux distributions require python3-venv).') from error
-    check = subprocess.run([str(python), '-c', 'import questionary,prompt_toolkit,wcwidth'], capture_output=True)
-    marker = destination / '.devharbour-requirements'
-    if check.returncode or not marker.exists() or marker.read_text() != identity:
-        print('Installing menu dependencies in a private Python environment...', flush=True)
-        try:
-            subprocess.run([str(python), '-m', 'pip', 'install', '--require-virtualenv', '--disable-pip-version-check', '-r', str(runtime / 'requirements-cli.txt')], check=True)
-        except (OSError, subprocess.SubprocessError) as error:
-            raise InstallError('Install the Python menu dependencies: check the pip output above.') from error
-        marker.write_text(identity)
-    return python
-
-
 def environment_file(args, runtime):
     """Create the default devcontainer environment file once; never overwrite it."""
     if args.no_env_file:
@@ -179,7 +153,8 @@ def install(args):
         with os.fdopen(fd_metadata, 'w') as output:
             output.write(json.dumps(metadata, indent=2) + '\n')
         os.replace(temp_metadata, runtime / 'SOURCE.json')
-        python = python_environment(args, runtime)
+        # The command uses the standard library only, so it runs with this Python.
+        python = Path(sys.executable).absolute()
         env_path, env_created = environment_file(args, runtime)
         fd, temporary = tempfile.mkstemp(prefix='.devharbour-', dir=args.bin_dir)
         try:
@@ -192,15 +167,30 @@ def install(args):
         finally:
             if os.path.exists(temporary):
                 os.unlink(temporary)
-    print('Installed:', destination)
-    print('Source:', identity)
-    if str(args.bin_dir) not in os.environ.get('PATH', '').split(os.pathsep):
-        print('Add this directory to PATH: export PATH=' + shlex.quote(str(args.bin_dir)) + ':"$PATH"')
-        print('Or run directly:', destination)
-    print('Source checkout: cloned on demand if a local build is selected')
+    report(args, destination, identity, env_path, env_created)
+
+
+def short_path(path):
+    """Return a path with the home directory of the operator written as `~`."""
+    text, home = str(path), str(Path.home())
+    return '~' + text[len(home):] if home != '/' and (text == home or text.startswith(home + '/')) else text
+
+
+def report(args, destination, identity, env_path, env_created):
+    """Print the result as short check-mark lines and name the one next command."""
+    color = sys.stdout.isatty() and 'NO_COLOR' not in os.environ and os.environ.get('TERM', '') != 'dumb'
+    paint = lambda code, text: '\033[' + code + 'm' + text + '\033[0m' if color else text
+    ok, note = paint('32', '\u2713'), paint('33', '\u2022')
+    revision = identity if identity.startswith('local-') else identity[:12]
+    print(ok, 'Installed the devharbour command in', short_path(args.bin_dir), '(source ' + revision + ')')
     if env_path:
-        print('Devcontainer environment:', env_path, '(created with defaults and a generated OPENCODE_PASSWORD)' if env_created else '(existing file kept unchanged)')
-    print('Run devharbour for localhost startup; use devharbour setup for advanced settings. Existing configuration and containers were not changed.')
+        print(ok if env_created else note, ('Created the devcontainer environment file ' if env_created else 'Kept the existing devcontainer environment file ') + short_path(env_path))
+    print(ok, 'Existing configuration and containers are unchanged')
+    on_path = str(args.bin_dir) in os.environ.get('PATH', '').split(os.pathsep)
+    if not on_path:
+        print(note, short_path(args.bin_dir), 'is not in PATH. Add it: export PATH=' + shlex.quote(str(args.bin_dir)) + ':"$PATH"')
+    print('\n  Run  ' + ('devharbour' if on_path else str(destination)))
+    print(paint('2', '  It asks no question. It starts DevHarbour and prints a link that sets your login password.'))
 
 
 def main():

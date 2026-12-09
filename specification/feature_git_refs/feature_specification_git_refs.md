@@ -28,6 +28,7 @@ The earlier picker had these limits:
 | GR-10 | Local rows show `↑ahead ↓behind` against their upstream, or `gone` when the upstream was deleted. The remote row of the current upstream is marked `upstream`.                            |
 | GR-11 | A section shows at most 100 rows. The header then shows `100 of N`. The search finds the other rows.                                                                                      |
 | GR-12 | The toolbar shows the time of the last fetch, from the modification time of `.git/FETCH_HEAD`.                                                                                            |
+| GR-13 | The **Bootstrap** strip uses the same menu for the Dev Bootstrap checkout, through the `/api/bootstrap` routes. It has no **Pull**: **Update** runs the provider update command.          |
 
 ## Decisions
 

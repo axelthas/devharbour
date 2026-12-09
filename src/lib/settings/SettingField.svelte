@@ -1,5 +1,6 @@
 <script lang="ts">
 	/** A typed shared-schema field. Blank means unset, not a hidden default. */
+	import ApplyPill from './ApplyPill.svelte';
 	import type { SettingDefinition, SettingValue } from './types';
 	interface Props {
 		name: string;
@@ -22,7 +23,7 @@
 	<div class="description">
 		<div class="label-row">
 			<label for={'setting-' + name}>{definition.title}</label>
-			<span class="badge">Recreate</span>
+			<ApplyPill policy={definition['x-apply']} />
 		</div>
 		<p>{definition.description}</p>
 		<small
@@ -70,7 +71,7 @@
 			/>
 		{/if}
 		<div class="field-footer">
-			<code>--{name}</code>
+			<code>{name}</code>
 			{#if present}<button type="button" onclick={() => onchange(undefined)}
 					>Use default / unset</button
 				>{:else}<span>Not saved (default applies)</span>{/if}
@@ -83,7 +84,7 @@
 		position: relative;
 		display: grid;
 		gap: 1rem;
-		padding: 1.2rem;
+		padding: var(--s-pad, 1.2rem);
 		border-bottom: 1px solid var(--settings-edge);
 	}
 	.field:last-child {
@@ -101,18 +102,10 @@
 	label {
 		font-weight: 600;
 	}
-	.badge {
-		border: 1px solid #ebcb8b66;
-		border-radius: 1rem;
-		padding: 0.12rem 0.5rem;
-		font-size: 0.75rem;
-		color: var(--settings-warn);
-		background: #ebcb8b11;
-	}
 	p {
 		margin: 0.35rem 0;
 		color: var(--settings-dim);
-		font-size: 0.875rem;
+		font-size: var(--s-help, 0.875rem);
 	}
 	small {
 		font-size: 0.75rem;
@@ -129,14 +122,14 @@
 	input:not([type='checkbox']),
 	textarea {
 		width: 100%;
-		min-height: 2.75rem;
+		min-height: var(--s-control-h, 2.75rem);
 		border: 1px solid var(--settings-edge);
 		background: var(--settings-bg);
 		color: inherit;
-		border-radius: 0.4rem;
-		padding: 0.5rem 0.65rem;
+		border-radius: 0.5rem;
+		padding: 0.375rem 0.75rem;
 		font-family: ui-monospace, monospace;
-		font-size: 0.875rem;
+		font-size: var(--s-control-text, 0.875rem);
 	}
 	input:focus,
 	textarea:focus {
@@ -148,7 +141,7 @@
 		align-items: center;
 		justify-content: flex-end;
 		gap: 0.75rem;
-		min-height: 2.75rem;
+		min-height: var(--s-control-h, 2.75rem);
 	}
 	input[type='checkbox'] {
 		width: 1.3rem;

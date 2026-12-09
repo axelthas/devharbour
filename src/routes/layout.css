@@ -145,3 +145,53 @@ html:has(.mobile-app) body {
 		animation-duration: 1ms !important;
 	}
 }
+
+/*
+ * DevHarbour scrollbars, for every scrolling area: a slim rounded Nord thumb on a clear
+ * track, without arrow buttons. Chromium and Safari use the ::-webkit-scrollbar rules.
+ * Firefox has no such selector and uses the standard properties instead.
+ */
+:root {
+	--dh-scroll-thumb: rgb(76 86 106 / 0.32);
+	--dh-scroll-thumb-hover: rgb(76 86 106 / 0.55);
+}
+
+.dark,
+.mobile-app:not(.mobile-light) {
+	--dh-scroll-thumb: rgb(216 222 233 / 0.22);
+	--dh-scroll-thumb-hover: rgb(216 222 233 / 0.42);
+}
+
+@supports not selector(::-webkit-scrollbar) {
+	* {
+		scrollbar-width: thin;
+		scrollbar-color: var(--dh-scroll-thumb) transparent;
+	}
+}
+
+::-webkit-scrollbar {
+	width: 10px;
+	height: 10px;
+}
+
+::-webkit-scrollbar-track,
+::-webkit-scrollbar-corner {
+	background: transparent;
+}
+
+::-webkit-scrollbar-button {
+	display: none;
+}
+
+::-webkit-scrollbar-thumb {
+	border: 3px solid transparent;
+	border-radius: 9999px;
+	background-color: var(--dh-scroll-thumb);
+	background-clip: padding-box;
+}
+
+::-webkit-scrollbar-thumb:hover,
+::-webkit-scrollbar-thumb:active {
+	border-width: 2px;
+	background-color: var(--dh-scroll-thumb-hover);
+}

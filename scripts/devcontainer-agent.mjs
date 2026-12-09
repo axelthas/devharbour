@@ -14,6 +14,9 @@ import { isAbsolute, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
 export const AGENT_TARGET = '/tmp/devharbour-ssh-agent.sock';
+/** Read-only volume with the editor runtime. Keep both values equal to `editor/runtime.ts`. */
+export const EDITOR_TARGET = '/opt/devharbour/editor';
+export const EDITOR_MOUNT = `type=volume,source=devharbour-editor,target=${EDITOR_TARGET},readonly`;
 
 /** Parse JSON with comments and trailing commas without evaluating configuration. */
 export function parseConfiguration(text) {
@@ -64,7 +67,7 @@ function mountParts(mount) {
 	};
 }
 
-/** Add the agent runtime environment and mount; preserve all unrelated configuration. */
+/** Add the agent environment, the agent mount and the editor runtime volume; preserve all unrelated configuration. */
 export function withAgent(configuration, source) {
 	if (configuration.mounts !== undefined && !Array.isArray(configuration.mounts)) {
 		throw new Error('devcontainer mounts must be an array');
@@ -86,9 +89,14 @@ export function withAgent(configuration, source) {
 		// Replace explicit agent mounts too, including the common VS Code socket target.
 		return !hostAgent;
 	});
+	// A configuration that already mounts the editor target keeps its own mount.
+	const editor = mounts.some((mount) => mountParts(mount).target === EDITOR_TARGET)
+		? []
+		: [EDITOR_MOUNT];
 	return {
 		...configuration,
-		mounts: [...mounts, { type: 'bind', source, target: AGENT_TARGET }],
+		// The editor runtime volume lets the Editor start without a copy into the container.
+		mounts: [...mounts, { type: 'bind', source, target: AGENT_TARGET }, ...editor],
 		containerEnv: { ...configuration.containerEnv, SSH_AUTH_SOCK: AGENT_TARGET },
 		remoteEnv: { ...configuration.remoteEnv, SSH_AUTH_SOCK: AGENT_TARGET }
 	};

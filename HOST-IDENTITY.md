@@ -118,7 +118,9 @@ Global npm tools live under `/opt/dashboard-tools`, independent of HOME.
 Shared shell assets live under `/opt/dashboard-shell`. Startup copies shell
 templates only when the user's corresponding file does not exist.
 
-Keep the existing named volumes. `dashboard_data` still mounts at `/data`.
+Keep the existing named volumes. New installations name them `devharbour_data`,
+`devharbour_history` and `devharbour_ai`; the old names stay in use where they exist.
+`dashboard_data` still mounts at `/data`.
 `ddash_zsh_data` now mounts at `/dashboard-history`; its `.zsh_history` file is
 unchanged. The production runner's `NAME-zsh` volume uses the same new target.
 Recreate the container with updated mount targets, not the volumes.

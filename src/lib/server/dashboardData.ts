@@ -3,6 +3,7 @@
  * Both interfaces read the same Docker, workspace and service-gateway state; only their
  * pages differ. Later updates come from the polling API routes.
  */
+import { loadLiveSettings } from './liveSettings';
 import { hostname } from 'node:os';
 import { listDashboardContainers } from './containerDiscovery';
 import { loadMergedWorkspaces, WORKSPACE_ROOT } from './workspaces';
@@ -23,6 +24,7 @@ function portPolicy(): ServicePortPolicy {
 export async function loadDashboardData() {
 	const containers = await listDashboardContainers();
 
+	loadLiveSettings();
 	const raw = process.env.HOST_HOSTNAME ?? hostname();
 	const hostName = raw.split('.')[0];
 	const vscodeSshHost = process.env.VSCODE_SSH_HOST ?? '';

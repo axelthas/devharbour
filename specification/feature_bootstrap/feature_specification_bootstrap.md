@@ -21,6 +21,12 @@ with the workspace data.
    drawer, reloading, or disconnecting does not stop the process. Reattach to the
    existing session to resume viewing it. Explicit session close is not the same
    as disconnect. Use the action for that operation to cancel or dismiss it.
+5. The **Bootstrap** strip shows the version and the current branch or tag of the
+   Dev Bootstrap checkout. Its branch control is the
+   [Git ref menu](../feature_git_refs/feature_specification_git_refs.md) of the
+   repository rows, without **Pull**. **Update** runs the provider update command
+   in a terminal. A dirty checkout asks before a forced checkout. On mobile, the
+   Dev Bootstrap page has the ref sheet of a repository page.
 
 ## Interfaces and constraints
 
@@ -40,6 +46,24 @@ with the workspace data.
   [custom server](../../src/server.ts) serves the production terminal WebSocket.
 - Bootstrap commands are operator-controlled inputs. Use trusted presets and
   providers. Do not use a real operator workspace for validation.
+
+## Guided bootstrap
+
+**Desktop and mobile: implemented.** Design: [guided bootstrap mockup](mockups/guided-bootstrap.md). The implementation is the authority where the two differ.
+
+Desktop screenshots with demo data: [Configure](guided-configure.png), [Review](guided-review.png), [Run](guided-run.png).
+
+The desktop dialog and the mobile screen render the same setup state (`src/lib/guidedSetup.svelte.ts`), so both follow the same rules. On mobile, **Guided setup** on the Dev Bootstrap page opens one pushed screen with the four steps; sheets hold the versions, projects and features. The address of the screen holds the run (`?run=<id>`), so a reload opens the run again. The Dev Bootstrap page lists the guided runs. Mobile asks before it removes a folder.
+
+When the installed Dev Bootstrap answers `devbootstrap api catalog` with schema 1, DevHarbour offers a guided setup. On desktop it is the item **Complete solution** in the **New workspace** menu of Local Workspaces:
+
+1. **Solution.** The list comes from `catalog`. A solution status from the solution metadata is shown and does not block.
+2. **Configure.** `describe` returns refs, projects, pinned versions, optional features and defaults. DevHarbour must call it again when the version changes. The configuration repository must stay selected. The folder must be a simple name below the workspace root that is absent or empty.
+3. **Review.** `plan` returns the request, effects and warnings. DevHarbour must show them unchanged before the operator starts.
+4. **Run.** `apply` runs the unchanged plan. Progress must come from its JSON Lines events. Closing the view must not cancel the run. Cancel sends SIGTERM.
+5. **Result.** On `finished`, the workspace appears in Local Workspaces. On `step_failed` or `cancelled`, Dev Bootstrap keeps the files. DevHarbour must remove the folder only when the operator selects Remove folder, and only the folder of that run. On `plan_stale`, nothing was written and DevHarbour must plan again.
+
+A tool without the API keeps the current preset and custom-command behavior. When no tool is installed, the strip and the mobile Dev Bootstrap page offer Install Dev Bootstrap.
 
 ## Out of scope
 

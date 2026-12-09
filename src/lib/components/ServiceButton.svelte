@@ -1,5 +1,8 @@
 <script lang="ts">
-	import { Server } from 'lucide-svelte';
+	import { page } from '$app/state';
+	import { launchServiceChoice, useDockLaunch } from '$lib/dockLaunch';
+	import { serviceActions, serviceGraphic } from '$lib/servicePresentation';
+	import type { ContainerData, ServiceAccess, ServicePortPolicy } from '$lib/types';
 	import { PORT_MAP, fallbackColorClass, disabledClass } from '$lib/portConfig';
 	import { openContainerService } from '$lib/serviceLaunch';
 
@@ -14,6 +17,9 @@
 		allPorts?: Record<string, string>;
 		containerId?: string;
 		serviceProxyEnabled?: boolean;
+		container?: ContainerData;
+		servicePorts?: ServicePortPolicy;
+		serviceAccess?: ServiceAccess;
 	}
 
 	let {
@@ -26,12 +32,21 @@
 		workspacePath,
 		allPorts,
 		containerId,
-		serviceProxyEnabled
+		serviceProxyEnabled,
+		container,
+		servicePorts = {},
+		serviceAccess = 'direct'
 	}: Props = $props();
 
 	/** The Services menu uses the same launch function, so both open the same viewer. */
-	function openService() {
-		if (!running) return;
+	const dock = useDockLaunch();
+	function openService(event: MouseEvent) {
+		if (!running || (event.type === 'auxclick' && event.button !== 1)) return;
+		if (container) {
+			if (actions.primary)
+				launchServiceChoice(dock, container, containerPort, actions, actions.primary, event);
+			return;
+		}
 		openContainerService({
 			containerPort,
 			hostPort,
@@ -45,18 +60,32 @@
 		});
 	}
 
+	const identity = $derived(container?.serviceIdentities?.[containerPort]);
 	const config = $derived(PORT_MAP[containerPort]);
-	const label = $derived(config?.label ?? `Port ${containerPort}`);
-	const IconComponent = $derived(config?.icon ?? Server);
-	const colorClass = $derived(config?.colorClass ?? fallbackColorClass);
+	const graphic = $derived(serviceGraphic(containerPort, identity));
+	const actions = $derived(
+		container
+			? serviceActions(container, containerPort, servicePorts, serviceAccess, page.url.hostname)
+			: {}
+	);
+	const usable = $derived(running && (!container || Boolean(actions.primary)));
+	const label = $derived(graphic.name);
+	const IconComponent = $derived(graphic.icon);
+	const colorClass = $derived(
+		identity
+			? `${fallbackColorClass} ${graphic.accent}`
+			: (config?.colorClass ?? fallbackColorClass)
+	);
 </script>
 
 {#if variant === 'card'}
 	<button
 		class="flex w-full items-center gap-2.5 rounded-xl border p-3 text-left transition-all
-			{running ? `${colorClass} cursor-pointer hover:shadow-sm active:scale-95` : disabledClass}"
-		disabled={!running}
+			{usable ? `${colorClass} cursor-pointer hover:shadow-sm active:scale-95` : disabledClass}"
+		disabled={!usable}
+		title={usable ? undefined : 'No route. Use the Services menu to configure this port.'}
 		onclick={openService}
+		onauxclick={openService}
 	>
 		<IconComponent size={20} class="shrink-0" />
 		<span class="truncate text-sm font-bold">{label}</span>
@@ -64,9 +93,11 @@
 {:else}
 	<button
 		class="flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-semibold transition-all
-			{running ? `${colorClass} cursor-pointer active:scale-95` : disabledClass}"
-		disabled={!running}
+			{usable ? `${colorClass} cursor-pointer active:scale-95` : disabledClass}"
+		disabled={!usable}
+		title={usable ? undefined : 'No route. Use the Services menu to configure this port.'}
 		onclick={openService}
+		onauxclick={openService}
 	>
 		<IconComponent size={14} />
 		<span>{label}</span>

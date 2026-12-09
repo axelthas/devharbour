@@ -1,34 +1,74 @@
 <script lang="ts">
+	/**
+	 * Dev Bootstrap strip of Local Workspaces: version, the Git ref menu of the bootstrap
+	 * checkout, guided setup support, Run command, Update and refresh. New workspace is
+	 * in the title row of Local Workspaces, which opens guided setup through `openGuided`.
+	 * Update runs the provider update command in a terminal, so the strip has no Pull.
+	 * Guided runs show as chips that open their dialog again. Without a tool, the strip
+	 * offers Install Dev Bootstrap.
+	 */
 	import { onDestroy } from 'svelte';
-	import { errorMessage, latestRequest, requestJson } from '$lib/requests';
+	import {
+		errorMessage,
+		latestRequest,
+		requestJson,
+		RequestError as RequestFailure
+	} from '$lib/requests';
 	import RequestError from './RequestError.svelte';
 	import {
-		Settings,
-		GitBranch,
-		ChevronDown,
-		RefreshCw,
-		ArrowDownToLine,
-		RotateCcw,
+		Ban,
+		Check,
+		CircleAlert,
+		Download,
 		Loader,
-		Play
+		RefreshCw,
+		RotateCcw,
+		Settings,
+		SquareTerminal,
+		X
 	} from 'lucide-svelte';
 	import { generateId } from '$lib/index';
+	import { BOOTSTRAP_REF_API, type RefTarget } from '$lib/gitRefs';
 	import type { BootstrapToolInfo, BootstrapProvider } from '$lib/types';
+	import { runStateLabel, type GuidedStatus } from '$lib/guidedBootstrap';
+	import GuidedBootstrap from './GuidedBootstrap.svelte';
+	import InstallBootstrapDialog from './InstallBootstrapDialog.svelte';
+	import GitRefMenu from './GitRefMenu.svelte';
 	import TerminalTab from './TerminalTab.svelte';
 
 	interface Props {
 		onBootstrap?: () => void;
+		/** Hide the not-installed strip, for example while the first-workspace panel shows. */
+		hideInstallHint?: boolean;
+		/** Called when the install state or the guided setup state is known or changes. */
+		onStatus?: (installed: boolean, guidedReady: boolean, guidedHint: string) => void;
 	}
 
-	let { onBootstrap }: Props = $props();
+	let { onBootstrap, hideInstallHint = false, onStatus }: Props = $props();
+
+	/** Open the install dialog from the parent. */
+	export function openInstall() {
+		installOpen = true;
+	}
+	/** Open guided setup from the parent. The New workspace menu of Local Workspaces uses it. */
+	export function openGuided() {
+		if (guidedReady) guidedDialog = {};
+	}
+
+	$effect(() => {
+		if (info && !loading) onStatus?.(Boolean(info.installed), guidedReady, guidedHint);
+	});
 
 	let info = $state<BootstrapToolInfo | null>(null);
 	let provider = $state<BootstrapProvider | null>(null);
 	let loading = $state(true);
-	let branchPickerOpen = $state(false);
-	let pulling = $state(false);
+	let refMenuOpen = $state(false);
+	let guided = $state<GuidedStatus | null>(null);
+	/** The open guided dialog: a new setup, or one existing run. */
+	let guidedDialog = $state<{ runId?: string } | null>(null);
+	let installOpen = $state(false);
+	const guidedReads = latestRequest();
 	let checkingOut = $state(false);
-	let pullMessage = $state<string | null>(null);
 	let updating = $state(false);
 	let updateSessionId = $state<string | null>(null);
 	let updateTerminalVisible = $state(false);
@@ -43,11 +83,44 @@
 	onDestroy(() => {
 		disposed = true;
 		statusReads.cancel();
+		guidedReads.cancel();
 	});
 
 	$effect(() => {
 		fetchBootstrapInfo();
+		void fetchGuided();
 	});
+
+	/** Read guided setup support (`catalog`) and the guided runs. A failure hides both. */
+	async function fetchGuided() {
+		try {
+			await guidedReads.run(
+				(signal) => requestJson<GuidedStatus>('/api/bootstrap/guided', { signal }),
+				(data) => (guided = data)
+			);
+		} catch {
+			if (!disposed) guided = null;
+		}
+	}
+
+	function refreshAll() {
+		void fetchBootstrapInfo();
+		void fetchGuided();
+	}
+
+	// Follow running guided runs while their dialog is closed.
+	$effect(() => {
+		if (guidedDialog || !guided?.runs.some((r) => r.state === 'running')) return;
+		const timer = setInterval(() => void fetchGuided(), 3000);
+		return () => clearInterval(timer);
+	});
+
+	const guidedReady = $derived(!!guided?.available && !!guided.catalog);
+	const guidedHint = $derived(
+		guided?.available
+			? 'Create a workspace from a solution with guided setup'
+			: (guided?.message ?? 'Reading Dev Bootstrap…')
+	);
 
 	// Watch for version changes and trigger highlight
 	$effect(() => {
@@ -83,44 +156,46 @@
 		}
 	}
 
-	async function pullBranch() {
-		pulling = true;
-		pullMessage = null;
-		checkoutError = '';
-		try {
-			const data = await requestJson<{ output?: string }>('/api/bootstrap/pull', {
-				method: 'POST'
-			});
-			if (disposed) return;
-			pullMessage = data.output || 'Pull complete';
-			await fetchBootstrapInfo();
-		} catch (cause) {
-			if (!disposed) checkoutError = errorMessage(cause);
-		} finally {
-			if (!disposed) pulling = false;
-		}
+	/** True when the target is the branch or tag that is checked out now. */
+	function isCurrent(target: RefTarget): boolean {
+		if ('branch' in target) return target.branch === info?.currentBranch;
+		if ('tag' in target) return !info?.currentBranch && target.tag === info?.currentTag;
+		return false;
 	}
 
-	async function checkoutBranch(branch: string) {
-		if (!info || branch === info.currentBranch) {
-			branchPickerOpen = false;
+	/**
+	 * Check out a local branch, a remote branch or a tag from the Git ref menu.
+	 * A dirty working tree asks before a forced checkout, as in the repository rows.
+	 */
+	async function checkoutRef(target: RefTarget) {
+		if (!info || checkingOut) return;
+		if (isCurrent(target)) {
+			refMenuOpen = false;
 			return;
 		}
 		checkingOut = true;
 		checkoutError = '';
-		try {
-			await requestJson('/api/bootstrap/checkout', {
+		const checkout = (force = false) =>
+			requestJson('/api/bootstrap/checkout', {
 				method: 'POST',
 				headers: { 'Content-Type': 'application/json' },
-				body: JSON.stringify({ branch })
+				body: JSON.stringify({ ...target, force })
 			});
+		try {
+			try {
+				await checkout();
+			} catch (cause) {
+				if (!(cause instanceof RequestFailure) || cause.status !== 409) throw cause;
+				if (!confirm('Working tree has uncommitted changes. Force checkout anyway?')) return;
+				await checkout(true);
+			}
 			if (!disposed) await fetchBootstrapInfo();
 		} catch (cause) {
 			if (!disposed) checkoutError = errorMessage(cause);
 		} finally {
 			if (!disposed) {
 				checkingOut = false;
-				branchPickerOpen = false;
+				refMenuOpen = false;
 			}
 		}
 	}
@@ -139,7 +214,7 @@
 		if (exitCode === 0) {
 			updateTerminalVisible = false;
 			updateSessionId = null;
-			fetchBootstrapInfo();
+			refreshAll();
 		} else {
 			updateFailed = true;
 		}
@@ -185,99 +260,80 @@
 				</div>
 			{/if}
 
-			<!-- Branch -->
-			{#if info.currentBranch}
-				<div class="relative flex items-center gap-1.5">
-					<GitBranch size={12} class="text-[#81a1c1] dark:text-[#88c0d0]" />
-					<button
-						onclick={() => (branchPickerOpen = !branchPickerOpen)}
-						class="flex items-center gap-1 rounded border border-[#d8dee9] bg-[#e5e9f0] px-2 py-0.5 text-xs font-semibold text-[#5e81ac] transition-colors hover:bg-[#d8dee9] dark:border-[#4c566a] dark:bg-[#434c5e] dark:text-[#88c0d0] dark:hover:bg-[#4c566a]"
-						type="button"
-					>
-						{#if checkingOut}
-							<Loader size={10} class="animate-spin" />
-						{/if}
-						{info.currentBranch}
-						<ChevronDown size={10} />
-					</button>
-					{#if branchPickerOpen && info.availableBranches}
-						<div
-							class="absolute top-full left-0 z-20 mt-1 max-h-64 w-64 overflow-y-auto rounded-lg border border-[#d8dee9] bg-white shadow-lg dark:border-[#4c566a] dark:bg-[#3b4252]"
-						>
-							{#if info.availableBranches.length > 0}
-								<div
-									class="border-b border-[#d8dee9] px-3 py-1 text-[10px] font-semibold tracking-wide text-[#4c566a] uppercase dark:border-[#4c566a] dark:text-[#d8dee9]/50"
-								>
-									Local
-								</div>
-								{#each info.availableBranches as branch (branch)}
-									<button
-										onclick={() => checkoutBranch(branch)}
-										class="w-full px-3 py-1.5 text-left text-xs transition-colors hover:bg-[#e5e9f0] dark:hover:bg-[#434c5e] {branch ===
-										info.currentBranch
-											? 'font-bold text-[#88c0d0]'
-											: 'text-[#2e3440] dark:text-[#d8dee9]'}"
-										type="button"
-									>
-										{branch}
-										{#if branch === info.currentBranch}
-											<span class="ml-1 text-[#a3be8c]">✓</span>
-										{/if}
-									</button>
-								{/each}
-							{/if}
-							{#if info?.remoteBranches && info.remoteBranches.filter((b) => !info?.availableBranches?.includes(b)).length > 0}
-								<div
-									class="border-b border-[#d8dee9] px-3 py-1 text-[10px] font-semibold tracking-wide text-[#4c566a] uppercase dark:border-[#4c566a] dark:text-[#d8dee9]/50 {info.availableBranches &&
-									info.availableBranches.length > 0
-										? 'border-t'
-										: ''}"
-								>
-									Remote
-								</div>
-								{#each info.remoteBranches.filter((b) => !info?.availableBranches?.includes(b)) as branch (branch)}
-									<button
-										onclick={() => checkoutBranch(branch)}
-										class="w-full px-3 py-1.5 text-left text-xs text-[#4c566a] italic transition-colors hover:bg-[#e5e9f0] dark:text-[#d8dee9]/70 dark:hover:bg-[#434c5e]"
-										type="button"
-									>
-										{branch}
-										<span class="ml-1 text-[10px] text-[#4c566a] dark:text-[#d8dee9]/40"
-											>origin</span
-										>
-									</button>
-								{/each}
-							{/if}
-						</div>
-					{/if}
-				</div>
+			<!-- Branch or tag: the same Git ref menu as the repository rows, without Pull -->
+			{#if info.currentBranch || info.currentTag}
+				<GitRefMenu
+					api={BOOTSTRAP_REF_API}
+					currentBranch={info.currentBranch}
+					currentTag={info.currentTag}
+					open={refMenuOpen}
+					{checkingOut}
+					onToggle={() => (refMenuOpen = !refMenuOpen)}
+					onClose={() => (refMenuOpen = false)}
+					onCheckout={(target) => void checkoutRef(target)}
+				/>
 			{/if}
+
+			<!-- Guided setup support of the installed tool -->
+			{#if guided?.available}
+				<span
+					class="flex items-center gap-1 rounded bg-[#a3be8c]/15 px-1.5 py-0.5 text-[11px] font-medium text-[#4f7a35] dark:text-[#a3be8c]"
+					title="devbootstrap api catalog answered with schema {guided.catalog?.schema_version}"
+					data-testid="guided-api"
+				>
+					<Check size={11} />Guided setup · API v{guided.catalog?.schema_version}
+				</span>
+			{:else if guided && guided.reason !== 'not_installed'}
+				<span
+					class="flex items-center gap-1 rounded bg-[#ebcb8b]/20 px-1.5 py-0.5 text-[11px] font-medium text-[#a07e2c] dark:text-[#ebcb8b]"
+					title={guided.message}
+					data-testid="guided-api"
+				>
+					<CircleAlert size={11} />No guided setup
+				</span>
+			{/if}
+
+			<!-- Guided runs: running, or ended and not dismissed -->
+			{#each guided?.runs ?? [] as run (run.id)}
+				<button
+					type="button"
+					onclick={() => (guidedDialog = { runId: run.id })}
+					disabled={!guided?.catalog}
+					data-testid="guided-run"
+					class="flex items-center gap-1 rounded border px-1.5 py-0.5 text-[11px] font-medium transition-colors hover:brightness-95 {run.state ===
+					'running'
+						? 'border-[#88c0d0]/50 bg-[#88c0d0]/15 text-[#5e81ac] dark:text-[#88c0d0]'
+						: run.state === 'finished'
+							? 'border-[#a3be8c]/50 bg-[#a3be8c]/15 text-[#4f7a35] dark:text-[#a3be8c]'
+							: run.state === 'failed'
+								? 'border-[#bf616a]/40 bg-[#bf616a]/10 text-[#bf616a]'
+								: 'border-[#ebcb8b]/50 bg-[#ebcb8b]/15 text-[#a07e2c] dark:text-[#ebcb8b]'}"
+					title="Open the guided run of {run.folder}"
+				>
+					{#if run.state === 'running'}<Loader
+							size={11}
+							class="animate-spin"
+						/>{:else if run.state === 'finished'}<Check
+							size={11}
+						/>{:else if run.state === 'failed'}<X size={11} />{:else}<Ban size={11} />{/if}
+					<span class="max-w-[180px] truncate font-mono">{run.folder}</span>
+					<span class="opacity-80">· {runStateLabel(run)}</span>
+				</button>
+			{/each}
 
 			<!-- Action buttons -->
 			<div class="ml-auto flex items-center gap-2">
 				{#if onBootstrap}
 					<button
 						onclick={onBootstrap}
-						class="flex items-center gap-1.5 rounded-lg bg-[#88c0d0] px-3 py-1.5 text-xs font-semibold text-[#2e3440] transition-colors hover:bg-[#81a1c1]"
+						title="Run a preset or a custom bootstrap command in a terminal"
+						class="flex items-center gap-1.5 rounded-lg border border-[#d8dee9] bg-[#e5e9f0] px-2.5 py-1.5 text-xs font-medium text-[#5e81ac] transition-colors hover:bg-[#d8dee9] dark:border-[#4c566a] dark:bg-[#434c5e] dark:text-[#88c0d0] dark:hover:bg-[#4c566a]"
 						type="button"
 					>
-						<Play size={12} />
-						Run Bootstrap
+						<SquareTerminal size={12} />
+						Run command
 					</button>
 				{/if}
-				<button
-					onclick={pullBranch}
-					disabled={pulling}
-					class="flex items-center gap-1.5 rounded-lg border border-[#d8dee9] bg-[#e5e9f0] px-2.5 py-1.5 text-xs font-medium text-[#5e81ac] transition-colors hover:bg-[#d8dee9] disabled:opacity-50 dark:border-[#4c566a] dark:bg-[#434c5e] dark:text-[#88c0d0] dark:hover:bg-[#4c566a]"
-					type="button"
-				>
-					{#if pulling}
-						<Loader size={12} class="animate-spin" />
-					{:else}
-						<ArrowDownToLine size={12} />
-					{/if}
-					Pull
-				</button>
 				<button
 					onclick={updateBootstrap}
 					disabled={updating}
@@ -292,7 +348,7 @@
 					Update
 				</button>
 				<button
-					onclick={fetchBootstrapInfo}
+					onclick={refreshAll}
 					class="rounded p-1.5 text-[#4c566a] transition-colors hover:bg-[#e5e9f0] hover:text-[#2e3440] dark:text-[#d8dee9]/60 dark:hover:bg-[#4c566a] dark:hover:text-[#eceff4]"
 					type="button"
 					aria-label="Refresh bootstrap info"
@@ -301,14 +357,6 @@
 				</button>
 			</div>
 		</div>
-
-		{#if pullMessage}
-			<div
-				class="mt-2 rounded border border-[#d8dee9] bg-[#eceff4] px-3 py-2 font-mono text-xs text-[#4c566a] dark:border-[#4c566a] dark:bg-[#2e3440] dark:text-[#d8dee9]/80"
-			>
-				{pullMessage}
-			</div>
-		{/if}
 
 		{#if updateTerminalVisible && updateSessionId && provider}
 			<div class="mt-2 overflow-hidden rounded border border-[#4c566a] bg-[#2e3440]">
@@ -341,21 +389,54 @@
 			</div>
 		{/if}
 	</div>
-{:else if !loading && !statusError && !info?.installed && onBootstrap}
+{:else if !loading && !statusError && !info?.installed && !hideInstallHint}
 	<div
 		class="rounded-xl border border-dashed border-[#d8dee9] bg-[#eceff4]/50 px-4 py-3 dark:border-[#4c566a] dark:bg-[#2e3440]/50"
 	>
-		<div class="flex items-center gap-3">
+		<div class="flex flex-wrap items-center gap-3">
 			<Settings size={14} class="text-[#4c566a] dark:text-[#d8dee9]/40" />
 			<span class="text-xs text-[#4c566a] dark:text-[#d8dee9]/60">No bootstrap tool installed</span>
-			<button
-				onclick={onBootstrap}
-				class="ml-auto flex items-center gap-1.5 rounded-lg bg-[#88c0d0] px-3 py-1.5 text-xs font-semibold text-[#2e3440] transition-colors hover:bg-[#81a1c1]"
-				type="button"
-			>
-				<Play size={12} />
-				Run Bootstrap
-			</button>
+			<span class="text-[11px] text-[#4c566a]/80 dark:text-[#d8dee9]/40">
+				Install Dev Bootstrap to create workspaces from a solution.
+			</span>
+			<div class="ml-auto flex items-center gap-2">
+				{#if onBootstrap}
+					<button
+						onclick={onBootstrap}
+						class="flex items-center gap-1.5 rounded-lg border border-[#d8dee9] bg-[#e5e9f0] px-2.5 py-1.5 text-xs font-medium text-[#5e81ac] transition-colors hover:bg-[#d8dee9] dark:border-[#4c566a] dark:bg-[#434c5e] dark:text-[#88c0d0] dark:hover:bg-[#4c566a]"
+						type="button"
+					>
+						<SquareTerminal size={12} />
+						Run command
+					</button>
+				{/if}
+				<button
+					onclick={() => (installOpen = true)}
+					data-testid="install-open"
+					class="flex items-center gap-1.5 rounded-lg bg-[#88c0d0] px-3 py-1.5 text-xs font-semibold text-[#2e3440] transition-colors hover:bg-[#81a1c1]"
+					type="button"
+				>
+					<Download size={12} />
+					Install Dev Bootstrap
+				</button>
+			</div>
 		</div>
 	</div>
+{/if}
+
+{#if guidedDialog && guided?.catalog}
+	<GuidedBootstrap
+		catalog={guided.catalog}
+		workspaceRoot={guided.workspaceRoot}
+		runId={guidedDialog.runId}
+		onClose={() => {
+			guidedDialog = null;
+			void fetchGuided();
+		}}
+		onChanged={() => void fetchGuided()}
+	/>
+{/if}
+
+{#if installOpen}
+	<InstallBootstrapDialog onClose={() => (installOpen = false)} onInstalled={refreshAll} />
 {/if}

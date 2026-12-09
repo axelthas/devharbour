@@ -121,3 +121,33 @@ export function buildContainerVscodeUri(
 
 	return buildAttachedContainerUri(container.name, vscodeSshHost);
 }
+
+/** VS Code link to a host folder, over SSH when an SSH host is set. */
+export function buildHostFolderVscodeUri(path: string, vscodeSshHost?: string): string {
+	return vscodeSshHost
+		? `vscode://vscode-remote/ssh-remote+${vscodeSshHost}${path}?windowId=_blank`
+		: `vscode://file${path}?windowId=_blank`;
+}
+
+/**
+ * The Open with VS Code link of a workspace or devcontainer. A running container opens its
+ * project inside the container; otherwise the host folder opens.
+ */
+export function buildOpenWithVscodeUri(
+	path: string,
+	container:
+		| Pick<
+				ContainerData,
+				| 'name'
+				| 'state'
+				| 'localWorkspacePath'
+				| 'devcontainerConfigFile'
+				| 'containerWorkspaceFolder'
+		  >
+		| undefined,
+	vscodeSshHost?: string
+): string {
+	return container?.state === 'running'
+		? buildContainerVscodeUri(container, vscodeSshHost)
+		: buildHostFolderVscodeUri(path, vscodeSshHost);
+}

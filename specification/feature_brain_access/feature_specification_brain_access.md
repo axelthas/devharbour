@@ -276,3 +276,13 @@ The API returns up to 200 retained audit entries, newest first. The activity vie
 
 - Bind grants to a workspace or ticket, so `list_targets` can explain why a target matches a task.
 - Replace the hand-written JSON-RPC layer with the MCP TypeScript SDK if more protocol features are needed.
+
+### Local OpenCode connection
+
+When DevHarbour's built-in OpenCode runtime is enabled, it starts a separate,
+loopback-only MCP listener with an ephemeral credential for that runtime. This
+listener uses the existing grants, expiry and execution state. It does not
+publish the external Brain endpoint or create a grant. If the external listener
+is configured, both listeners use the same grant state but separate credentials.
+The Agent runs as the dashboard operator and retains local Docker and filesystem
+access outside the MCP grant boundary.

@@ -1,52 +1,88 @@
 """Minimal local setup and lifecycle helpers for the DevHarbour host command.
 
-Only startup configuration is inferred. Ambiguous identity or host-agent state
-requires explicit advanced setup; never import a forwarded SSH_AUTH_SOCK.
+Only startup configuration is inferred. An ambiguous host-agent state starts
+DevHarbour without an agent; never import a forwarded SSH_AUTH_SOCK.
 """
-import getpass
 import os
 from pathlib import Path
 import pwd
+import secrets
 import socket
 import sys
 import webbrowser
 
 
+def port_is_free(port, host='127.0.0.1'):
+    """Report whether a TCP port can be bound on the loopback address of this host."""
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
+        try:
+            probe.bind((host, port))
+        except OSError:
+            return False
+    return True
+
+
+def free_port(preferred, taken=(), span=100):
+    """Return the preferred port when it is free, otherwise the next free port above it."""
+    for port in range(preferred, min(preferred + span, 65536)):
+        if port not in taken and port_is_free(port):
+            return port
+    raise RuntimeError('No free port from ' + str(preferred) + ' to ' + str(preferred + span - 1) + '. Free a port and retry.')
+
+
+def select_ports(settings):
+    """Select the web port and the AI port for a first start, and report a moved port."""
+    if 'port' not in settings:
+        settings['port'] = free_port(3000, {settings.get('ai-port')})
+        from devharbour_banner import status
+        if settings['port'] != 3000:
+            status('note', 'Port 3000 is in use by another program. DevHarbour uses port ' + str(settings['port']) + '.')
+        else:
+            status('ok', 'Port 3000 is free')
+    if 'ai-port' not in settings:
+        chosen = free_port(3002, {settings['port']})
+        if chosen != 3002:
+            settings['ai-port'] = chosen
+
+
 def quickstart(cli, config, args):
-    """Collect only a password when all local-host prerequisites are unambiguous."""
+    """Fill in a first start without a question.
+
+    The operator identity comes from the current user. The SSH agent is selected
+    only when exactly one trusted host agent exists; otherwise DevHarbour starts
+    without an agent. The first password is random, and the operator replaces it
+    in the browser through a one-time setup link.
+    """
     settings = config['settings']
     if Path('/.dockerenv').exists() or os.getuid() == 0:
-        raise cli.CliError('Minimal setup requires the non-root Docker-host operator. Use devharbour setup or explicit flags on other hosts.')
+        raise cli.CliError('The first start requires the non-root operator of the Docker host. On other hosts, write the configuration file first.')
     user = pwd.getpwuid(os.getuid())
     settings.setdefault('host-user', user.pw_name)
     settings.setdefault('host-uid', user.pw_uid)
     settings.setdefault('host-gid', user.pw_gid)
     settings.setdefault('host-home', str(Path(user.pw_dir).resolve()))
     if (settings['host-user'], settings['host-uid'], settings['host-gid'], settings['host-home']) != (user.pw_name, user.pw_uid, user.pw_gid, str(Path(user.pw_dir).resolve())):
-        raise cli.CliError('Host identity differs from this operator. Use devharbour setup for explicit configuration.')
+        raise cli.CliError('Host identity differs from this operator. Correct the host settings in the configuration file.')
     if 'ssh-agent-socket' not in settings:
         found, _ = cli.discover_host_agents(user.pw_uid, settings['host-home'])
-        if len(found) != 1:
-            raise cli.CliError('Cannot select one trusted host SSH agent. Use devharbour setup or --ssh-agent-socket with the Docker-host path.')
-        settings['ssh-agent-socket'] = found[0]['path']
+        if len(found) == 1:
+            settings['ssh-agent-socket'] = found[0]['path']
+        else:
+            from devharbour_banner import status
+            status('note', 'No SSH agent is connected: ' + ('none was found' if not found else 'more than one was found')
+                   + '. Git over SSH is unavailable until you select an agent in Settings.')
     known = Path(settings['host-home']) / '.ssh/known_hosts'
     if known.is_file():
         settings.setdefault('ssh-known-hosts', str(known))
-    settings.setdefault('port', 3000)
+    select_ports(settings)
     settings.setdefault('bind-address', '127.0.0.1')
     settings.setdefault('host-name', socket.gethostname())
-    settings.setdefault('ai-state-volume', cli.resource_names(config)[2])
-    args.plan_approved = True
+    settings.setdefault('ai-state-volume', cli.volume_names(config)[2])
     if 'password-file' in settings:
         return None
-    if args.non_interactive or not sys.stdin.isatty():
-        raise cli.CliError('First run needs a terminal password prompt or --password-file. No settings were saved.')
-    password = getpass.getpass('DevHarbour login password: ')
-    if len(password) < 12 or any(ord(c) < 32 for c in password):
-        raise cli.CliError('Use a password with at least 12 characters and no control characters.')
-    if getpass.getpass('Repeat the password: ') != password:
-        raise cli.CliError('Passwords differ. Nothing was saved.')
-    return password
+    # Nobody knows this password. The setup link replaces it.
+    args.first_run = True
+    return secrets.token_urlsafe(32)
 
 
 def address(settings):

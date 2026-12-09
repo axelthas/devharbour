@@ -6,18 +6,24 @@ puffin icon is `src/lib/assets/favicon.svg`; the full logo is `static/devharbour
 `node scripts/generate-app-icons.mjs`; regenerate and commit it when the icon changes.
 New CLI and direct registry launches use the container name `devharbour`.
 Isolated checkout builds default to unique `devharbour-local-*` names. Existing
-saved configurations retain their name unless the operator explicitly runs
-`devharbour configure --instance-name devharbour` to migrate the legacy default.
-That command saves configuration only and makes no Docker calls. Both default
-names retain `dashboard_data`, `ddash_zsh_data` and `dashboard_ai`; never rename
-or delete those volumes as part of this change. Keep repository/image references,
+saved configurations retain their name unless the operator explicitly sets
+`instanceName` to `devharbour` in the configuration file to migrate the legacy
+default. That edit makes no Docker calls. Both default
+names use the volumes `devharbour_data`, `devharbour_history` and `devharbour_ai`. A volume with its
+old name (`dashboard_data`, `ddash_zsh_data`, `dashboard_ai`) stays in use while it
+exists and the new name does not; never copy, rename or delete those volumes. Keep repository/image references,
 configuration keys, storage keys and the MCP server identifier compatible.
 
 A SvelteKit web dashboard for managing and monitoring local Docker containers. Displays devcontainers and sandbox services with their exposed ports, and provides start/stop/restart controls with an integrated terminal.
 
 ## Managed Settings
 
-`/settings` edits the same host JSON as the Python CLI through
+Settings opens in the desktop main area at `/apps/devharbour/settings` (the phone
+layout keeps `/settings`). The `devharbour` command has no setting flags: it only
+controls the instance and selects the version. Each setting takes its explanation
+and apply policy (`x-apply`: Live or Recreate) from `scripts/devharbour.schema.json`
+and shows one pill. Live settings apply through `src/lib/server/liveSettings.ts`.
+Settings edits the same host JSON as the Python CLI through
 `src/lib/server/settings.ts` and `scripts/devharbour_settings.py`. The fixed
 bridge owns the shared schema, flock and atomic writes. Keep secrets out of read
 responses and preserve stale-editor checks. Save only is desired state. `devharbour_apply.py` runs reviewed recreation in a
@@ -58,31 +64,34 @@ npm run test             # deployment + unit + e2e combined
 - **Authentication**: Required shared password creates opaque, process-local sessions; `src/hooks.server.ts` gates HTTP and `src/lib/server/terminal.ts` gates WebSocket upgrades
 - **Deployment**: Multi-stage Docker build. The build image runs `npm run build && npm run build:server`; the runtime image starts the custom Node server on port 3000.
 - **Server entry point**: `src/server.ts` creates the HTTP server, attaches the terminal WebSocket handler, and listens on `PORT`
+- **Editor**: code-server on demand in a container, reached through `docker exec` and a Tailscale service origin; see [specification/feature_editor/feature_specification_editor.md](specification/feature_editor/feature_specification_editor.md). Modules in `src/lib/server/editor/` that `src/server.ts` imports use relative `.js` imports only. `node scripts/tests/editor-smoke.mjs` (after `npm run build:server`) needs Docker.
 - **Brain shell access**: Opt-in MCP endpoint on its own listener. The operator grants ClickUp Brain shell access to individual containers; see [specification/feature_brain_access/feature_specification_brain_access.md](specification/feature_brain_access/feature_specification_brain_access.md)
 
 ### Environment variables
 
-| Variable                   | Default                          | Purpose                                                                  |
-| -------------------------- | -------------------------------- | ------------------------------------------------------------------------ |
-| `DASHBOARD_PASSWORD`       | required                         | Shared password used to create authenticated sessions                    |
-| `WORKSPACE_ROOT`           | `/workspaces`                    | Root directory scanned for local workspace discovery                     |
-| `HOST_HOSTNAME`            | `os.hostname()`                  | Displayed hostname in dashboard header                                   |
-| `VSCODE_SSH_HOST`          | (empty)                          | SSH host for VS Code remote URIs                                         |
-| `PRESETS_FILE`             | `/data/presets.json`             | Path to bootstrap presets JSON file                                      |
-| `BOOTSTRAP_PROVIDERS_FILE` | `/data/bootstrap-providers.json` | Path to bootstrap provider definitions                                   |
-| `PORT`                     | `3000`                           | Port used by the custom server entry point                               |
-| `DASHBOARD_BIND_ADDRESS`   | `127.0.0.1`                      | Launcher publication address; pass `--bind-address`                      |
-| `SERVICE_PROXY_ENABLED`    | (empty)                          | Set to `1` to enable the opt-in service gateway                          |
-| `SERVICE_PROXY_HOST`       | (empty)                          | Operator-owned host route for gateway upstreams                          |
-| `SERVICE_PROXY_PORTS`      | (empty)                          | `port:http\|https\|off` policy overrides                                 |
-| `BRAIN_MCP_TOKEN`          | (empty)                          | Bearer token that enables the Brain MCP endpoint (32 to 512 characters)  |
-| `BRAIN_MCP_TOKEN_FILE`     | (empty)                          | Absolute path of a file with the token; use instead of `BRAIN_MCP_TOKEN` |
-| `BRAIN_MCP_PORT`           | `3100`                           | Port of the dedicated Brain MCP listener                                 |
-| `BRAIN_MCP_PUBLIC_URL`     | (empty)                          | Public HTTPS URL of the endpoint, shown in the Brain panel               |
+| Variable                   | Default                          | Purpose                                                                                  |
+| -------------------------- | -------------------------------- | ---------------------------------------------------------------------------------------- |
+| `DASHBOARD_PASSWORD`       | required                         | Initial shared password; a password saved in Settings replaces it without a restart      |
+| `WORKSPACE_ROOT`           | `/workspaces`                    | Root directory scanned for local workspace discovery                                     |
+| `HOST_HOSTNAME`            | `os.hostname()`                  | Displayed hostname in dashboard header                                                   |
+| `VSCODE_SSH_HOST`          | (empty)                          | SSH host for VS Code remote URIs                                                         |
+| `PRESETS_FILE`             | `/data/presets.json`             | Path to bootstrap presets JSON file                                                      |
+| `BOOTSTRAP_PROVIDERS_FILE` | `/data/bootstrap-providers.json` | Path to bootstrap provider definitions                                                   |
+| `PORT`                     | `3000`                           | Port used by the custom server entry point                                               |
+| `DASHBOARD_BIND_ADDRESS`   | `127.0.0.1`                      | Launcher publication address; pass `--bind-address`                                      |
+| `SERVICE_PROXY_ENABLED`    | (empty)                          | Set to `1` to enable the opt-in service gateway                                          |
+| `SERVICE_PROXY_HOST`       | (empty)                          | Operator-owned host route for gateway upstreams                                          |
+| `SERVICE_PROXY_PORTS`      | (empty)                          | `port:http\|https\|off` policy overrides                                                 |
+| `EDITOR_IDLE_MINUTES`      | `30`                             | Minutes without a connection after which an editor stops (5 to 720)                      |
+| `VSCODE_DEV_ENABLED`       | (empty)                          | Set to `1` to enable VS Code tunnels for vscode.dev (traffic passes a Microsoft service) |
+| `BRAIN_MCP_TOKEN`          | (empty)                          | Bearer token that enables the Brain MCP endpoint (32 to 512 characters)                  |
+| `BRAIN_MCP_TOKEN_FILE`     | (empty)                          | Absolute path of a file with the token; use instead of `BRAIN_MCP_TOKEN`                 |
+| `BRAIN_MCP_PORT`           | `3100`                           | Port of the dedicated Brain MCP listener                                                 |
+| `BRAIN_MCP_PUBLIC_URL`     | (empty)                          | Public HTTPS URL of the endpoint, shown in the Brain panel                               |
 
 ### Runtime notes
 
-- The dashboard SSR load in [src/routes/+page.server.ts](src/routes/+page.server.ts) is the authoritative entry for initial container and workspace data.
+- The dashboard SSR load in [src/routes/(desktop)/+layout.server.ts](<src/routes/(desktop)/+layout.server.ts>) is the authoritative entry for initial container and workspace data.
 - The client polling endpoint is [src/routes/api/containers/+server.ts](src/routes/api/containers/+server.ts); keep its response shape aligned with the page load data.
 - Workspace discovery lives in [src/lib/server/workspaces.ts](src/lib/server/workspaces.ts) and merges in-memory bootstrap and devcontainer build sessions.
 - Bootstrap provider loading lives in [src/lib/server/bootstrap.ts](src/lib/server/bootstrap.ts), with a fallback to `~/.devbootstrap` if no providers file exists.
@@ -97,39 +106,56 @@ npm run test             # deployment + unit + e2e combined
 
 ### Route structure
 
-| Route                                          | Purpose                                                                                      |
-| ---------------------------------------------- | -------------------------------------------------------------------------------------------- |
-| `/`                                            | Main dashboard: SSR loads containers via `+page.server.ts`, polls `/api/containers` every 5s |
-| `/service`                                     | Identity-validated service viewer; SSR load decides the iframe target                        |
-| `/service-proxy/[id]/[port]/`                  | Opt-in authenticated streaming gateway to a running container web service                    |
-| `/demo/playwright`                             | Playwright test target page                                                                  |
-| `/healthz`                                     | Public production readiness (GET or HEAD)                                                    |
-| `/api/containers` (GET)                        | Returns devcontainers and eligible Docker services as JSON                                   |
-| `/api/containers/[id]/[action]` (POST)         | Executes `start`, `stop`, `restart`, or `delete` on a container                              |
-| `/api/presets` (GET)                           | Returns bootstrap presets from `PRESETS_FILE`                                                |
-| `/api/workspaces` (GET, DELETE)                | Returns discovered local workspaces or removes a workspace directory with `path` in the body |
-| `/api/bootstrap` (GET)                         | Returns active bootstrap provider install status, branches, and version                      |
-| `/api/bootstrap/providers` (GET)               | Returns configured bootstrap providers and fallback provider info                            |
-| `/api/bootstrap/run` (POST)                    | Starts a bootstrap run for a preset or custom command                                        |
-| `/api/bootstrap/pull` (POST)                   | Pulls the active bootstrap provider repository                                               |
-| `/api/bootstrap/checkout` (POST)               | Checks out a branch or tag in the active bootstrap provider repository                       |
-| `/api/repos/branches` (GET)                    | Returns local/remote branches and tags (newest first) and the current ref of a repository    |
-| `/api/repos/checkout` (POST)                   | Checks out a local branch, remote branch or tag in a repository path                         |
-| `/api/repos/fetch` (POST)                      | Fetches all remotes of a repository path and prunes deleted remote-tracking branches         |
-| `/api/repos/pull` (POST)                       | Fast-forwards the current branch of a repository path from its upstream                      |
-| `/api/compose/tags` (GET)                      | Registry tags for the selected registry images of a Compose selection                        |
-| `/api/compose/remove` (GET, POST)              | Sandbox removal preview with token; removal keeps volumes, images and shared networks        |
-| `/api/devcontainer/build` (POST)               | Starts a devcontainer build session for a repository                                         |
-| `/api/terminal` (WebSocket)                    | PTY terminal sessions via upgrade on the HTTP server                                         |
-| `/api/brain` (GET)                             | Brain endpoint status, grants checked against Docker, recent commands, and activity          |
-| `/api/brain/targets/[id]` (GET)                | Preview of a grant: user, start directory, and reach. Grants nothing                         |
-| `/api/brain/grants` (POST, DELETE)             | Grants one reviewed container run, or revokes every grant                                    |
-| `/api/brain/grants/[id]` (DELETE, PATCH)       | Revokes one grant and stops its commands, or extends it by `minutes` from its current end    |
-| `/api/brain/grants/[id]/time-request` (DELETE) | Dismisses Brain's pending request for more time                                              |
-| `/api/brain/executions/[id]` (GET, DELETE)     | Reads retained output from a cursor, or stops the command                                    |
-| `/api/brain/executions/[id]` (PATCH)           | Gives terminal input to the operator (`controller: "operator"`) or back to Brain             |
-| `/api/brain/terminal` (WebSocket)              | Live output of one Brain command for its drawer tab; operator keys after Take over           |
-| `POST /mcp` on `BRAIN_MCP_PORT`                | MCP endpoint for Brain; bearer token, separate listener                                      |
+| Route                                                  | Purpose                                                                                           |
+| ------------------------------------------------------ | ------------------------------------------------------------------------------------------------- |
+| `/`                                                    | Main dashboard: SSR loads containers via `+page.server.ts`, polls `/api/containers` every 5s      |
+| `/service`                                             | Identity-validated service viewer; SSR load decides the iframe target                             |
+| `/service-proxy/[id]/[port]/`                          | Opt-in authenticated streaming gateway to a running container web service                         |
+| `/demo/playwright`                                     | Playwright test target page                                                                       |
+| `/setup`                                               | One-time first-run page that sets the login password from the setup link                          |
+| `/apps/devharbour/settings`                            | Settings in the desktop main area; `/settings` is the phone page                                  |
+| `/api/tailscale` (GET)                                 | Tailscale readiness checks and every route that the host serves or funnels                        |
+| `/api/settings/source-refs` (GET, POST)                | Dated branches and tags of the DevHarbour repository for the local-build menu; POST fetches again |
+| `/api/settings/image-tags` (GET, POST)                 | Dated published versions of the DevHarbour image for the published-image menu; POST reads again   |
+| `/api/workspaces` (POST)                               | Creates a workspace folder below the workspace root                                               |
+| `/api/workspaces/clone` (POST)                         | Clones a repository by HTTPS or SSH URL into a workspace                                          |
+| `/healthz`                                             | Public production readiness (GET or HEAD)                                                         |
+| `/api/containers` (GET)                                | Returns devcontainers and eligible Docker services as JSON                                        |
+| `/api/containers/[id]/[action]` (POST)                 | Executes `start`, `stop`, `restart`, or `delete` on a container                                   |
+| `/api/presets` (GET)                                   | Returns bootstrap presets from `PRESETS_FILE`                                                     |
+| `/api/workspaces` (GET, DELETE)                        | Returns discovered local workspaces or removes a workspace directory with `path` in the body      |
+| `/api/bootstrap` (GET)                                 | Returns active bootstrap provider install status, current branch or tag, and version              |
+| `/api/bootstrap/providers` (GET)                       | Returns configured bootstrap providers and fallback provider info                                 |
+| `/api/bootstrap/run` (POST)                            | Starts a bootstrap run for a preset or custom command                                             |
+| `/api/bootstrap/branches` (GET)                        | Returns the refs of the active bootstrap provider repository, as `/api/repos/branches` does       |
+| `/api/bootstrap/fetch` (POST)                          | Fetches all remotes of the active bootstrap provider repository and prunes deleted branches       |
+| `/api/bootstrap/checkout` (POST)                       | Checks out a local branch, remote branch or tag in the active bootstrap provider repository       |
+| `/api/bootstrap/guided` (GET)                          | Returns guided setup support (`devbootstrap api catalog`), the workspace root and the guided runs |
+| `/api/bootstrap/guided/describe` (POST)                | Returns `devbootstrap api describe` for a solution and ref, with a folder suggestion              |
+| `/api/bootstrap/guided/folder` (GET)                   | Returns whether a folder name below the workspace root is absent, empty, in use or invalid        |
+| `/api/bootstrap/guided/plan` (POST)                    | Builds the request on the server and returns the plan of `devbootstrap api plan`                  |
+| `/api/bootstrap/guided/runs` (GET, POST)               | Lists the guided runs; POST starts `devbootstrap api apply` for a plan that the server made       |
+| `/api/bootstrap/guided/runs/[id]` (GET, DELETE)        | Returns one guided run with its progress; DELETE forgets an ended run and keeps its folder        |
+| `/api/bootstrap/guided/runs/[id]/cancel` (POST)        | Sends SIGTERM to a guided run; Dev Bootstrap keeps the files that it wrote                        |
+| `/api/bootstrap/guided/runs/[id]/remove-folder` (POST) | Removes the folder of a failed or cancelled guided run                                            |
+| `/api/bootstrap/install` (GET, POST)                   | Returns the install checks; POST runs the bundled Dev Bootstrap installer in a terminal session   |
+| `/api/repos/branches` (GET)                            | Returns local/remote branches and tags (newest first) and the current ref of a repository         |
+| `/api/repos/checkout` (POST)                           | Checks out a local branch, remote branch or tag in a repository path                              |
+| `/api/repos/fetch` (POST)                              | Fetches all remotes of a repository path and prunes deleted remote-tracking branches              |
+| `/api/repos/pull` (POST)                               | Fast-forwards the current branch of a repository path from its upstream                           |
+| `/api/compose/tags` (GET)                              | Registry tags for the selected registry images of a Compose selection                             |
+| `/api/compose/remove` (GET, POST)                      | Sandbox removal preview with token; removal keeps volumes, images and shared networks             |
+| `/api/devcontainer/build` (POST)                       | Starts a devcontainer build session for a repository                                              |
+| `/api/terminal` (WebSocket)                            | PTY terminal sessions via upgrade on the HTTP server                                              |
+| `/api/brain` (GET)                                     | Brain endpoint status, grants checked against Docker, recent commands, and activity               |
+| `/api/brain/targets/[id]` (GET)                        | Preview of a grant: user, start directory, and reach. Grants nothing                              |
+| `/api/brain/grants` (POST, DELETE)                     | Grants one reviewed container run, or revokes every grant                                         |
+| `/api/brain/grants/[id]` (DELETE, PATCH)               | Revokes one grant and stops its commands, or extends it by `minutes` from its current end         |
+| `/api/brain/grants/[id]/time-request` (DELETE)         | Dismisses Brain's pending request for more time                                                   |
+| `/api/brain/executions/[id]` (GET, DELETE)             | Reads retained output from a cursor, or stops the command                                         |
+| `/api/brain/executions/[id]` (PATCH)                   | Gives terminal input to the operator (`controller: "operator"`) or back to Brain                  |
+| `/api/brain/terminal` (WebSocket)                      | Live output of one Brain command for its drawer tab; operator keys after Take over                |
+| `POST /mcp` on `BRAIN_MCP_PORT`                        | MCP endpoint for Brain; bearer token, separate listener                                           |
 
 ### Key files
 
@@ -141,6 +167,11 @@ npm run test             # deployment + unit + e2e combined
 | `src/lib/server/workspaces.ts`            | Scans `WORKSPACE_ROOT` for task/repo pairs with `.devcontainer`                                |
 | `src/lib/server/bootstrap.ts`             | Loads bootstrap providers and resolves the active provider                                     |
 | `src/lib/server/bootstrapRuns.ts`         | Tracks bootstrap run sessions in memory                                                        |
+| `src/lib/server/devbootstrapApi.ts`       | Runs `devbootstrap api` (catalog, describe, plan) and validates the request input              |
+| `src/lib/server/guidedRuns.ts`            | Runs `devbootstrap api apply` as a tracked bootstrap run and reads its events                  |
+| `src/lib/server/bootstrapInstall.ts`      | Install checks and the installer session for Dev Bootstrap                                     |
+| `src/lib/guidedBootstrap.ts`              | Client-safe types and pure helpers of guided setup                                             |
+| `src/lib/guidedSetup.svelte.ts`           | State and actions of one guided setup, shared by the desktop dialog and the mobile screen      |
 | `src/lib/server/devcontainerBuilds.ts`    | Tracks active devcontainer build sessions in memory                                            |
 | `src/lib/types.ts`                        | Shared interfaces: `ContainerData`, `LocalWorkspaceData`, `BootstrapPreset`, `TerminalSession` |
 | `src/lib/portConfig.ts`                   | Port-to-label/icon mapping for known services                                                  |
@@ -155,7 +186,7 @@ npm run test             # deployment + unit + e2e combined
 | `src/lib/server/brain/viewers.ts`         | Brain terminal viewer protocol: replay, live output, operator input and PTY size               |
 | `src/lib/server/brainTerminal.ts`         | WebSocket transport for Brain terminal tabs on the dashboard listener                          |
 | `src/lib/components/`                     | UI components (see conventions below)                                                          |
-| `src/routes/+page.server.ts`              | Shared initial load for desktop and mobile                                                     |
+| `src/routes/(desktop)/+layout.server.ts`  | Desktop initial load (shares the loader with mobile)                                           |
 | `src/routes/api/containers/+server.ts`    | REST endpoint sharing container discovery with the initial load                                |
 
 ### Component conventions

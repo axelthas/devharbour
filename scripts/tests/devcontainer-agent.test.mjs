@@ -15,6 +15,8 @@ import { fileURLToPath } from 'node:url';
 import { test } from 'node:test';
 import {
 	AGENT_TARGET,
+	EDITOR_MOUNT,
+	EDITOR_TARGET,
 	agentSource,
 	commandTarget,
 	parseConfiguration,
@@ -59,7 +61,8 @@ test('adds the same agent mount and runtime environment for image, Dockerfile an
 		assert.equal(output.remoteEnv.OTHER, '${containerEnv:PATH}');
 		assert.equal(output.remoteUser, '${localEnv:USER}');
 		assert.deepEqual(output.mounts, [
-			{ type: 'bind', source: '/run/user/1000/ssh-agent', target: AGENT_TARGET }
+			{ type: 'bind', source: '/run/user/1000/ssh-agent', target: AGENT_TARGET },
+			EDITOR_MOUNT
 		]);
 		assert.equal(input.mounts, undefined);
 		assert.deepEqual(output.build, base.build);
@@ -78,10 +81,24 @@ test('replaces explicit agent mounts without adding a second socket and preserve
 		},
 		'/run/agent'
 	);
-	assert.equal(result.mounts.length, 2);
+	assert.equal(result.mounts.length, 3);
 	assert.equal(result.mounts[0].source, 'history');
 	assert.equal(result.mounts[1].source, '/run/agent');
+	assert.equal(result.mounts[2], EDITOR_MOUNT);
 	assert.equal(result.remoteEnv.SSH_AUTH_SOCK, AGENT_TARGET);
+});
+
+test('adds the read-only editor runtime volume once and keeps an existing mount at its target', () => {
+	assert.equal(
+		EDITOR_MOUNT,
+		`type=volume,source=devharbour-editor,target=${EDITOR_TARGET},readonly`
+	);
+	const own = { type: 'volume', source: 'my-editor', target: EDITOR_TARGET };
+	const result = withAgent({ mounts: [own] }, '/run/agent');
+	assert.deepEqual(result.mounts, [
+		own,
+		{ type: 'bind', source: '/run/agent', target: AGENT_TARGET }
+	]);
 });
 
 test('refuses a conflicting reserved target or a private-key directory mount', () => {
@@ -154,13 +171,15 @@ printf '%s\\0' "\${ARGS[@]}"
 	return { ...result, args: result.stdout.split('\0') };
 }
 
-test('launcher requires the socket argument and rejects removed flags', () => {
+test('launcher starts without the socket argument and rejects removed flags', () => {
 	for (const args of [['--ssh-dir'], ['--no-ssh-dir'], ['--no-bootstrap']]) {
 		const result = launcher(args);
 		assert.notEqual(result.status, 0);
 		assert.match(result.stderr, /removed/);
 	}
-	assert.match(launcher([], '').stderr, /--ssh-agent-socket is required/);
+	const without = launcher([], '');
+	assert.equal(without.status, 0, without.stderr);
+	assert.ok(!without.args.some((value) => value.startsWith('SSH_AUTH_SOCK=')));
 	assert.notEqual(launcher([], '/tmp/a:b').status, 0);
 });
 

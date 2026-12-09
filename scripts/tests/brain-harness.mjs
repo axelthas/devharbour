@@ -21,6 +21,7 @@ const BRAIN_MODULES = [
 	'tools',
 	'mcp',
 	'gateway',
+	'local',
 	'startup'
 ];
 

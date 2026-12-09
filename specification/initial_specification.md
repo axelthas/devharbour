@@ -16,7 +16,8 @@ service from the dashboard.
   the label is absent, the image repository basename must start with `vsc-` or
   `jb-` and end with `-uid`. The tag and digest do not affect this check. Dev
   Containers do not need a published port. Other containers appear as Docker
-  services only if they publish a host port or belong to a Compose project.
+  services if they publish a host port, belong to a Compose project, or use host
+  networking. Host networking alone does not create a service link.
 - Initial dashboard data comes from the server. The browser refreshes it through
   the containers endpoint. Container actions use the current server-side state
   rather than trusting the display alone.
@@ -30,7 +31,7 @@ service from the dashboard.
 
 ## Interfaces and constraints
 
-- Initial dashboard data: [page server loader](../src/routes/+page.server.ts).
+- Initial dashboard data: [page server loader](<../src/routes/(desktop)/+layout.server.ts>).
 - Container refresh and actions: [container API routes](../src/routes/api/containers/).
 - Shared response types: [shared types](../src/lib/types.ts).
 - Production HTTP and terminal WebSocket: [custom server](../src/server.ts) and

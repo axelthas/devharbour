@@ -1,5 +1,7 @@
 /** Shared-password operator authentication with bounded, expiring process-local sessions. */
 import { createHash, randomBytes, scrypt, timingSafeEqual } from 'node:crypto';
+import { readFileSync } from 'node:fs';
+import { dirname, isAbsolute, join } from 'node:path';
 export const AUTH_COOKIE_NAME = 'devcontainer-dashboard-session';
 const MAX_FAILED_ATTEMPTS = 5;
 const LOCKOUT_MS = 60_000;
@@ -20,6 +22,8 @@ interface AuthState {
 	sessions: Map<string, Session>;
 	loginAttempts: Map<string, LoginAttempt>;
 	passwordVerifier?: Promise<PasswordVerifier>;
+	/** True after the saved password of a managed instance was looked up once. */
+	savedPasswordRead?: boolean;
 }
 const globalAuth = globalThis as typeof globalThis & { __devcontainerDashboardAuth?: AuthState };
 const authState: AuthState = (globalAuth.__devcontainerDashboardAuth ??= {
@@ -29,8 +33,33 @@ const authState: AuthState = (globalAuth.__devcontainerDashboardAuth ??= {
 // HMR may retain the previous Set-based representation; those tokens have no trustworthy timestamps.
 if (!(authState.sessions instanceof Map)) authState.sessions = new Map();
 
+/**
+ * Read the password file that the managed configuration names.
+ *
+ * A password that the operator changed in the browser applies without recreation. The
+ * container environment still holds the password of its creation, so a restarted
+ * process reads the saved file first. An unreadable file gives undefined, and the
+ * environment value stays in use.
+ */
+function savedPassword(): string | undefined {
+	const config = process.env.DEVHARBOUR_CONFIG;
+	if (!config || !isAbsolute(config)) return undefined;
+	try {
+		const file = JSON.parse(readFileSync(config, 'utf8'))?.settings?.['password-file'];
+		if (typeof file !== 'string' || !file) return undefined;
+		const text = readFileSync(isAbsolute(file) ? file : join(dirname(config), file), 'utf8');
+		return (text.endsWith('\n') ? text.slice(0, -1) : text) || undefined;
+	} catch {
+		return undefined;
+	}
+}
 /** Require the configured shared secret without exposing it to clients or terminal children. */
 function configuredPassword(): string {
+	if (!authState.savedPasswordRead) {
+		authState.savedPasswordRead = true;
+		const saved = savedPassword();
+		if (saved) process.env.DASHBOARD_PASSWORD = saved;
+	}
 	const value = process.env.DASHBOARD_PASSWORD;
 	if (!value) throw new Error('DASHBOARD_PASSWORD must be set to a non-empty value');
 	return value;
@@ -167,9 +196,23 @@ export function sessionTokenFromCookieHeader(header: string | undefined): string
 export function isCookieHeaderAuthenticated(header: string | undefined, touch = true): boolean {
 	return isSessionValid(sessionTokenFromCookieHeader(header), touch);
 }
+/**
+ * Use a new login password at once, without a restart.
+ * Every session ends except the one that made the change.
+ */
+export function replacePassword(password: string, keepToken?: string): void {
+	if (!password) throw new Error('The password must not be empty');
+	process.env.DASHBOARD_PASSWORD = password;
+	authState.savedPasswordRead = true;
+	authState.passwordVerifier = undefined;
+	const keep = keepToken ? sessionDigest(keepToken) : undefined;
+	for (const key of [...authState.sessions.keys()])
+		if (key !== keep) authState.sessions.delete(key);
+}
 /** Reset process-local test state without retaining tokens between cases. */
 export function resetAuthStateForTesting(): void {
 	authState.sessions.clear();
 	authState.loginAttempts.clear();
 	authState.passwordVerifier = undefined;
+	authState.savedPasswordRead = undefined;
 }

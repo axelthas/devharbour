@@ -11,8 +11,11 @@
 	interface Props {
 		/** Large root title. Omit on pushed screens. */
 		title?: string;
-		/** Back link of a pushed screen, already resolved. */
-		back?: { href: string; label: string };
+		/**
+		 * Back of a pushed screen: a link, already resolved, or an action for a step back
+		 * inside one screen.
+		 */
+		back?: { href: string; label: string } | { onclick: () => void; label: string };
 		right?: Snippet;
 	}
 	let { title, back, right }: Props = $props();
@@ -27,16 +30,28 @@
 >
 	{#if back}
 		<div class="flex min-h-11 items-center justify-between gap-2 px-1">
-			<!-- eslint-disable svelte/no-navigation-without-resolve -- the href is already resolved -->
-			<a
-				href={back.href}
-				class="flex min-h-11 min-w-11 items-center pr-2 text-[17px] text-m-frost"
-				data-testid="mobile-back"
-			>
-				<ChevronLeft size={26} strokeWidth={2.2} aria-hidden="true" />
-				<span class="max-w-[60vw] truncate">{back.label}</span>
-			</a>
-			<!-- eslint-enable svelte/no-navigation-without-resolve -->
+			{#if 'href' in back}
+				<!-- eslint-disable svelte/no-navigation-without-resolve -- the href is already resolved -->
+				<a
+					href={back.href}
+					class="flex min-h-11 min-w-11 items-center pr-2 text-[17px] text-m-frost"
+					data-testid="mobile-back"
+				>
+					<ChevronLeft size={26} strokeWidth={2.2} aria-hidden="true" />
+					<span class="max-w-[60vw] truncate">{back.label}</span>
+				</a>
+				<!-- eslint-enable svelte/no-navigation-without-resolve -->
+			{:else}
+				<button
+					type="button"
+					onclick={back.onclick}
+					class="flex min-h-11 min-w-11 items-center pr-2 text-[17px] text-m-frost"
+					data-testid="mobile-back"
+				>
+					<ChevronLeft size={26} strokeWidth={2.2} aria-hidden="true" />
+					<span class="max-w-[60vw] truncate">{back.label}</span>
+				</button>
+			{/if}
 			<div class="flex items-center">{@render right?.()}</div>
 		</div>
 	{:else}

@@ -1,9 +1,10 @@
-/** Browser regressions for the devcontainer row: Open with, Services, and container actions. */
+/** Browser regressions for the devcontainer row: visible container controls, details, and networks. */
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { page } from 'vitest/browser';
 import { mount, unmount } from 'svelte';
 import DevcontainerRow from './DevcontainerRow.svelte';
 import type { ContainerData } from '$lib/types';
+import { buildContainerVscodeUri } from '$lib/vscode';
 
 const running: ContainerData = {
 	id: 'bbbbbbbbbbbb',
@@ -59,60 +60,44 @@ afterEach(async () => {
 });
 
 describe('Devcontainer row', () => {
-	it('lists every published service and opens one through the service viewer', async () => {
-		const open = vi.spyOn(window, 'open').mockReturnValue(null);
+	it('shows the container controls as visible buttons, not as menus', async () => {
 		row(running);
-		await page.getByRole('button', { name: 'Services: fixture' }).click();
-		await expect.element(page.getByRole('menuitem', { name: 'OpenChamber' })).toBeVisible();
-		await page.getByRole('menuitem', { name: 'NoVNC' }).click();
-		expect(open).toHaveBeenCalledOnce();
-		const url = new URL(String(open.mock.calls[0][0]), window.location.origin);
-		expect(url.pathname).toBe('/service');
-		expect(url.searchParams.get('label')).toBe('NoVNC');
-	});
-
-	it('offers the same four Open with actions as a local folder', async () => {
-		row(running);
-		await page.getByRole('button', { name: 'Open with: fixture' }).click();
-		for (const name of ['VS Code', 'Terminal', 'OpenCode TUI', 'OpenChamber'])
-			await expect.element(page.getByRole('menuitem', { name, exact: true })).toBeVisible();
-	});
-
-	it('runs the OpenCode TUI as the remote user in the container workspace folder', async () => {
-		const { onOpenTerminal } = row(running);
-		await page.getByRole('button', { name: 'Open with: fixture' }).click();
-		await page.getByRole('menuitem', { name: 'OpenCode TUI', exact: true }).click();
-		expect(onOpenTerminal).toHaveBeenCalledWith(
-			expect.any(String),
-			expect.stringContaining(`${EXEC_PREFIX} sh -lc`),
-			'fixture · OpenCode',
-			'/workspaces/task/fixture'
-		);
-	});
-
-	it('opens the terminal as the remote user in the container workspace folder', async () => {
-		const { onOpenTerminal } = row(running);
-		await page.getByRole('button', { name: 'Open with: fixture' }).click();
-		await page.getByRole('menuitem', { name: 'Terminal', exact: true }).click();
-		expect(onOpenTerminal).toHaveBeenCalledWith(
-			expect.any(String),
-			`${EXEC_PREFIX} zsh -l`,
-			'fixture',
-			'/workspaces/task/fixture'
-		);
+		// The same link as Open with > VS Code: the project inside the devcontainer.
+		const vscode = page.getByRole('link', { name: 'Open fixture in VS Code' });
+		await expect.element(vscode).toBeVisible();
+		await expect.element(vscode).toHaveAttribute('href', buildContainerVscodeUri(running, ''));
+		await expect
+			.element(vscode)
+			.toHaveAttribute('href', expect.stringMatching(/^vscode:\/\/vscode-remote\/dev-container\+/));
+		for (const name of [
+			'Restart',
+			'Stop',
+			'Rebuild and restart fixture',
+			'Connect fixture to network',
+			'Delete fixture'
+		])
+			await expect.element(page.getByRole('button', { name, exact: true })).toBeEnabled();
+		for (const name of ['Services: fixture', 'Open with: fixture', 'Container actions: fixture'])
+			await expect.element(page.getByRole('button', { name })).not.toBeInTheDocument();
 	});
 
 	it('shows the remote user, the port mapping, and the commands in the details', async () => {
 		row(running);
 		await page.getByRole('button', { name: 'Details: fixture' }).click();
 		await expect.element(page.getByText('vscode', { exact: true })).toBeVisible();
-		const ports = page.getByRole('list', { name: 'Port mapping' });
-		await expect.element(ports).toHaveTextContent('3000 → host 43000');
-		await expect.element(ports).toHaveTextContent('6904 → host 46904');
+		const ports = page.getByRole('list', { name: 'Ports' });
+		await expect.element(ports).toHaveTextContent('3000 → 43000');
+		await expect.element(ports).toHaveTextContent('6904 → 46904');
 		await expect.element(page.getByText(`${EXEC_PREFIX} zsh -l`)).toBeVisible();
 		await expect
 			.element(page.getByRole('button', { name: 'Copy OpenCode TUI command' }))
 			.toBeVisible();
+	});
+
+	it('configures an app from its port in the details', async () => {
+		row({ ...running, serviceDockRefs: { '3000': 'ref-3000' } });
+		await page.getByRole('button', { name: 'Details: fixture' }).click();
+		await expect.element(page.getByRole('button', { name: /^Configure / }).first()).toBeVisible();
 	});
 
 	it('copies the terminal command from the details', async () => {
@@ -123,7 +108,7 @@ describe('Devcontainer row', () => {
 		expect(writeText).toHaveBeenCalledWith(`${EXEC_PREFIX} zsh -l`);
 	});
 
-	it('disables container commands when the remote user cannot be used', async () => {
+	it('explains why container commands are unavailable when the remote user cannot be used', async () => {
 		const remoteUserError =
 			'remoteUser "${localEnv:USER}" in the devcontainer metadata is not a plain user name';
 		const { onOpenTerminal } = row({
@@ -132,41 +117,24 @@ describe('Devcontainer row', () => {
 			remoteUserSource: undefined,
 			remoteUserError
 		});
-		await page.getByRole('button', { name: 'Open with: fixture' }).click();
-		for (const name of ['Terminal', 'OpenCode TUI'])
-			await expect.element(page.getByRole('menuitem', { name, exact: true })).toBeDisabled();
+		await page.getByRole('button', { name: 'Details: fixture' }).click();
+		await expect.element(page.getByText(remoteUserError, { exact: true })).toBeVisible();
+		await expect.element(page.getByText(`Unavailable: ${remoteUserError}`).first()).toBeVisible();
+		await expect
+			.element(page.getByRole('button', { name: 'Copy Terminal command' }))
+			.not.toBeInTheDocument();
 		expect(onOpenTerminal).not.toHaveBeenCalled();
 	});
 
-	it('disables container actions that the container cannot provide', async () => {
-		row({ ...running, ports: {}, containerWorkspaceFolder: undefined });
-		await page.getByRole('button', { name: 'Open with: fixture' }).click();
+	it('offers Start and opens the host folder in VS Code when the container is stopped', async () => {
+		row({ ...running, state: 'exited' });
+		await expect.element(page.getByRole('button', { name: 'Start', exact: true })).toBeEnabled();
 		await expect
-			.element(page.getByRole('menuitem', { name: 'OpenCode TUI', exact: true }))
-			.toBeDisabled();
+			.element(page.getByRole('link', { name: 'Open fixture in VS Code' }))
+			.toHaveAttribute('href', 'vscode://file/workspaces/task/fixture?windowId=_blank');
 		await expect
-			.element(page.getByRole('menuitem', { name: 'OpenChamber', exact: true }))
-			.toBeDisabled();
-		await expect
-			.element(page.getByRole('menuitem', { name: 'Terminal', exact: true }))
-			.toBeEnabled();
-	});
-
-	it('offers Start and opens the host folder when the container is stopped', async () => {
-		const { onOpenTerminal } = row({ ...running, state: 'exited' });
-		await expect.element(page.getByRole('button', { name: 'Start' })).toBeVisible();
-		await expect
-			.element(page.getByRole('button', { name: 'Services: fixture' }))
+			.element(page.getByRole('button', { name: 'Stop', exact: true }))
 			.not.toBeInTheDocument();
-		await page.getByRole('button', { name: 'Open with: fixture' }).click();
-		await expect.element(page.getByText('Container stopped: host folder')).toBeVisible();
-		await page.getByRole('menuitem', { name: 'Terminal', exact: true }).click();
-		expect(onOpenTerminal).toHaveBeenCalledWith(
-			expect.any(String),
-			'',
-			'fixture',
-			'/workspaces/task/fixture'
-		);
 	});
 
 	it('asks before deleting and sends no request when cancelled', async () => {
@@ -175,8 +143,7 @@ describe('Devcontainer row', () => {
 		vi.stubGlobal('confirm', confirm);
 		vi.stubGlobal('fetch', fetch);
 		row(running);
-		await page.getByRole('button', { name: 'Container actions: fixture' }).click();
-		await page.getByRole('menuitem', { name: 'Delete container…' }).click();
+		await page.getByRole('button', { name: 'Delete fixture' }).click();
 		expect(confirm).toHaveBeenCalledOnce();
 		expect(fetch).not.toHaveBeenCalled();
 	});
@@ -188,8 +155,7 @@ describe('Devcontainer row', () => {
 			vi.fn(() => new Promise<Response>((resolve) => (finish = resolve)))
 		);
 		row(running);
-		await page.getByRole('button', { name: 'Container actions: fixture' }).click();
-		await page.getByRole('menuitem', { name: 'Stop', exact: true }).click();
+		await page.getByRole('button', { name: 'Stop', exact: true }).click();
 		await expect.element(page.getByRole('status')).toHaveTextContent('Stopping');
 		finish(Response.json({ success: true }));
 		await expect.element(page.getByRole('status')).not.toBeInTheDocument();
@@ -207,13 +173,12 @@ describe('Devcontainer row', () => {
 		await expect.element(networks).toHaveTextContent(/alias\s*twr-fdd-1-sup/);
 	});
 
-	it('opens the network drawer from the details and from the container menu', async () => {
+	it('opens the network drawer from the details and from the visible network control', async () => {
 		const { onConnectNetwork } = row(running);
 		await page.getByRole('button', { name: 'Details: fixture' }).click();
 		await page.getByRole('button', { name: 'Connect…' }).click();
 		expect(onConnectNetwork).toHaveBeenLastCalledWith(expect.objectContaining({ id: running.id }));
-		await page.getByRole('button', { name: 'Container actions: fixture' }).click();
-		await page.getByRole('menuitem', { name: 'Connect to network…' }).click();
+		await page.getByRole('button', { name: 'Connect fixture to network' }).click();
 		expect(onConnectNetwork).toHaveBeenCalledTimes(2);
 	});
 
@@ -251,7 +216,7 @@ describe('Devcontainer row', () => {
 		const fetch = vi.fn(async () => Response.json({ steps: [], networks: running.networks }));
 		vi.stubGlobal('fetch', fetch);
 		const { onRefresh } = row(standingIn);
-		await page.getByRole('button', { name: 'Container actions: fixture' }).click();
+		await page.getByRole('button', { name: 'Network keflavik_oplan: fixture' }).click();
 		await page.getByRole('menuitem', { name: 'Disconnect from keflavik_oplan' }).click();
 		await vi.waitFor(() => expect(onRefresh).toHaveBeenCalled());
 		expect(fetch).toHaveBeenCalledWith(

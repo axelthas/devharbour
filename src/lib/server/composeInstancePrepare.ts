@@ -71,11 +71,12 @@ export async function prepareInstance(input: PrepareInstanceInput): Promise<Inst
 	return prepareReservedInstance(input.workspaceRoot, input.project, async (record, directory) => {
 		if (!supportsInstanceOverrides(await input.getComposeVersion()))
 			throw new Error('Compose 2.24.4 or later is required for instances');
+		const sourceConfig = await input.getSourceConfig();
 		if (
 			instanceDigest(input.plan) !== record.planDigest ||
 			instanceDigest(input.policy ?? null) !== record.policyDigest ||
 			instanceDigest(input.kind) !== record.kindDigest ||
-			instanceDigest(await input.getSourceConfig()) !== record.sourceDigest
+			instanceDigest(sourceConfig) !== record.sourceDigest
 		)
 			throw new Error('The Compose source or instance plan changed; review the plan again');
 		checkLiveResources(record, input.plan, await input.getOccupancy(), input.owned);
@@ -92,10 +93,16 @@ export async function prepareInstance(input: PrepareInstanceInput): Promise<Inst
 		const override = join(directory, 'override.yaml');
 		await writeInstanceOverride(
 			override,
-			composeInstanceOverrideYaml(input.plan, record.volumeIdentity, mounts, {
-				kind: input.kind.kind,
-				presenter: input.kind.presenter
-			})
+			composeInstanceOverrideYaml(
+				input.plan,
+				record.volumeIdentity,
+				mounts,
+				{
+					kind: input.kind.kind,
+					presenter: input.kind.presenter
+				},
+				sourceConfig
+			)
 		);
 		verifyInstanceConfig(
 			await input.checkConfig(record, override),
@@ -103,7 +110,7 @@ export async function prepareInstance(input: PrepareInstanceInput): Promise<Inst
 			record.volumeIdentity,
 			mounts
 		);
-		if (instanceDigest(await input.getSourceConfig()) !== record.sourceDigest)
+		if (instanceDigest(sourceConfig) !== record.sourceDigest)
 			throw new Error('The Compose source changed during preparation; review the plan again');
 	});
 }

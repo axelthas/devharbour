@@ -145,7 +145,8 @@
 	style:left={`${left}px`}
 	style:top={`${top}px`}
 	style:width={`${width}px`}
-	class="row-menu rounded-lg border border-[#d8dee9] bg-white p-1 text-[#2e3440] shadow-lg dark:border-[#4c566a] dark:bg-[#3b4252] dark:text-[#eceff4]"
+	style:max-height={`calc(100dvh - ${top + 8}px)`}
+	class="row-menu overflow-y-auto rounded-lg border border-[#d8dee9] bg-white p-1 text-[#2e3440] shadow-lg dark:border-[#4c566a] dark:bg-[#3b4252] dark:text-[#eceff4]"
 >
 	{@render children(close)}
 </div>

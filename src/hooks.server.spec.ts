@@ -5,6 +5,8 @@ import { handle } from './hooks.server';
 function makeEvent(path: string, sessionToken?: string, method = 'GET', origin?: string) {
 	return {
 		url: new URL(path, 'http://localhost'),
+		// The hook reads the route id to protect documents; these requests match no page route.
+		route: { id: null },
 		request: new Request(new URL(path, 'http://localhost'), {
 			method,
 			headers: origin ? { Origin: origin } : {}

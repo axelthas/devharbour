@@ -17,6 +17,8 @@ import type { ServeConfig } from './tailscaleServe.js';
 
 type Inspection = {
 	Id: string;
+	Name?: string;
+	Config?: { Labels?: Record<string, string>; Image?: string };
 	State: { Running: boolean };
 	NetworkSettings: { Ports?: Record<string, { HostIp: string; HostPort: string }[] | null> };
 };
@@ -51,6 +53,16 @@ type Options = {
 	inspect: (id: string) => Promise<Inspection>;
 	authenticated: (cookie: string | undefined) => boolean;
 	ports: Record<string, 'http' | 'https' | 'off'>;
+	resolveProtocol?: (
+		info: Inspection,
+		port: string,
+		policy?: 'http' | 'https' | 'off'
+	) => Promise<'http' | 'https' | 'off' | undefined>;
+	/**
+	 * Extra headers for the loopback hop to a service that DevHarbour owns, by full
+	 * service ID. They replace request headers of the same name.
+	 */
+	upstreamHeaders?: (id: string) => Record<string, string> | undefined;
 	/** Only tests override the cadence; production reconciles every five seconds. */
 	reconcileMs?: number;
 };
@@ -196,7 +208,7 @@ export function serviceBinding(
 	if (!allowWildcardBindings && entries.some((entry) => ['0.0.0.0', '::'].includes(entry.HostIp))) {
 		throw serviceError(
 			'wildcard-binding-disabled',
-			'Wildcard service binding refused; enable --tailscale-allow-wildcard-bindings or publish on loopback'
+			'Wildcard service binding refused; turn on Allow services on all interfaces in Settings, Tailscale, or publish on loopback'
 		);
 	}
 	if (!entries.some((entry) => ['127.0.0.1', '0.0.0.0'].includes(entry.HostIp))) {
@@ -400,17 +412,20 @@ export async function startTailscaleServices(options: Options): Promise<Runtime>
 	}
 
 	/** Validate allowed service identities before any allocation or Docker host access. */
-	async function inspect(id: string, port: string) {
-		if (
-			!/^[a-f0-9]{12,64}$/.test(id) ||
-			!/^[1-9]\d{0,4}$/.test(port) ||
-			Number(port) > 65535 ||
-			!['http', 'https'].includes(ports[port])
-		) {
+	async function inspect(id: string, port: string, observed?: Inspection) {
+		if (!/^[a-f0-9]{12,64}$/.test(id) || !/^[1-9]\d{0,4}$/.test(port) || Number(port) > 65535) {
 			throw serviceError('port-not-allowed', 'Invalid or disabled web service identity');
 		}
-		const info = await lookup(id);
+		if (!options.resolveProtocol && !['http', 'https'].includes(ports[port]))
+			throw serviceError('port-not-allowed', 'Invalid or disabled web service identity');
+		const info = observed ?? (await lookup(id));
+		const protocol = options.resolveProtocol
+			? await options.resolveProtocol(info, port, ports[port])
+			: ports[port];
+		if (protocol !== 'http' && protocol !== 'https')
+			throw serviceError('port-not-allowed', 'Invalid or disabled web service identity');
 		return {
+			protocol,
 			id: info.Id,
 			hostPort: serviceBinding(info, id, port, settings.allowWildcardBindings)
 		};
@@ -438,7 +453,8 @@ export async function startTailscaleServices(options: Options): Promise<Runtime>
 				if (selected) journal.entries = journal.entries.filter((entry) => entry !== selected);
 				const servePort = options.allocate(config, settings.first, settings.last);
 				selected = {
-					...service,
+					id: service.id,
+					hostPort: service.hostPort,
 					port,
 					servePort,
 					hostname: settings.hostname,
@@ -479,7 +495,7 @@ export async function startTailscaleServices(options: Options): Promise<Runtime>
 			throw new Error('Invalid path');
 		const live = await inspect(entry.id, entry.port);
 		if (live.hostPort !== entry.hostPort) throw new Error('Service binding changed');
-		return { entry, origin };
+		return { entry, origin, protocol: live.protocol };
 	}
 
 	/** Proxy service cookies under a port-specific name, never forward the dashboard session. */
@@ -515,7 +531,12 @@ export async function startTailscaleServices(options: Options): Promise<Runtime>
 	}
 
 	/** Keep frame protections; constrain redirects and prevent cookie or site-state escalation. */
-	function responseHeaders(incoming: IncomingMessage, entry: Entry, origin: string) {
+	function responseHeaders(
+		incoming: IncomingMessage,
+		entry: Entry,
+		origin: string,
+		protocol: string
+	) {
 		const headers = clean(incoming.headers);
 		for (const name of Object.keys(headers)) {
 			if (name.startsWith('access-control-')) delete headers[name];
@@ -543,9 +564,7 @@ export async function startTailscaleServices(options: Options): Promise<Runtime>
 		if (cookies?.length) headers['set-cookie'] = cookies;
 		if (incoming.headers.location) {
 			const redirect = new URL(incoming.headers.location, origin);
-			if (
-				![origin, `${ports[entry.port]}://127.0.0.1:${entry.hostPort}`].includes(redirect.origin)
-			) {
+			if (![origin, `${protocol}://127.0.0.1:${entry.hostPort}`].includes(redirect.origin)) {
 				throw new Error('Cross-origin service redirect refused');
 			}
 			headers.location = `${origin}${redirect.pathname}${redirect.search}${redirect.hash}`;
@@ -554,13 +573,16 @@ export async function startTailscaleServices(options: Options): Promise<Runtime>
 	}
 
 	/** Open the validated host-loopback upstream with the service's configured protocol. */
-	function upstream(request: IncomingMessage, entry: Entry, origin: string) {
-		return (ports[entry.port] === 'https' ? https : http).request({
+	function upstream(request: IncomingMessage, entry: Entry, origin: string, protocol: string) {
+		return (protocol === 'https' ? https : http).request({
 			hostname: '127.0.0.1',
 			port: entry.hostPort,
 			method: request.method,
 			path: request.url,
-			headers: requestHeaders(request, entry, origin)
+			headers: {
+				...requestHeaders(request, entry, origin),
+				...(options.upstreamHeaders?.(entry.id) ?? {})
+			}
 		});
 	}
 
@@ -576,8 +598,8 @@ export async function startTailscaleServices(options: Options): Promise<Runtime>
 	/** Stream HTTP and SSE with bounded initial response time and backpressure. */
 	async function handle(request: IncomingMessage, response: ServerResponse) {
 		try {
-			const { entry, origin } = await target(request, false);
-			const peer = upstream(request, entry, origin);
+			const { entry, origin, protocol } = await target(request, false);
+			const peer = upstream(request, entry, origin, protocol);
 			const timer = setTimeout(() => peer.destroy(new Error('Upstream timeout')), 10_000);
 			const authTimer = lease(request.headers.cookie, entry, () => response.destroy());
 			responses.add(response);
@@ -602,7 +624,10 @@ export async function startTailscaleServices(options: Options): Promise<Runtime>
 			peer.once('response', (incoming) => {
 				clearTimeout(timer);
 				try {
-					response.writeHead(incoming.statusCode ?? 502, responseHeaders(incoming, entry, origin));
+					response.writeHead(
+						incoming.statusCode ?? 502,
+						responseHeaders(incoming, entry, origin, protocol)
+					);
 					incoming.once('error', () => response.destroy());
 					incoming.once('aborted', () => response.destroy());
 					incoming.pipe(response);
@@ -622,12 +647,12 @@ export async function startTailscaleServices(options: Options): Promise<Runtime>
 	async function upgrade(request: IncomingMessage, socket: Duplex, head: Buffer) {
 		socket.on('error', () => socket.destroy());
 		try {
-			const { entry, origin } = await target(request, true);
+			const { entry, origin, protocol } = await target(request, true);
 			if (socket.destroyed || request.headers.upgrade?.toLowerCase() !== 'websocket') {
 				socket.destroy();
 				return;
 			}
-			const peer = upstream(request, entry, origin);
+			const peer = upstream(request, entry, origin, protocol);
 			peer.setHeader('connection', 'Upgrade');
 			peer.setHeader('upgrade', 'websocket');
 			const timer = setTimeout(() => peer.destroy(new Error('Upgrade timeout')), 10_000);
@@ -648,7 +673,7 @@ export async function startTailscaleServices(options: Options): Promise<Runtime>
 			peer.once('upgrade', (incoming, remote, remoteHead) => {
 				clearTimeout(timer);
 				try {
-					const headers = responseHeaders(incoming, entry, origin);
+					const headers = responseHeaders(incoming, entry, origin, protocol);
 					headers.connection = 'Upgrade';
 					headers.upgrade = 'websocket';
 					const lines = Object.entries(headers).flatMap(([name, values]) =>
@@ -681,9 +706,7 @@ export async function startTailscaleServices(options: Options): Promise<Runtime>
 			try {
 				const info = await lookup(entry.id);
 				try {
-					remove =
-						serviceBinding(info, entry.id, entry.port, settings.allowWildcardBindings) !==
-						entry.hostPort;
+					remove = (await inspect(entry.id, entry.port, info)).hostPort !== entry.hostPort;
 				} catch {
 					remove = true;
 				}

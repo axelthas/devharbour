@@ -14,6 +14,7 @@
 
 	interface Props {
 		sessionId: string;
+		attachOnly?: boolean;
 		name?: string;
 		command?: string;
 		cwd?: string;
@@ -37,6 +38,7 @@
 	type ConnectionState = 'connecting' | 'connected' | 'disconnected' | 'failed' | 'exited';
 	let {
 		sessionId,
+		attachOnly = false,
 		name,
 		command,
 		cwd,
@@ -121,7 +123,7 @@
 		let generation = 0;
 		let retries = 0;
 		let preparing = false;
-		let processReady = false;
+		let processReady = attachOnly;
 		let retryTimer: ReturnType<typeof setTimeout> | undefined;
 		let connectTimer: ReturnType<typeof setTimeout> | undefined;
 		let reportedExit = false;
@@ -287,7 +289,8 @@
 				onIdentity?.(created.identity);
 				// After an engine switch, the operator continues to type in the new viewer.
 				if (replacement && untrack(() => active && visible)) created.focus();
-				await prepareConnection();
+				if (processReady) await connect();
+				else await prepareConnection();
 			} catch (error) {
 				if (!disposed) failView(`${engineLabel} could not start: ${errorText(error)}`);
 			}

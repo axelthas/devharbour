@@ -251,6 +251,38 @@ async function until(check) {
 	assert.fail('Condition did not become true');
 }
 
+test('an owned service gets its key header on the loopback hop, and a client cannot set it', async (t) => {
+	const runtime = await fixture(t, {
+		upstreamHeaders: (service) =>
+			service === id ? { 'x-devharbour-editor-key': 'owned-key' } : undefined
+	});
+	const origin = await launchTailscaleService(id, '4096');
+	const host = new URL(origin).host;
+	const response = await fetchLocal(runtime.port, '/editor', {
+		host,
+		'x-devharbour-editor-key': 'forged'
+	});
+	assert.equal(response.status, 200);
+	assert.equal(runtime.received.at(-1).headers['x-devharbour-editor-key'], 'owned-key');
+});
+
+test('a local service approval is scoped and rechecked on every request', async (t) => {
+	let approved = false;
+	const runtime = await fixture(t, {
+		ports: {},
+		resolveProtocol: async (info, port, policy) =>
+			approved && info.Id === id && port === '4096' ? 'http' : policy
+	});
+	await assert.rejects(launchTailscaleService(id, '4096'), { code: 'port-not-allowed' });
+	approved = true;
+	await assert.rejects(launchTailscaleService(otherId, '4096'), { code: 'port-not-allowed' });
+	await assert.rejects(launchTailscaleService(id, '5000'), { code: 'port-not-allowed' });
+	assert.equal(await launchTailscaleService(id, '4096'), `https://${publicHost}:8400`);
+	assert.equal((await fetchLocal(runtime.port, '/maps')).text, '/maps');
+	approved = false;
+	assert.equal((await fetchLocal(runtime.port)).status, 403);
+});
+
 test('settings are disabled by default and validate loopback listener/range separation', () => {
 	assert.equal(tailscaleSettings({}), null);
 	const base = { TAILSCALE_SOCKET: '/run/ts.sock', ORIGIN: dashboardOrigin };
@@ -721,6 +753,18 @@ test('the viewer allocates a root HTTPS iframe and does not fall back on failure
 	};
 	const viewer = await routeModule(t, 'src/lib/server/serviceViewer.ts', [
 		[
+			"import docker from '$lib/server/docker.js';",
+			'const docker = {getContainer: () => ({inspect: async () => undefined})};'
+		],
+		[
+			"import { readServiceOverrides, resolveServiceIdentity } from '$lib/server/serviceIdentities.js';",
+			'const readServiceOverrides = async () => ({}); const resolveServiceIdentity = () => undefined;'
+		],
+		[
+			"import { validServicePort } from '$lib/serviceIdentity.js';",
+			'const validServicePort = (port: string | null) => Boolean(port);'
+		],
+		[
 			"import { describeServiceTarget, isServiceProxyEnabled } from '$lib/server/serviceGatewayRuntime.js';",
 			"const describeServiceTarget = async () => { throw Error('Unexpected path gateway fallback'); }; const isServiceProxyEnabled = () => false;"
 		],
@@ -741,12 +785,29 @@ test('the viewer allocates a root HTTPS iframe and does not fall back on failure
 		'src/routes/mobile/services/view/+page.server.ts'
 	]) {
 		const module = await routeModule(t, path, [
+			...(path === 'src/routes/service/+page.server.ts'
+				? [
+						[
+							"import { redirect } from '@sveltejs/kit';",
+							'function redirect(status: number, location: string) { throw {status, location}; }'
+						]
+					]
+				: []),
 			[
 				"import { loadServiceViewer } from '$lib/server/serviceViewer';",
 				'const loadServiceViewer = (url: URL) => (globalThis as any).__testLoadServiceViewer(url);'
 			]
 		]);
 		await expectViewer(module);
+		if (path === 'src/routes/service/+page.server.ts') {
+			globalThis.__testTailscaleLaunch = async () => `https://${publicHost}:8400`;
+			await assert.rejects(
+				module.load({
+					url: new URL(`/service?cid=${id}&port=4096&destination=direct`, dashboardOrigin)
+				}),
+				{ status: 303, location: `https://${publicHost}:8400/` }
+			);
+		}
 	}
 
 	/** Keep allocation, fail-closed and error-redaction checks identical for both routes. */
@@ -821,14 +882,18 @@ test('dashboard policy refuses service-origin writes and reads while allowing lo
 			)};`
 		]
 	]);
-	const invoke = (method, headers, path = '/api/containers', valid = true) =>
+	const invoke = (method, headers, path = '/api/containers', valid = true, routeId = path) =>
 		module.handle({
 			event: {
+				route: { id: routeId },
 				url: new URL(path, dashboardOrigin),
 				request: new Request(new URL(path, dashboardOrigin), { method, headers }),
 				cookies: { get: () => (valid ? 'valid' : undefined) }
 			},
-			resolve: () => new Response('allowed', { status: 200 })
+			resolve: () =>
+				new Response('allowed', {
+					headers: { 'content-type': path === '/' ? 'text/html' : 'text/plain' }
+				})
 		});
 	assert.equal((await invoke('POST', { origin: `https://${publicHost}:8400` })).status, 403);
 	assert.equal((await invoke('GET', { origin: `https://${publicHost}:8400` })).status, 403);
@@ -841,4 +906,13 @@ test('dashboard policy refuses service-origin writes and reads while allowing lo
 	assert.equal((await invoke('POST', { origin: dashboardOrigin })).status, 200);
 	assert.equal((await invoke('POST', { origin: dashboardOrigin }, '/login', false)).status, 200);
 	assert.equal((await invoke('GET', {}, '/api/containers', false)).status, 401);
+	const shell = await invoke('GET', {}, '/');
+	assert.equal(shell.headers.get('content-security-policy'), "frame-ancestors 'none'");
+	assert.equal(shell.headers.get('x-frame-options'), 'DENY');
+	const wrapper = await invoke('GET', {}, '/', true, '/api/services/dock/[serviceRef]/[port]');
+	assert.equal(
+		wrapper.headers.get('content-security-policy'),
+		null,
+		'the wrapper applies its own frame policy'
+	);
 });

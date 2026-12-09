@@ -131,10 +131,18 @@ test('agent is checked after privilege dropping and permits an empty identity li
 	assert.ok(calls.indexOf('drop -u') < calls.lastIndexOf('agent:operator'));
 });
 
-test('missing, stale and inaccessible agents fail before server startup', async (t) => {
+test('a start without an SSH agent reaches the server and reports the missing agent', async (t) => {
+	const f = await fixture(t);
+	const result = f.run({ SSH_AUTH_SOCK: '' });
+	assert.equal(result.status, 0, result.stderr);
+	assert.match(result.stdout, /No SSH agent is connected/);
+	assert.match(result.stdout, /server:/);
+	assert.doesNotMatch(readFileSync(f.log, 'utf8'), /^agent:/m);
+});
+
+test('configured but missing, stale and inaccessible agents fail before server startup', async (t) => {
 	const f = await fixture(t);
 	for (const env of [
-		{ SSH_AUTH_SOCK: '' },
 		{ SSH_AUTH_SOCK: join(f.dir, 'missing') },
 		{ AGENT_STATUS: '2' },
 		{ AGENT_STATUS: '124' }

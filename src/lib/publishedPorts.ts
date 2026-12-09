@@ -92,3 +92,51 @@ export function copyAddress(port: FoldedPort, dashboardHost: string): string {
 	}
 	return `${dashboardHost}:${port.hostPort}`;
 }
+
+/** One line in the port details: a container port with its host port and the addresses it is bound to. */
+export interface PortDetail {
+	containerPort: string;
+	protocol: string;
+	hostPort: string;
+	addresses: string[];
+	/** Null when Docker reports the port without bindings, for example on the host network. */
+	exposure: Exposure | null;
+}
+
+/**
+ * Fold published bindings and the reported port map into one line per container port and
+ * transport. IPv4 and IPv6 bindings of a port share its line.
+ */
+export function portDetails(
+	ports: Record<string, string>,
+	bindings: PublishedPortBinding[] | undefined
+): PortDetail[] {
+	const rows: PortDetail[] = foldBindings(bindings).map((port) => ({ ...port }));
+	for (const [containerPort, hostPort] of Object.entries(ports)) {
+		if (!rows.some((row) => row.containerPort === containerPort && row.protocol === 'tcp'))
+			rows.push({ containerPort, protocol: 'tcp', hostPort, addresses: [], exposure: null });
+	}
+	return rows.sort(
+		(a, b) =>
+			Number(a.containerPort) - Number(b.containerPort) || a.protocol.localeCompare(b.protocol)
+	);
+}
+
+/**
+ * The host a browser on the Docker host uses: the bound address for a specific binding, IPv6
+ * loopback when only ::1 is bound, otherwise 127.0.0.1.
+ */
+export function localHost(port: PortDetail): string {
+	if (port.exposure === 'specific') {
+		const address = port.addresses.find(Boolean);
+		if (address) return displayAddress(address);
+	}
+	if (port.exposure === 'loopback' && !port.addresses.includes('127.0.0.1')) return '[::1]';
+	return '127.0.0.1';
+}
+
+/** A link to the published port on this host. It only works in a browser on the Docker host. */
+export function localUrl(port: PortDetail, scheme: 'http' | 'https', path = '/'): string {
+	const start = path.startsWith('/') ? path : `/${path}`;
+	return `${scheme}://${localHost(port)}:${port.hostPort}${start}`;
+}

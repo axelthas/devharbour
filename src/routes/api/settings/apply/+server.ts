@@ -25,7 +25,9 @@ function failure(cause: unknown) {
 	return json(
 		{
 			message:
-				cause instanceof SettingsError ? cause.message : 'Apply is unavailable. Use the host CLI.'
+				cause instanceof SettingsError
+					? cause.message
+					: 'Apply is unavailable. Run devharbour restart on the host.'
 		},
 		{ status: cause instanceof SettingsError ? cause.status : 503, headers }
 	);

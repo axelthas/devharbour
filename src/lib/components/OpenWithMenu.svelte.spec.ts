@@ -62,7 +62,8 @@ describe('Open with', () => {
 	it('keeps the existing terminal callback and VS Code SSH target', async () => {
 		const { target, onOpenTerminal } = fixture();
 		await page.getByRole('button', { name: 'Open with: plain folder' }).click();
-		expect(target.querySelector('a')?.getAttribute('href')).toBe(
+		// The menu also holds the DevHarbour editor link, so select the VS Code link by its scheme.
+		expect(target.querySelector('a[href^="vscode:"]')?.getAttribute('href')).toBe(
 			'vscode://vscode-remote/ssh-remote+fixture-host/workspaces/plain folder?windowId=_blank'
 		);
 		await page.getByRole('menuitem', { name: 'Terminal', exact: true }).click();

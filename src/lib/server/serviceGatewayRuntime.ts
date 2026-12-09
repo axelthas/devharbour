@@ -45,7 +45,9 @@ export function isServiceProxyEnabled(): boolean {
  * Parse the optional SERVICE_PROXY_PORTS policy, e.g. "9001:http,8443:https,8080:off".
  * Entries override the built-in defaults; 'off' disables a default port.
  */
-function parseServiceProxyPorts(raw: string | undefined): Record<string, 'http' | 'https' | 'off'> {
+export function parseServiceProxyPorts(
+	raw: string | undefined
+): Record<string, 'http' | 'https' | 'off'> {
 	if (!raw) return {};
 	const parsed: Record<string, 'http' | 'https' | 'off'> = {};
 	for (const entry of raw.split(',')) {

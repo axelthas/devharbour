@@ -1,10 +1,13 @@
 import { AUTH_COOKIE_NAME, createSession, validatePassword } from '$lib/server/auth';
+import { setupPending } from '$lib/server/firstRunSetup';
 import { safeRedirectTarget } from '$lib/server/requestPolicy';
 import { fail, redirect } from '@sveltejs/kit';
 import type { Actions, PageServerLoad } from './$types';
 
 export const load: PageServerLoad = ({ url }) => ({
-	next: safeRedirectTarget(url.searchParams.get('next'))
+	next: safeRedirectTarget(url.searchParams.get('next')),
+	// True until the operator uses the one-time setup link of the first start.
+	setupPending: setupPending()
 });
 export const actions: Actions = {
 	default: async ({ cookies, getClientAddress, request, url }) => {

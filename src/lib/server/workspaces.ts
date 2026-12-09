@@ -8,6 +8,7 @@ import { getActiveRuns } from '$lib/server/bootstrapRuns';
 import { getActiveBuilds } from '$lib/server/devcontainerBuilds';
 import { getActiveComposeRuns } from '$lib/server/composeRuns';
 import { findComposeFiles } from '$lib/server/composeSandbox';
+import { WORKSPACE_MARKER } from '$lib/server/workspaceCreate';
 import type { LocalWorkspaceData, SolutionMetadata } from '$lib/types';
 
 export const WORKSPACE_ROOT = process.env.WORKSPACE_ROOT ?? '/workspaces';
@@ -139,7 +140,8 @@ export async function loadWorkspaces(): Promise<LocalWorkspaceData[]> {
 			});
 		}
 
-		if (repos.length === 0) continue;
+		// A folder without a repository is a workspace only when DevHarbour created it.
+		if (repos.length === 0 && !existsSync(join(taskPath, WORKSPACE_MARKER))) continue;
 
 		const solutionMetadata = await readSolutionMetadata(taskPath);
 

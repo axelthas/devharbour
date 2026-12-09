@@ -18,7 +18,7 @@ Required options (both modes):
   --host-uid UID           Docker-host operator UID.
   --host-gid GID           Docker-host operator primary GID.
   --host-home PATH         Absolute Docker-host operator home.
-  --ssh-agent-socket PATH  Existing Docker-host SSH agent socket.
+  --ssh-agent-socket PATH  Existing Docker-host SSH agent socket (optional).
 Other options:
   --validate-only          Validate explicit settings without prompts, secrets or Docker.
   --managed-config PATH    Private host config file; mount its directory read-write.
@@ -34,7 +34,7 @@ Other options:
   --port N                 Host port (default 3000 registry, 3001 build).
   --ai-port N              OpenChamber host port (default 3002); UI password required.
   --ai-state-volume NAME   Reuse AI state after stopping its previous dashboard.
-                           Defaults: dashboard_ai registry, <name>-ai build.
+                           Defaults: devharbour_ai registry, <name>-ai build.
   --bind-address ADDR      Registry only (default 127.0.0.1).
   --origin URL             Exact external HTTP(S) origin.
   --password VALUE         Visible in process lists; prefer file or prompt.
@@ -188,10 +188,15 @@ validate_env_files() {
 # Validate only the explicit source. Docker and the non-root entrypoint validate
 # existence and agent connectivity on the daemon host, not the launcher client.
 validate_ssh_agent() {
-  [[ -n "$SSH_AGENT_SOCKET" ]] || fail '--ssh-agent-socket is required; host SSH_AUTH_SOCK is not read'
-  [[ "$SSH_AGENT_SOCKET" =~ ^/[a-zA-Z0-9_./\ -]+$ ]] ||
-    fail '--ssh-agent-socket must be an absolute Docker-host path using letters, digits, /, _, ., spaces and - only'
-  case "/$SSH_AGENT_SOCKET/" in */../*|*/./*) fail '--ssh-agent-socket must not contain traversal segments' ;; esac
+  # The agent is optional. Without it the container has no SSH_AUTH_SOCK, and
+  # host SSH_AUTH_SOCK is still never read.
+  if [[ -n "$SSH_AGENT_SOCKET" ]]; then
+    [[ "$SSH_AGENT_SOCKET" =~ ^/[a-zA-Z0-9_./\ -]+$ ]] ||
+      fail '--ssh-agent-socket must be an absolute Docker-host path using letters, digits, /, _, ., spaces and - only'
+    case "/$SSH_AGENT_SOCKET/" in */../*|*/./*) fail '--ssh-agent-socket must not contain traversal segments' ;; esac
+  elif [[ "$BOOTSTRAP" == 1 ]]; then
+    fail '--bootstrap requires --ssh-agent-socket: the Dev Bootstrap installer clones over SSH'
+  fi
   if [[ -n "$SSH_KNOWN_HOSTS" ]]; then
     [[ "$SSH_KNOWN_HOSTS" == /* && "$SSH_KNOWN_HOSTS" != *,* &&
        "$SSH_KNOWN_HOSTS" != *$'\n'* && "$SSH_KNOWN_HOSTS" != *$'\r'* ]] ||
@@ -412,12 +417,23 @@ prepare_checkout() {
   if docker container inspect "$TEST_NAME" >/dev/null 2>&1; then fail "Container already exists: $TEST_NAME"; fi
 }
 
+# Print the volume name to use: the old name only when it exists and the new name does not.
+# Installations before the rename to devharbour_* keep their data this way.
+default_volume() {
+  local new=$1 old=$2
+  if ! docker volume inspect "$new" >/dev/null 2>&1 && docker volume inspect "$old" >/dev/null 2>&1; then
+    printf '%s\n' "$old"
+  else
+    printf '%s\n' "$new"
+  fi
+}
+
 # Preserve argv boundaries and never put the password value in Docker's argument list.
 prepare_arguments() {
   local path
   if [[ "$CREATE_WORKSPACE" == 1 ]]; then mkdir -p -- "$WORKSPACE"; fi
   if [[ -z "$AI_STATE_VOLUME" ]]; then
-    if [[ "$MODE" == build ]]; then AI_STATE_VOLUME="$TEST_NAME-ai"; else AI_STATE_VOLUME=dashboard_ai; fi
+    if [[ "$MODE" == build ]]; then AI_STATE_VOLUME="$TEST_NAME-ai"; else AI_STATE_VOLUME=$(default_volume devharbour_ai dashboard_ai); fi
   fi
   ARGS=()
   for path in "${ENV_FILES[@]}"; do ARGS+=(--env-file "$path"); done
@@ -469,9 +485,11 @@ prepare_arguments() {
   fi
   # The standard SSH environment exists only inside the container. Its value is
   # generated from the explicit flag, never inherited from the launcher host.
-  ARGS+=(--env "SSH_AUTH_SOCK=$SSH_AGENT_SOCKET"
-    --env "DEVHARBOUR_KNOWN_HOSTS=${SSH_KNOWN_HOSTS:+1}"
-    --mount "type=bind,source=$SSH_AGENT_SOCKET,target=$SSH_AGENT_SOCKET,readonly")
+  ARGS+=(--env "DEVHARBOUR_KNOWN_HOSTS=${SSH_KNOWN_HOSTS:+1}")
+  if [[ -n "$SSH_AGENT_SOCKET" ]]; then
+    ARGS+=(--env "SSH_AUTH_SOCK=$SSH_AGENT_SOCKET"
+      --mount "type=bind,source=$SSH_AGENT_SOCKET,target=$SSH_AGENT_SOCKET,readonly")
+  fi
   if [[ -n "$SSH_KNOWN_HOSTS" ]]; then
     ARGS+=(--mount "type=bind,source=$SSH_KNOWN_HOSTS,target=/etc/ssh/ssh_known_hosts,readonly")
   fi
@@ -487,6 +505,8 @@ prepare_arguments() {
 
 # Print provenance and trust boundaries, never secrets.
 print_plan() {
+  # The devharbour command reports a managed start itself.
+  if [[ -n "$MANAGED_NAME" ]]; then return; fi
   if [[ "$MODE" == build ]]; then printf 'Source: %s at %s (local changes: %s)\n' "$BRANCH" "$REVISION" "$DIRTY"; fi
   printf 'Operator: %s (%s:%s), home %s\n' "$HOST_USER" "$HOST_UID" "$HOST_GID" "$HOST_HOME"
   printf 'dev-bootstrap: %s (1=enabled, 0=disabled)\n' "$BOOTSTRAP"
@@ -514,11 +534,14 @@ print_plan() {
 
 # Pull and run attached; keep data/history volumes after Ctrl+C.
 run_registry() {
+  local data history
+  data=$(default_volume devharbour_data dashboard_data)
+  history=$(default_volume devharbour_history ddash_zsh_data)
   docker pull "$IMAGE"
   printf 'Dashboard address: http://%s:%s\n' "$BIND_ADDRESS" "$PORT"
-  echo 'Ctrl+C stops the container; the dashboard_data and ddash_zsh_data volumes persist.'
+  echo "Ctrl+C stops the container; the $data and $history volumes persist."
   exec docker run --rm "${ARGS[@]}" "${PUBLICATION[@]}" \
-    --volume dashboard_data:/data --volume ddash_zsh_data:/dashboard-history \
+    --volume "$data:/data" --volume "$history:/dashboard-history" \
     --name devharbour "$IMAGE" "${HOOK[@]}"
 }
 
@@ -533,7 +556,7 @@ run_managed() {
     --label "devharbour.config-owner=$MANAGED_OWNER" \
     --label "devharbour.config-fingerprint=$MANAGED_FINGERPRINT" \
     --volume "$MANAGED_DATA_VOLUME:/data" --volume "$MANAGED_HISTORY_VOLUME:/dashboard-history" \
-    --name "$MANAGED_NAME" "$IMAGE" "${HOOK[@]}"
+    --name "$MANAGED_NAME" "$IMAGE" "${HOOK[@]}" >/dev/null
 }
 
 # Build a disposable instance and retain its resources on success or failure.
