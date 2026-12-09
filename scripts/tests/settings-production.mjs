@@ -22,10 +22,16 @@ async function freePort() {
 }
 /** Open the Access section, which holds the web port and the login password. */
 async function openAccess(page) {
-	await page
+	const button = page
 		.getByRole('navigation', { name: 'Settings sections' })
-		.getByRole('button', { name: 'Access', exact: true })
-		.click();
+		.getByRole('button', { name: 'Access', exact: true });
+	// A click before the page is interactive has no effect, so repeat it until the section opens.
+	for (let attempt = 0; attempt < 40; attempt++) {
+		await button.click();
+		if ((await button.getAttribute('aria-current')) === 'page') return;
+		await page.waitForTimeout(250);
+	}
+	throw new Error('The Access section did not open');
 }
 /** Report whether the open picker menu is visible at each of its four corners. */
 async function menuIsComplete(page) {

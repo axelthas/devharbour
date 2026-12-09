@@ -20,6 +20,8 @@ are simulated. The requirements below govern production behavior.
 - Home must retain the existing status, devcontainer, local workspace,
   Bootstrap, Docker Services, and operator controls. Returning Home must not
   reload open services or reset the Home scroll position within the session.
+- **Active Devcontainers** shows one row for each devcontainer. It has no grid
+  view and no view selector.
 - The shell must use the server-resolved display name, icon, and identity from
   [Service identity and launch](../feature_service_identity/feature_specification_service_identity.md).
   Opening a compatible service from its existing service controls must select

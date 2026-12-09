@@ -1,9 +1,8 @@
-/** Browser regressions for rebuild confirmation, errors, lifecycle, and both devcontainer views. */
+/** Browser regressions for rebuild confirmation, errors, lifecycle, and the devcontainer row. */
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { page } from 'vitest/browser';
 import { mount, unmount } from 'svelte';
 import ActionControls from './ActionControls.svelte';
-import DevcontainerCard from './DevcontainerCard.svelte';
 import DevcontainerRow from './DevcontainerRow.svelte';
 import type { ContainerData } from '$lib/types';
 
@@ -38,12 +37,9 @@ afterEach(async () => {
 });
 
 describe('Rebuild and restart', () => {
-	it.each([
-		['grid', DevcontainerCard],
-		['list', DevcontainerRow]
-	] as const)('is visible in the %s view container controls', async (_name, Component) => {
+	it('is visible in the devcontainer row controls', async () => {
 		mounted.push(
-			mount(Component, {
+			mount(DevcontainerRow, {
 				target: target(),
 				props: { container, onRefresh: async () => {} }
 			})
