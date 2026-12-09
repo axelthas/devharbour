@@ -79,7 +79,8 @@ are simulated. The requirements below govern production behavior.
 
 ### Local HTTP
 
-- Local app viewing is opt-in. Bind the dashboard and app gateway to IPv4
+- Local app viewing is on by default with local access on `127.0.0.1`, without a proxy
+  origin or the path gateway. An explicit `false` in the configuration turns it off. Bind the dashboard and app gateway to IPv4
   loopback on a Linux Docker host. Use one distinct `.localhost` hostname per
   approved container service. Do not enable the mode behind a reverse proxy or
   with Tailscale. Remote service frames continue to require isolated HTTPS.

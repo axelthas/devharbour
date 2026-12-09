@@ -78,8 +78,10 @@ An app that blocks framing or requires an external sign-in can still use this
 path. Without an isolated service origin, DevHarbour keeps the existing separate
 launch behavior. Phone controls are unchanged.
 
-For local HTTP on Linux, enable **Local app viewing** in Settings and recreate
-DevHarbour. Direct launcher users can pass `--local-service-dock`. Open the
+**Local app viewing** is on by default when DevHarbour listens on `127.0.0.1`
+without a proxy origin, the path gateway or Tailscale. With Tailscale access,
+**Allow services on all interfaces** is on by default. Turn either setting off in
+Settings; an explicit off stays off. For local app viewing, open the
 printed loopback address from a browser on the Docker host. The app must publish
 its port on IPv4 loopback. The dashboard stays on HTTP and serves each app on a
 separate `.localhost` hostname. The browser must support partitioned cookies on
@@ -92,8 +94,8 @@ Configure these options in **Settings**. Settings shows the content of the JSON
 configuration file. Do not pass options on the command line.
 
 - **Editor** opens code-server in a running container or in the workspace. It
-  needs an isolated origin for each editor: configure Tailscale access, or enable
-  **Local app viewing** for a browser on the Docker host.
+  needs an isolated origin for each editor: configure Tailscale access, or keep
+  **Local app viewing** on for a browser on the Docker host.
 - **vscode.dev** is off by default. Enable **vscode.dev** in Settings and recreate
   DevHarbour. The control then appears on running containers and in **Open with**.
   Editor traffic passes Microsoft dev tunnels, and you sign in with GitHub.

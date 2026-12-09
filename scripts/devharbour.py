@@ -342,6 +342,19 @@ def discover_host_agents(uid, home, runtime_roots=None):
     return found, '; '.join(rejected) if rejected and not found else None
 
 
+def mode_defaults(settings):
+    """Name the settings that are on by default in the access mode of these settings.
+
+    Tailscale access allows services on all interfaces. Plain local access on 127.0.0.1,
+    without a proxy origin or the path gateway, uses local app viewing. The Settings page
+    shows the same rule: see src/lib/settings/modeDefaults.ts.
+    """
+    if settings.get('tailscale-socket'):
+        return ['tailscale-allow-wildcard-bindings']
+    local = settings.get('bind-address') == '127.0.0.1' and not any(settings.get(key) for key in ('origin', 'gateway', 'gateway-host'))
+    return ['local-service-dock'] if local else []
+
+
 def normalized(config, directory):
     """Resolve defaults and paths while retaining explicit host/client boundaries."""
     settings = {**DEFAULTS, **config['settings']}
@@ -351,6 +364,9 @@ def normalized(config, directory):
     if implied_brain:
         settings['brain'] = True
     settings.setdefault('workspace', settings.get('host-home', '') + '/' + DEFAULT_WORKSPACE_NAME)
+    # An explicit false in the configuration stays false.
+    for key in mode_defaults(settings):
+        settings.setdefault(key, True)
     for key in LOCAL_PATHS | HOST_PATHS:
         if key in settings:
             path = Path(settings[key])
@@ -401,12 +417,24 @@ def volume_names(config):
     return default_volumes() if config['instanceName'] in DEFAULT_INSTANCES else names
 
 
+def default_dock_unsupported(config, settings):
+    """Report whether local app viewing is on by default only, on a daemon that cannot run it.
+
+    An explicit true is not checked here: the launcher then fails with its own diagnostic.
+    """
+    if not settings.get('local-service-dock') or 'local-service-dock' in config['settings']:
+        return False
+    result = run(['docker', 'info', '--format', '{{.OSType}}'], capture=True, check=False)
+    return result.returncode != 0 or result.stdout.strip() != 'linux'
+
+
 def launch_argv(config, settings, owner, fingerprint, config_path=None):
     """Translate typed data to the shared launcher's literal argv grammar."""
     data, history, ai = volume_names(config)
     arguments = ['bash', str(ROOT / 'run-dashboard.sh'), '--non-interactive']
+    skip_dock = default_dock_unsupported(config, settings)
     for key, value in settings.items():
-        if key == 'source-checkout':
+        if key == 'source-checkout' or (key == 'local-service-dock' and skip_dock):
             continue
         if key in BOOLEANS:
             if value:

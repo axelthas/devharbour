@@ -9,6 +9,7 @@
 	import SettingsBanner from '$lib/settings/SettingsBanner.svelte';
 	import ApplyControl from '$lib/settings/ApplyControl.svelte';
 	import SettingField from '$lib/settings/SettingField.svelte';
+	import { withModeDefault } from '$lib/settings/modeDefaults';
 	import ApplyPill from '$lib/settings/ApplyPill.svelte';
 	import GitRefMenu from '$lib/components/GitRefMenu.svelte';
 	import { IMAGE_TAG_API, SOURCE_REF_API } from '$lib/gitRefs';
@@ -391,7 +392,7 @@
 							{#each fields.filter(([, field]) => field['x-section'] === 'env') as [name, definition] (name)}
 								<SettingField
 									{name}
-									{definition}
+									definition={withModeDefault(name, definition, draft.settings)}
 									value={draft.settings[name]}
 									changed={changes.includes(name)}
 									onchange={(value) => change(name, value)}
@@ -592,7 +593,7 @@ devharbour reset-password</pre>
 									{#if visible(name)}
 										<SettingField
 											{name}
-											{definition}
+											definition={withModeDefault(name, definition, draft.settings)}
 											value={draft.settings[name]}
 											changed={changes.includes(name)}
 											onchange={(value) => change(name, value)}

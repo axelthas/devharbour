@@ -70,6 +70,7 @@ elif a[0]=='exec':
  if 'ssh-add' in a: sys.exit(int(os.environ.get('AGENT_STATUS','0')))
  if os.environ.get('FAIL_READY'): sys.exit(1)
 elif a[0]=='info' and os.environ.get('FAIL_DOCKER'): sys.exit(1)
+elif a[0]=='info' and '--format' in a: print(os.environ.get('DOCKER_OSTYPE',''))
 `,
 		{ mode: 0o755 }
 	);
@@ -760,4 +761,55 @@ test('default instances use devharbour_ volumes and keep old volumes that exist'
 			`new=('devharbour_data','devharbour_history','devharbour_ai')\nold=('dashboard_data','ddash_zsh_data','dashboard_ai')\nfor name in ('devharbour','devcontainer-dashboard'):\n config['instanceName']=name\n c._VOLUME_EXISTS.clear(); c._VOLUME_EXISTS.update({v:False for v in new+old})\n assert c.resource_names(config)==new and c.volume_names(config)==new\n c._VOLUME_EXISTS.update({v:True for v in old})\n assert c.resource_names(config)==new and c.volume_names(config)==old\n c._VOLUME_EXISTS['devharbour_data']=True\n assert c.volume_names(config)==('devharbour_data','ddash_zsh_data','dashboard_ai')\nconfig['instanceName']='separate'\nassert c.resource_names(config)==('separate-data','separate-history','separate-ai')\n`
 		)
 	);
+});
+
+// Evaluate the normalized settings of a configuration without Docker.
+function normalizedSettings(settings) {
+	const code =
+		'import json, sys, pathlib; sys.path.insert(0, sys.argv[1]); import devharbour as cli; ' +
+		"print(json.dumps(cli.normalized({'settings': json.loads(sys.argv[2])}, pathlib.Path('/tmp'))))";
+	const result = spawnSync(
+		'python3',
+		['-c', code, join(root, 'scripts'), JSON.stringify(settings)],
+		{ encoding: 'utf8' }
+	);
+	assert.equal(result.status, 0, result.stderr);
+	return JSON.parse(result.stdout);
+}
+
+test('access mode selects the default of local app viewing and of services on all interfaces', () => {
+	const socket = '/var/run/tailscale/tailscaled.sock';
+	const local = normalizedSettings({});
+	assert.equal(local['local-service-dock'], true);
+	assert.equal(local['tailscale-allow-wildcard-bindings'], undefined);
+	const tailscale = normalizedSettings({ 'tailscale-socket': socket });
+	assert.equal(tailscale['tailscale-allow-wildcard-bindings'], true);
+	assert.equal(tailscale['local-service-dock'], undefined);
+	for (const other of [
+		{ origin: 'https://dev.example' },
+		{ gateway: true },
+		{ 'bind-address': '0.0.0.0' }
+	])
+		assert.equal(normalizedSettings(other)['local-service-dock'], undefined);
+	// An explicit false stays false.
+	assert.equal(normalizedSettings({ 'local-service-dock': false })['local-service-dock'], false);
+	const explicit = { 'tailscale-socket': socket, 'tailscale-allow-wildcard-bindings': false };
+	assert.equal(normalizedSettings(explicit)['tailscale-allow-wildcard-bindings'], false);
+});
+
+test('local app viewing starts by default only on a native Linux Docker daemon', (t) => {
+	const launch = (f) => f.calls().find((a) => a[0] === 'run');
+	const linux = fixture(t);
+	ok(linux.exec([...linux.identity], { DOCKER_OSTYPE: 'linux' }));
+	assert.ok(launch(linux).includes('LOCAL_SERVICE_DOCK=1'));
+	const other = fixture(t);
+	ok(other.exec([...other.identity]));
+	assert.ok(launch(other).includes('LOCAL_SERVICE_DOCK=0'));
+	const off = fixture(t);
+	base(off);
+	const config = off.read();
+	config.settings['local-service-dock'] = false;
+	off.save(config);
+	ok(off.exec([], { DOCKER_OSTYPE: 'linux' }));
+	assert.ok(launch(off).includes('LOCAL_SERVICE_DOCK=0'));
 });
