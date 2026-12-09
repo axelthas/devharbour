@@ -167,15 +167,30 @@ def install(args):
         finally:
             if os.path.exists(temporary):
                 os.unlink(temporary)
-    print('Installed:', destination)
-    print('Source:', identity)
-    if str(args.bin_dir) not in os.environ.get('PATH', '').split(os.pathsep):
-        print('Add this directory to PATH: export PATH=' + shlex.quote(str(args.bin_dir)) + ':"$PATH"')
-        print('Or run directly:', destination)
-    print('Source checkout: cloned on demand if a local build is selected')
+    report(args, destination, identity, env_path, env_created)
+
+
+def short_path(path):
+    """Return a path with the home directory of the operator written as `~`."""
+    text, home = str(path), str(Path.home())
+    return '~' + text[len(home):] if home != '/' and (text == home or text.startswith(home + '/')) else text
+
+
+def report(args, destination, identity, env_path, env_created):
+    """Print the result as short check-mark lines and name the one next command."""
+    color = sys.stdout.isatty() and 'NO_COLOR' not in os.environ and os.environ.get('TERM', '') != 'dumb'
+    paint = lambda code, text: '\033[' + code + 'm' + text + '\033[0m' if color else text
+    ok, note = paint('32', '\u2713'), paint('33', '\u2022')
+    revision = identity if identity.startswith('local-') else identity[:12]
+    print(ok, 'Installed the devharbour command in', short_path(args.bin_dir), '(source ' + revision + ')')
     if env_path:
-        print('Devcontainer environment:', env_path, '(created with defaults and a generated OPENCODE_PASSWORD)' if env_created else '(existing file kept unchanged)')
-    print('Run devharbour to start. It asks no question, and it prints the address and a link that sets your password. Existing configuration and containers were not changed.')
+        print(ok if env_created else note, ('Created the devcontainer environment file ' if env_created else 'Kept the existing devcontainer environment file ') + short_path(env_path))
+    print(ok, 'Existing configuration and containers are unchanged')
+    on_path = str(args.bin_dir) in os.environ.get('PATH', '').split(os.pathsep)
+    if not on_path:
+        print(note, short_path(args.bin_dir), 'is not in PATH. Add it: export PATH=' + shlex.quote(str(args.bin_dir)) + ':"$PATH"')
+    print('\n  Run  ' + ('devharbour' if on_path else str(destination)))
+    print(paint('2', '  It asks no question. It starts DevHarbour and prints a link that sets your login password.'))
 
 
 def main():

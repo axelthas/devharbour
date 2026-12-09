@@ -1,7 +1,8 @@
 <script lang="ts">
 	/**
 	 * Dev Bootstrap strip of Local Workspaces: version, the Git ref menu of the bootstrap
-	 * checkout, guided setup support, New workspace, Run command, Update and refresh.
+	 * checkout, guided setup support, Run command, Update and refresh. New workspace is
+	 * in the title row of Local Workspaces, which opens guided setup through `openGuided`.
 	 * Update runs the provider update command in a terminal, so the strip has no Pull.
 	 * Guided runs show as chips that open their dialog again. Without a tool, the strip
 	 * offers Install Dev Bootstrap.
@@ -19,7 +20,6 @@
 		Check,
 		CircleAlert,
 		Download,
-		FolderPlus,
 		Loader,
 		RefreshCw,
 		RotateCcw,
@@ -40,8 +40,8 @@
 		onBootstrap?: () => void;
 		/** Hide the not-installed strip, for example while the first-workspace panel shows. */
 		hideInstallHint?: boolean;
-		/** Called when the install state of the tool is known or changes. */
-		onStatus?: (installed: boolean) => void;
+		/** Called when the install state or the guided setup state is known or changes. */
+		onStatus?: (installed: boolean, guidedReady: boolean, guidedHint: string) => void;
 	}
 
 	let { onBootstrap, hideInstallHint = false, onStatus }: Props = $props();
@@ -50,9 +50,13 @@
 	export function openInstall() {
 		installOpen = true;
 	}
+	/** Open guided setup from the parent. The New workspace menu of Local Workspaces uses it. */
+	export function openGuided() {
+		if (guidedReady) guidedDialog = {};
+	}
 
 	$effect(() => {
-		if (info && !loading) onStatus?.(Boolean(info.installed));
+		if (info && !loading) onStatus?.(Boolean(info.installed), guidedReady, guidedHint);
 	});
 
 	let info = $state<BootstrapToolInfo | null>(null);
@@ -319,17 +323,6 @@
 
 			<!-- Action buttons -->
 			<div class="ml-auto flex items-center gap-2">
-				<button
-					onclick={() => (guidedDialog = {})}
-					disabled={!guidedReady}
-					title={guidedHint}
-					data-testid="guided-new"
-					class="flex items-center gap-1.5 rounded-lg bg-[#88c0d0] px-3 py-1.5 text-xs font-semibold text-[#2e3440] transition-colors hover:bg-[#81a1c1] disabled:cursor-not-allowed disabled:opacity-50"
-					type="button"
-				>
-					<FolderPlus size={12} />
-					New workspace
-				</button>
 				{#if onBootstrap}
 					<button
 						onclick={onBootstrap}

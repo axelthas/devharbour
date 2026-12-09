@@ -291,6 +291,20 @@ test('a run without an SSH agent mounts no agent and skips the agent check', (t)
 	assert.ok(!calls.some((a) => a.includes('ssh-add')));
 	assert.ok(existsSync(f.config + '.state.json'));
 });
+test('a pending first setup prints the setup link at the next successful start, once', (t) => {
+	const f = fixture(t);
+	base(f);
+	writeFileSync(f.config + '.setup-pending', '{"schemaVersion":1}\n', { mode: 0o600 });
+	const result = f.exec([]);
+	ok(result);
+	assert.match(result.stdout, /Open {2}http:\/\/127\.0\.0\.1:3000\/setup#[A-Za-z0-9_-]{40,}/);
+	assert.equal(existsSync(f.config + '.setup-pending'), false);
+	assert.ok(existsSync(f.config + '.setup.json'));
+	const again = f.exec([]);
+	ok(again);
+	assert.equal(again.stdout.includes('/setup#'), false);
+	assert.match(again.stdout, /Open {2}http:\/\/127\.0\.0\.1:3000\n/);
+});
 test('reset-password prints a one-time link and changes neither config nor Docker', (t) => {
 	const f = fixture(t);
 	base(f);
@@ -708,7 +722,7 @@ test('installer creates a private devcontainer env file once and never overwrite
 	];
 	const first = spawnSync('bash', args, { env: f.env, encoding: 'utf8' });
 	ok(first);
-	assert.match(first.stdout, /created with defaults/);
+	assert.match(first.stdout, /Created the devcontainer environment file/);
 	const path = join(config, 'devcontainer.env');
 	const text = readFileSync(path, 'utf8');
 	for (const line of ['TERN_USE_CCACHE=1', 'OPENCODE_SKIP_START=true', 'OPENCODE_PORT=4096'])
@@ -720,7 +734,7 @@ test('installer creates a private devcontainer env file once and never overwrite
 	const again = spawnSync('bash', args, { env: f.env, encoding: 'utf8' });
 	ok(again);
 	assert.equal(readFileSync(path, 'utf8'), 'CUSTOM=1\n');
-	assert.match(again.stdout, /existing file kept/);
+	assert.match(again.stdout, /Kept the existing devcontainer environment file/);
 });
 test('default instances use devharbour_ volumes and keep old volumes that exist', (t) => {
 	const f = fixture(t);

@@ -18,6 +18,18 @@ settings separately from the settings that it has applied.
   password and prints a one-time setup link. The `/setup` page lets the operator
   set the login password. The link works once, expires after 24 hours and is
   removed after 10 wrong codes. `devharbour reset-password` prints a new link.
+  The page shows the heading, the two password fields and the defaults that the
+  first start selected (reach, workspace folder, SSH agent, Tailscale). The
+  defaults show only while a setup code is pending. When the first start fails
+  after it saved the configuration, the next successful start prints the link.
+- The installer and the command print one check-mark line for each completed
+  step and then the one next action: the command to run, or the address to open.
+  The command prints the saved settings only before it asks for an approval.
+- Local Workspaces has one **New workspace** button in its title row. Its menu
+  offers **Empty workspace** (a folder name, created in place) and **Complete
+  solution** (guided setup), or **Install Dev Bootstrap** when the tool is not
+  installed. The Dev Bootstrap strip has no **New workspace** button and shows
+  only when the tool is installed.
 - The first start connects the SSH agent only when exactly one trusted agent
   exists. Otherwise the instance starts without an SSH agent. Optional
   integrations stay off. A port conflict on a saved port, an unsupported Docker

@@ -137,3 +137,34 @@ def show(stream, version=''):
         stream.flush()
     except (OSError, ValueError):
         pass
+
+
+GREEN, YELLOW, DIM, RESET = '\033[32m', '\033[33m', '\033[2m', '\033[0m'
+
+
+def short_path(path):
+    """Return a path with the home directory of the operator written as `~`."""
+    text, home = str(path), os.path.expanduser('~')
+    return '~' + text[len(home):] if home != '/' and (text == home or text.startswith(home + '/')) else text
+
+
+def status(kind, text, stream=None):
+    """Print one result line of the command.
+
+    `ok` is a completed step with a check mark, `note` is something the operator
+    should know, `next` is the indented next action and `hint` explains it.
+    Color is used only on a terminal, with the same rule as the banner.
+    """
+    import sys
+    stream = sys.stdout if stream is None else stream
+    color = color_mode(stream) is not None
+    paint = lambda code, value: code + value + RESET if color else value
+    if kind == 'ok':
+        line = paint(GREEN, '\u2713') + ' ' + text
+    elif kind == 'note':
+        line = paint(YELLOW, '\u2022') + ' ' + text
+    elif kind == 'next':
+        line = '\n  ' + text
+    else:
+        line = paint(DIM, '  ' + text)
+    print(line, file=stream, flush=True)

@@ -506,11 +506,18 @@ def write_setup_code(path):
     return code
 
 
+def setup_pending_path(path):
+    """Return the marker that says the operator did not get a setup link yet."""
+    return path.with_name(path.name + '.setup-pending')
+
+
 def print_setup_link(path, settings):
     """Print the browser link that sets the login password. The code is in the URL fragment."""
+    from devharbour_banner import status
     from devharbour_quickstart import address
-    print('Set your login password:', address(settings) + '/setup#' + write_setup_code(path))
-    print('The link works once and for 24 hours. devharbour reset-password prints a new link.')
+    status('next', 'Open  ' + address(settings) + '/setup#' + write_setup_code(path))
+    status('hint', 'This link sets your login password. It works once, for 24 hours.')
+    status('hint', 'devharbour reset-password prints a new link.')
 
 
 def deployed(container, fingerprint, applied):
@@ -691,8 +698,9 @@ def main(*, apply_guard=None, progress=None, source_cache=None):
             # New setups pass the installer-created devcontainer environment by default.
             config['settings']['env-file'] = [str(env_default)]
         run(['docker', 'info'], capture=True)
-        from devharbour_banner import show
+        from devharbour_banner import show, status, short_path
         show(sys.stdout, VERSION)
+        status('ok', 'Docker is running and your user can use it')
         pending = None
         if old is None and not REQUIRED <= config['settings'].keys():
             from devharbour_quickstart import quickstart
@@ -716,34 +724,42 @@ def main(*, apply_guard=None, progress=None, source_cache=None):
             check_private(Path(settings['password-file']))
             if not Path(settings['password-file']).read_bytes().rstrip(b'\n'):
                 raise CliError('Password file is empty')
-        print_summary(config, settings, path)
         approval_state_path = path.with_name(path.name + '.state.json')
         approval_state = read_json(approval_state_path) if approval_state_path.exists() else {}
         if not isinstance(approval_state, dict) or not isinstance(approval_state.get('deployment', {}), dict):
             raise CliError('Invalid last-applied state; review it on the host')
         old_exposure = exposed(approval_state.get('deployment', {}))
         if any(old_exposure.get(key) != value for key, value in exposed(settings).items()) and not args.allow_exposure:
+            # The operator reviews the saved settings before the approval.
+            print_summary(config, settings, path)
             confirm('Approve the displayed remote-access/host-network settings?', args)
         if pending is not None:
             fd = os.open(settings['password-file'], os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
             with os.fdopen(fd, 'w') as stream:
                 stream.write(pending + '\n')
+            # The setup link is printed when DevHarbour is ready, also after a failed first start.
+            atomic_json(setup_pending_path(path), {'schemaVersion': 1})
         atomic_json(path, config)
-        print('Configuration saved.')
+        status('ok', 'Saved the configuration in ' + short_path(path))
         if progress is not None:
             progress('image')
         if config.get('source', {}).get('mode') == 'build':
             from devharbour_source import prepare_image
-            print('\nBuilding the DevHarbour image. Your current DevHarbour keeps running during the build.')
+            status('note', 'Building the DevHarbour image from ' + str(config['source'].get('ref', 'the selected ref')) + '. This takes some minutes. A running DevHarbour keeps running.')
             cache = source_cache or Path(os.environ.get('XDG_DATA_HOME', str(Path.home() / '.local/share'))) / 'devharbour/source'
             image, checkout, revision = prepare_image(config['source'], cache, settings.get('platform'), args.rebuild)
             settings['image'] = image
             config['source'].update({'checkout': str(checkout), 'revision': revision})
             config['settings']['image'] = image
             atomic_json(path, config)
+            status('ok', 'Built DevHarbour from ' + str(config['source'].get('ref', revision)) + ' (' + str(revision)[:12] + ')')
         if config.get('source', {}).get('mode') != 'build':
             if run(['docker', 'image', 'inspect', settings['image']], capture=True, check=False).returncode:
-                run(['docker', 'pull', settings['image']])
+                status('note', 'Pulling ' + settings['image'] + '. This can take a minute.')
+                run(['docker', 'pull', '--quiet', settings['image']], capture=True)
+                status('ok', 'Pulled ' + settings['image'])
+            else:
+                status('ok', 'Image ' + settings['image'] + ' is on this host')
         fingerprint = desired_fingerprint(config, settings)
         state_path = path.with_name(path.name + '.state.json')
         applied = read_json(state_path) if state_path.exists() or state_path.is_symlink() else None
@@ -763,10 +779,15 @@ def main(*, apply_guard=None, progress=None, source_cache=None):
             raise
         atomic_json(state_path, {'schemaVersion': 1, 'fingerprint': fingerprint, 'containerId': inspect(config['instanceName'])['Id'], 'appliedAt': int(time.time()), 'deployment': {'instanceName': config['instanceName'], 'restartPolicy': config['restartPolicy'], **execution}, 'inputDigests': {source: file_digest(source) for source in [settings['password-file'], *settings.get('env-file', [])]}})
         address = settings.get('origin') or 'http://' + ('[::1]' if settings['bind-address'] == '::1' else '127.0.0.1' if settings['bind-address'] in {'0.0.0.0', '::'} else settings['bind-address']) + ':' + str(settings['port'])
-        print('Ready:', address)
-        if getattr(args, 'first_run', False):
+        local = settings['bind-address'] in {'127.0.0.1', '::1'} and not settings.get('origin')
+        status('ok', 'DevHarbour is running ' + ('on this computer only' if local else 'at ' + address))
+        marker = setup_pending_path(path)
+        if marker.exists():
             print_setup_link(path, settings)
-        print('Commands: devharbour stop | restart | status | logs | open | use <version> | reset-password')
+            marker.unlink()
+        else:
+            status('next', 'Open  ' + address)
+        status('hint', 'Commands: devharbour stop | restart | status | logs | open | use <version> | reset-password')
 
 
 if __name__ == '__main__':

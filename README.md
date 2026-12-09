@@ -39,7 +39,8 @@ agent activity.
    If the command is not on your `PATH`, use `~/.local/bin/devharbour` or follow
    the installer's `PATH` instructions.
 
-3. Open the setup link that the command prints, and set your login password.
+3. Open the setup link that the command prints, and set your login password. The
+   page also shows what the first start decided for you.
    The link works once and for 24 hours. `devharbour reset-password` prints a new link.
 
 The first start uses `ghcr.io/axelthas/devharbour:latest`, listens on this
@@ -52,13 +53,14 @@ You configure everything else in DevHarbour: select the gear in the header.
 
 ## Open your first project
 
-Without a workspace, **Local Workspaces** shows **Start your first workspace**:
+Select **New workspace** in the title row of **Local Workspaces**. The menu has two
+items:
 
-- **Empty workspace.** Enter a folder name and select **Create workspace**. Paste the
-  Git URL of a repository and select **Clone**. A repository with a
-  `devcontainer.json` then shows **Build & Start**.
-- **Complete solution with Dev Bootstrap.** Select **Install Dev Bootstrap**. After the
-  install, select **New workspace** in the Dev Bootstrap strip.
+- **Empty workspace.** Enter a folder name and select **Create**. Paste the Git URL of
+  a repository and select **Clone**. A repository with a `devcontainer.json` then
+  shows **Build & Start**.
+- **Complete solution.** A guided setup with Dev Bootstrap. When Dev Bootstrap is not
+  installed, the item is **Install Dev Bootstrap**.
 
 The workspace root of a new installation is `~/devharbour-workspaces`. Workspaces
 have the order `<workspace-root>/<project>/<repository>`. Use **Open with** to open a

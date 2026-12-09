@@ -9,8 +9,10 @@
 		/** Called with the path of the new folder. */
 		onCreated: (path: string) => Promise<void> | void;
 		onCancel?: () => void;
+		/** For a narrow place: show the workspace root below the field, and focus the field. */
+		compact?: boolean;
 	}
-	let { workspaceRoot, onCreated, onCancel }: Props = $props();
+	let { workspaceRoot, onCreated, onCancel, compact = false }: Props = $props();
 	let name = $state('');
 	let busy = $state(false);
 	let error = $state('');
@@ -41,9 +43,11 @@
 	<label class={ui.label} for="new-workspace-name">Folder name</label>
 	<div class="flex flex-wrap items-center gap-2">
 		<div class="{ui.control} min-w-0 flex-1">
-			<span class="shrink-0 font-mono {ui.dim}">{workspaceRoot}/</span>
+			{#if !compact}<span class="shrink-0 font-mono {ui.dim}">{workspaceRoot}/</span>{/if}
+			<!-- svelte-ignore a11y_autofocus -->
 			<input
 				id="new-workspace-name"
+				autofocus={compact}
 				bind:value={name}
 				placeholder="my-project"
 				autocomplete="off"
@@ -54,10 +58,11 @@
 		</div>
 		<button type="submit" class={ui.primary} disabled={!valid || busy}>
 			{#if busy}<Loader size={12} class="animate-spin" />{:else}<FolderPlus size={12} />{/if}
-			Create workspace
+			{compact ? 'Create' : 'Create workspace'}
 		</button>
 		{#if onCancel}<button type="button" class={ui.ghost} onclick={onCancel}>Cancel</button>{/if}
 	</div>
+	{#if compact}<p class="truncate font-mono text-[11px] {ui.dim}">{workspaceRoot}/{name}</p>{/if}
 	{#if name && !valid}
 		<p class="text-xs text-[#bf616a]">
 			Use letters, digits, dots, hyphens or underscores. Start with a letter or digit.

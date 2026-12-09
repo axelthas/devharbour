@@ -326,7 +326,11 @@ Without a configuration file, `devharbour` starts without a question:
 - The first password is random and unknown to everyone. The command prints a link
   `http://127.0.0.1:<port>/setup#<code>`. The page sets the login password. The
   code works once and for 24 hours, and ten wrong codes remove it. Only the digest
-  of the code is stored, in `config.json.setup.json`.
+  of the code is stored, in `config.json.setup.json`. When the first start fails
+  after the configuration is saved, the marker `config.json.setup-pending` stays, and
+  the next successful start prints the link.
+- The command prints one line for each completed step, then the address to open.
+  It prints the saved settings only before it asks for an approval.
 
 ### Source builds
 

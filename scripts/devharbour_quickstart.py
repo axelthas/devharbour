@@ -34,8 +34,11 @@ def select_ports(settings):
     """Select the web port and the AI port for a first start, and report a moved port."""
     if 'port' not in settings:
         settings['port'] = free_port(3000, {settings.get('ai-port')})
+        from devharbour_banner import status
         if settings['port'] != 3000:
-            print('Port 3000 is in use. DevHarbour uses port ' + str(settings['port']) + '.')
+            status('note', 'Port 3000 is in use by another program. DevHarbour uses port ' + str(settings['port']) + '.')
+        else:
+            status('ok', 'Port 3000 is free')
     if 'ai-port' not in settings:
         chosen = free_port(3002, {settings['port']})
         if chosen != 3002:
@@ -65,8 +68,9 @@ def quickstart(cli, config, args):
         if len(found) == 1:
             settings['ssh-agent-socket'] = found[0]['path']
         else:
-            print('No SSH agent is connected: ' + ('none was found' if not found else 'more than one was found')
-                  + '. Git over SSH is unavailable until you select an agent in Settings.')
+            from devharbour_banner import status
+            status('note', 'No SSH agent is connected: ' + ('none was found' if not found else 'more than one was found')
+                   + '. Git over SSH is unavailable until you select an agent in Settings.')
     known = Path(settings['host-home']) / '.ssh/known_hosts'
     if known.is_file():
         settings.setdefault('ssh-known-hosts', str(known))

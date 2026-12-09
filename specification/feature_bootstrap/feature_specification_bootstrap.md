@@ -55,7 +55,7 @@ Desktop screenshots with demo data: [Configure](guided-configure.png), [Review](
 
 The desktop dialog and the mobile screen render the same setup state (`src/lib/guidedSetup.svelte.ts`), so both follow the same rules. On mobile, **Guided setup** on the Dev Bootstrap page opens one pushed screen with the four steps; sheets hold the versions, projects and features. The address of the screen holds the run (`?run=<id>`), so a reload opens the run again. The Dev Bootstrap page lists the guided runs. Mobile asks before it removes a folder.
 
-When the installed Dev Bootstrap answers `devbootstrap api catalog` with schema 1, DevHarbour offers **New workspace**, a guided setup next to the existing Run command:
+When the installed Dev Bootstrap answers `devbootstrap api catalog` with schema 1, DevHarbour offers a guided setup. On desktop it is the item **Complete solution** in the **New workspace** menu of Local Workspaces:
 
 1. **Solution.** The list comes from `catalog`. A solution status from the solution metadata is shown and does not block.
 2. **Configure.** `describe` returns refs, projects, pinned versions, optional features and defaults. DevHarbour must call it again when the version changes. The configuration repository must stay selected. The folder must be a simple name below the workspace root that is absent or empty.

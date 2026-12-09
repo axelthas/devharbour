@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 /** Disposable Settings acceptance against the built custom HTTP server.
  * No real Docker actions, existing configurations or operator credentials are used.
  */
@@ -119,6 +120,33 @@ async function main() {
 		browser = await chromium.launch({ headless: true });
 		const context = await browser.newContext({ viewport: { width: 1440, height: 1000 } });
 		const page = await context.newPage();
+		// First visit: the one-time link sets the login password and signs in.
+		const setupCode = 'fixture-setup-code-0123456789abcdefghijklmnop';
+		await writeFile(
+			configPath + '.setup.json',
+			JSON.stringify({
+				schemaVersion: 1,
+				digest: createHash('sha256').update(setupCode).digest('hex'),
+				expiresAt: Math.floor(Date.now() / 1000) + 3600
+			}),
+			{ mode: 0o600 }
+		);
+		const visitor = await browser.newContext({ viewport: { width: 1440, height: 1000 } });
+		const first = await visitor.newPage();
+		await first.goto(origin + '/setup#' + setupCode);
+		await first
+			.getByRole('heading', { name: 'DevHarbour is running. Set a login password.' })
+			.waitFor();
+		await first.getByRole('heading', { name: 'Already decided for you' }).waitFor();
+		await first.getByLabel('Login password', { exact: true }).fill(password);
+		assert.ok(await first.getByRole('button', { name: 'Start using DevHarbour' }).isDisabled());
+		await first.getByLabel('Repeat the password', { exact: true }).fill(password);
+		await first.getByRole('button', { name: 'Start using DevHarbour' }).click();
+		await first.waitForURL((url) => url.pathname === '/' && !url.hash.includes(setupCode));
+		await assert.rejects(stat(configPath + '.setup.json'));
+		await first.goto(origin + '/setup#' + setupCode);
+		await first.getByRole('heading', { name: 'This setup link is used.' }).waitFor();
+		await visitor.close();
 		const problems = [];
 		page.on('pageerror', (error) => problems.push(error.message));
 		await page.goto(origin + '/settings');
@@ -303,12 +331,15 @@ async function main() {
 
 		await page.goto(origin + '/');
 		await page.getByRole('link', { name: 'Settings', exact: true }).waitFor();
-		// Home without a workspace: the first-workspace panel.
-		await page.getByRole('heading', { name: 'Start your first workspace' }).waitFor();
+		// Home without a workspace: one New workspace button with a menu.
+		await page.getByTestId('no-workspace').waitFor();
+		assert.equal(await page.getByRole('button', { name: 'New workspace' }).count(), 1);
+		await page.getByRole('button', { name: 'New workspace' }).click();
+		await page.getByRole('menuitem', { name: 'Empty workspace' }).click();
 		await page.getByLabel('Folder name', { exact: true }).fill('../escape');
-		assert.ok(await page.getByRole('button', { name: 'Create workspace' }).isDisabled());
+		assert.ok(await page.getByRole('button', { name: 'Create', exact: true }).isDisabled());
 		await page.getByLabel('Folder name', { exact: true }).fill('first-project');
-		await page.getByRole('button', { name: 'Create workspace' }).click();
+		await page.getByRole('button', { name: 'Create', exact: true }).click();
 		await page.getByLabel('Clone a repository into this workspace').waitFor();
 		assert.ok((await stat(join(dir, 'first-project', '.devharbour-workspace'))).isFile());
 		// A local path is not a repository URL; nothing is cloned.
@@ -352,7 +383,7 @@ async function main() {
 		);
 		assert.deepEqual(problems, []);
 		console.log(
-			'PASS: production auth/origin checks, Settings in the main area, one pill per setting, the config file section, complete version menus, save/stale editors, live password and host label, redaction, persistent progress and narrow layouts.'
+			'PASS: production auth/origin checks, the first visit, Settings in the main area, one pill per setting, the config file section, complete version menus, save/stale editors, live password and host label, redaction, persistent progress and narrow layouts.'
 		);
 	} finally {
 		await browser?.close();

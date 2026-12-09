@@ -15,8 +15,7 @@
 		FileText,
 		X,
 		Boxes,
-		Check,
-		FolderPlus
+		Check
 	} from 'lucide-svelte';
 	import { onDestroy, untrack, onMount } from 'svelte';
 	import { useNotices } from '$lib/notices.svelte';
@@ -30,8 +29,7 @@
 	import { SvelteMap, SvelteSet } from 'svelte/reactivity';
 	import { generateId } from '$lib/index';
 	import type { ContainerData, LocalWorkspaceData, RepositoryData } from '$lib/types';
-	import FirstWorkspace from './FirstWorkspace.svelte';
-	import NewWorkspaceForm from './NewWorkspaceForm.svelte';
+	import NewWorkspaceMenu from './NewWorkspaceMenu.svelte';
 	import CloneRepositoryForm from './CloneRepositoryForm.svelte';
 	import BootstrapStatus from './BootstrapStatus.svelte';
 	import LogViewer from './LogViewer.svelte';
@@ -80,7 +78,8 @@
 	// First workspace: the Dev Bootstrap strip, the create form and the setup-done line.
 	let bootstrapStrip = $state<ReturnType<typeof BootstrapStatus>>();
 	let bootstrapInstalled = $state<boolean | undefined>();
-	let creating = $state(false);
+	let guidedReady = $state(false);
+	let guidedHint = $state('');
 	const SETUP_LINE_KEY = 'devharbour-setup-line';
 	let setupLineClosed = $state(true);
 	onMount(() => {
@@ -101,7 +100,6 @@
 	}
 	/** Show the new workspace expanded, so that its clone form is visible. */
 	async function workspaceCreated(path: string) {
-		creating = false;
 		await onRefreshWorkspaces();
 		const created = workspacesProp.find((ws) => ws.path === path);
 		if (created && !expanded.has(created.id)) toggleExpand(created.id);
@@ -446,23 +444,20 @@
 		<span class="ml-1 text-sm font-medium text-[#4c566a] dark:text-[#d8dee9]/60"
 			>({workspaceRoot})</span
 		>
-		{#if workspaces.length > 0}
-			<button
-				type="button"
-				onclick={() => (creating = !creating)}
-				aria-expanded={creating}
-				class="ml-auto flex items-center gap-1.5 rounded-lg border border-[#d8dee9] bg-[#e5e9f0] px-2.5 py-1.5 text-xs font-medium text-[#5e81ac] transition-colors hover:bg-[#d8dee9] dark:border-[#4c566a] dark:bg-[#434c5e] dark:text-[#88c0d0] dark:hover:bg-[#4c566a]"
-			>
-				<FolderPlus size={12} />New workspace
-			</button>
-		{/if}
+		<NewWorkspaceMenu
+			{workspaceRoot}
+			{bootstrapInstalled}
+			{guidedReady}
+			{guidedHint}
+			onCreated={workspaceCreated}
+			onGuided={() => bootstrapStrip?.openGuided()}
+			onInstallBootstrap={() => bootstrapStrip?.openInstall()}
+		/>
 		<button
 			onclick={refresh}
 			disabled={refreshing}
 			type="button"
-			class="{workspaces.length > 0
-				? ''
-				: 'ml-auto'} rounded p-1.5 text-[#4c566a] transition-colors hover:bg-[#e5e9f0] hover:text-[#2e3440] disabled:opacity-40 dark:text-[#d8dee9]/60 dark:hover:bg-[#4c566a] dark:hover:text-[#eceff4]"
+			class="rounded p-1.5 text-[#4c566a] transition-colors hover:bg-[#e5e9f0] hover:text-[#2e3440] disabled:opacity-40 dark:text-[#d8dee9]/60 dark:hover:bg-[#4c566a] dark:hover:text-[#eceff4]"
 			aria-label="Refresh workspaces"
 		>
 			<RefreshCw size={15} class={refreshing ? 'animate-spin' : ''} />
@@ -491,30 +486,26 @@
 		<BootstrapStatus
 			bind:this={bootstrapStrip}
 			{onBootstrap}
-			hideInstallHint={workspaces.length === 0}
-			onStatus={(installed) => (bootstrapInstalled = installed)}
+			hideInstallHint
+			onStatus={(installed, ready, hint) => {
+				bootstrapInstalled = installed;
+				guidedReady = ready;
+				guidedHint = hint;
+			}}
 		/>
 	</div>
 
-	{#if creating && workspaces.length > 0}
-		<div
-			class="mb-4 rounded-xl border border-[#d8dee9] bg-white p-4 dark:border-[#4c566a] dark:bg-[#3b4252]"
-		>
-			<NewWorkspaceForm
-				{workspaceRoot}
-				onCreated={workspaceCreated}
-				onCancel={() => (creating = false)}
-			/>
-		</div>
-	{/if}
-
 	{#if workspaces.length === 0}
-		<FirstWorkspace
-			{workspaceRoot}
-			{bootstrapInstalled}
-			onCreated={workspaceCreated}
-			onInstallBootstrap={() => bootstrapStrip?.openInstall()}
-		/>
+		<p class="px-1 text-sm text-[#4c566a] dark:text-[#d8dee9]/70" data-testid="no-workspace">
+			No workspace yet. Select <strong class="text-[#2e3440] dark:text-[#eceff4]"
+				>New workspace</strong
+			>
+			to create a folder{bootstrapInstalled
+				? ' or to start a guided setup'
+				: bootstrapInstalled === false
+					? ' or to install Dev Bootstrap'
+					: ''}. A workspace is a folder for the repositories of one project.
+		</p>
 	{:else}
 		<div
 			class="overflow-hidden rounded-xl border border-[#d8dee9] bg-white shadow-sm dark:border-[#4c566a] dark:bg-[#3b4252]"

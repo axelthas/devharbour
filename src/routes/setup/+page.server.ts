@@ -5,7 +5,30 @@ import { SettingsError } from '$lib/server/settings';
 import { fail, redirect } from '@sveltejs/kit';
 import type { Actions, PageServerLoad } from './$types';
 
-export const load: PageServerLoad = () => ({ pending: setupPending() });
+/**
+ * The defaults that the first start selected. They show only while a setup code is
+ * pending, so that a later visitor without a session learns nothing about the host.
+ */
+function decided(): [string, string][] {
+	let host = '';
+	try {
+		host = new URL(process.env.ORIGIN ?? '').hostname;
+	} catch {
+		/* No origin: a direct local start. */
+	}
+	const local = !host || ['localhost', '127.0.0.1', '[::1]'].includes(host);
+	return [
+		['Reach', local ? 'This computer only' : host],
+		['Workspace folder', process.env.WORKSPACE_ROOT || 'Not set'],
+		['SSH agent', process.env.SSH_AUTH_SOCK ? 'Connected' : 'Not connected'],
+		['Tailscale', process.env.TAILSCALE_SOCKET ? 'On' : 'Off until you set it up']
+	];
+}
+
+export const load: PageServerLoad = () => {
+	const pending = setupPending();
+	return { pending, decided: pending ? decided() : [] };
+};
 
 export const actions: Actions = {
 	default: async ({ cookies, request, url }) => {
@@ -42,6 +65,8 @@ export const actions: Actions = {
 			sameSite: 'strict',
 			secure: url.protocol === 'https:'
 		});
-		redirect(303, '/');
+		// The empty fragment replaces the fragment of the setup link, so the used code
+		// does not stay in the address bar.
+		redirect(303, '/#');
 	}
 };

@@ -505,6 +505,8 @@ prepare_arguments() {
 
 # Print provenance and trust boundaries, never secrets.
 print_plan() {
+  # The devharbour command reports a managed start itself.
+  if [[ -n "$MANAGED_NAME" ]]; then return; fi
   if [[ "$MODE" == build ]]; then printf 'Source: %s at %s (local changes: %s)\n' "$BRANCH" "$REVISION" "$DIRTY"; fi
   printf 'Operator: %s (%s:%s), home %s\n' "$HOST_USER" "$HOST_UID" "$HOST_GID" "$HOST_HOME"
   printf 'dev-bootstrap: %s (1=enabled, 0=disabled)\n' "$BOOTSTRAP"
@@ -554,7 +556,7 @@ run_managed() {
     --label "devharbour.config-owner=$MANAGED_OWNER" \
     --label "devharbour.config-fingerprint=$MANAGED_FINGERPRINT" \
     --volume "$MANAGED_DATA_VOLUME:/data" --volume "$MANAGED_HISTORY_VOLUME:/dashboard-history" \
-    --name "$MANAGED_NAME" "$IMAGE" "${HOOK[@]}"
+    --name "$MANAGED_NAME" "$IMAGE" "${HOOK[@]}" >/dev/null
 }
 
 # Build a disposable instance and retain its resources on success or failure.
