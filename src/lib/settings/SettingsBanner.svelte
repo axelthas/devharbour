@@ -153,7 +153,7 @@
 		margin: 1rem 1.5rem;
 		padding: 1rem 1.25rem;
 		border: 1px solid #d08770;
-		border-radius: 0.7rem;
+		border-radius: 0.75rem;
 		background: #e5e9f0;
 		color: #2e3440;
 		display: flex;
@@ -173,10 +173,10 @@
 		flex: 1 1 22rem;
 	}
 	strong {
-		font-size: 0.925rem;
+		font-size: 0.875rem;
 	}
 	p {
-		font-size: 0.8rem;
+		font-size: 0.75rem;
 		margin-top: 0.2rem;
 	}
 	.banner-actions {
@@ -186,7 +186,7 @@
 		flex-wrap: wrap;
 	}
 	a {
-		font-size: 0.85rem;
+		font-size: 0.75rem;
 		text-decoration: underline;
 	}
 	ol {
@@ -196,7 +196,7 @@
 		width: 100%;
 	}
 	li {
-		font-size: 0.8rem;
+		font-size: 0.75rem;
 		border: 1px solid #4c566a;
 		border-radius: 1rem;
 		padding: 0.2rem 0.65rem;
@@ -213,9 +213,24 @@
 		overflow-wrap: anywhere;
 	}
 	button {
-		border: 1px solid #4c566a;
-		border-radius: 0.4rem;
-		padding: 0.35rem 0.65rem;
+		border: 1px solid #d8dee9;
+		border-radius: 0.5rem;
+		padding: 0.375rem 0.75rem;
+		background: #ffffff;
+		color: #5e81ac;
+		font-size: 0.75rem;
+		font-weight: 600;
+	}
+	button:hover {
+		background: #d8dee9;
+	}
+	:global(.dark) button {
+		border-color: #4c566a;
+		background: #434c5e;
+		color: #88c0d0;
+	}
+	:global(.dark) button:hover {
+		background: #4c566a;
 	}
 	@media (max-width: 600px) {
 		.settings-banner {

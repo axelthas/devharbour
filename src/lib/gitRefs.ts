@@ -114,6 +114,34 @@ export interface GitRefApi {
 	body: Record<string, unknown>;
 }
 
+/** Texts of a ref menu whose source is not a checkout. Each one replaces a default text. */
+export interface GitRefLabels {
+	/** Title of the first section. Default: `Local branches`. */
+	local?: string;
+	/** Title of the last section. Default: `Tags`. */
+	tags?: string;
+	/** Placeholder and name of the search field. Default: `Search branches and tags`. */
+	search?: string;
+	/** Text when the search finds nothing. Default: `No branch or tag matches`. */
+	none?: string;
+	/** Tooltip of the Fetch button. */
+	fetch?: string;
+}
+
+/** The branches and tags of the DevHarbour repository, for the local build setting. */
+export const SOURCE_REF_API: GitRefApi = {
+	refsUrl: '/api/settings/source-refs',
+	fetchUrl: '/api/settings/source-refs',
+	body: {}
+};
+
+/** The published versions of the DevHarbour image, for the published image setting. */
+export const IMAGE_TAG_API: GitRefApi = {
+	refsUrl: '/api/settings/image-tags',
+	fetchUrl: '/api/settings/image-tags',
+	body: {}
+};
+
 /** The routes of one repository below the workspace root. */
 export function repoRefApi(path: string): GitRefApi {
 	return {

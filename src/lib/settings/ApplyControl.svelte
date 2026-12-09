@@ -145,10 +145,15 @@
 		color: #2e3440;
 		border: 1px solid #88c0d0;
 		border-radius: 0.5rem;
-		padding: 0.55rem 0.8rem;
+		min-height: var(--s-button-h, 2.4rem);
+		padding: var(--s-button-pad, 0.55rem 0.8rem);
+		font-size: var(--s-button-text, inherit);
 		font-weight: 600;
 		cursor: pointer;
 		white-space: nowrap;
+	}
+	.apply-trigger:hover:not(:disabled) {
+		background: #81a1c1;
 	}
 	button:disabled {
 		opacity: 0.5;
@@ -179,13 +184,13 @@
 		background: #2e3440aa;
 	}
 	h2 {
-		font-size: 1.25rem;
-		font-weight: 650;
+		font-size: 1.125rem;
+		font-weight: 800;
 		margin-bottom: 0.75rem;
 	}
 	p {
 		margin: 0.5rem 0;
-		font-size: 0.9rem;
+		font-size: 0.875rem;
 	}
 	.changes {
 		max-height: 30dvh;
@@ -197,7 +202,7 @@
 	}
 	li {
 		margin-bottom: 0.75rem;
-		font-size: 0.9rem;
+		font-size: 0.875rem;
 	}
 	code {
 		display: block;
@@ -229,6 +234,8 @@
 	.actions > button:not(.apply-trigger) {
 		border: 1px solid #4c566a;
 		border-radius: 0.5rem;
-		padding: 0.5rem 0.8rem;
+		padding: 0.375rem 0.75rem;
+		font-size: 0.75rem;
+		font-weight: 600;
 	}
 </style>

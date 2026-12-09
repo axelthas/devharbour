@@ -194,7 +194,7 @@
 	.guide {
 		display: grid;
 		gap: 0.9rem;
-		padding: 1.2rem;
+		padding: var(--s-pad, 1.2rem);
 		border-bottom: 1px solid var(--settings-edge);
 	}
 	.head {
@@ -205,12 +205,12 @@
 	}
 	p {
 		margin: 0.25rem 0 0;
-		font-size: 0.875rem;
+		font-size: var(--s-help, 0.875rem);
 		color: var(--settings-dim);
 	}
 	h3 {
 		margin: 0.5rem 0 0;
-		font-size: 0.95rem;
+		font-size: 0.875rem;
 		font-weight: 600;
 	}
 	button {
@@ -218,6 +218,31 @@
 		align-items: center;
 		gap: 0.4rem;
 		white-space: nowrap;
+		min-height: var(--s-button-h, 2.4rem);
+		border: 1px solid var(--settings-edge);
+		border-radius: 0.5rem;
+		padding: var(--s-button-pad, 0.45rem 0.75rem);
+		background: var(--s-button-bg, transparent);
+		color: var(--s-button-fg, inherit);
+		font-size: var(--s-button-text, inherit);
+		font-weight: var(--s-button-weight, 400);
+		cursor: pointer;
+	}
+	button:hover:not(:disabled) {
+		background: var(--s-button-hover, transparent);
+	}
+	button:disabled {
+		opacity: 0.5;
+		cursor: default;
+	}
+	.primary {
+		background: #88c0d0;
+		border-color: #88c0d0;
+		color: #2e3440;
+		font-weight: 600;
+	}
+	.primary:hover:not(:disabled) {
+		background: #81a1c1;
 	}
 	.checks {
 		display: grid;
@@ -246,7 +271,7 @@
 	}
 	.label {
 		font-weight: 600;
-		font-size: 0.9rem;
+		font-size: 0.875rem;
 	}
 	.command {
 		display: flex;
@@ -300,7 +325,7 @@
 	table {
 		width: 100%;
 		border-collapse: collapse;
-		font-size: 0.85rem;
+		font-size: var(--s-control-text, 0.85rem);
 	}
 	th,
 	td {

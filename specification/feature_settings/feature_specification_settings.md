@@ -60,6 +60,8 @@ settings separately from the settings that it has applied.
   Devcontainers, AI and MCP, Version and Config file. `?section=<name>` opens a section.
 - The section menu uses the selection style of the main DevHarbour menu: a tinted
   pill with a fine outline, no side border.
+- In the main area, Settings uses the type scale, controls, buttons and cards of
+  the DevHarbour desktop. The phone layout keeps larger controls.
 - The configuration file shows only in the Config file section, with the changed
   lines of a draft marked. No other section shows it.
 - Every setting has a label, an explanation of its purpose and exactly one apply
@@ -106,13 +108,22 @@ recreation. A port or origin change can require a new URL.
 
 ### Version
 
-The Version section selects a registry image or a local build. For a registry
-image, a dropdown lists the published versions of the DevHarbour image
-(`/api/settings/image-tags`), `latest` first, and accepts a typed full image
-reference. For a local build, a dropdown lists the branches and tags of the
-DevHarbour repository (`/api/settings/source-refs`). When a list cannot be read,
-the field accepts a typed value and shows the reason. An open dropdown is never
-cut off by its panel; it scrolls into view.
+The Version section selects a registry image or a local build. Both choices use
+the Git ref menu of the workspace repositories: a search field, **Fetch**, and
+rows with the age of each entry, newest first.
+
+- For a registry image, the menu lists the published versions of the DevHarbour
+  image (`/api/settings/image-tags`). The date of a version is the creation date
+  of its image. `latest` shows before the version that it points to.
+- For a local build, the menu lists the branches and the tags of the DevHarbour
+  repository (`/api/settings/source-refs`). DevHarbour reads them into a small
+  mirror that holds only the tip commit of each ref, and fetches again when the
+  last fetch is older than 10 minutes.
+- **Fetch** reads the list again (`POST` to the same route).
+- The menu offers the typed search text as a value that is not in the list: a
+  commit for a local build, a full image reference for a registry image.
+- When a list cannot be read, the menu shows the reason and still accepts a
+  typed value. An opened menu scrolls into view.
 
 ### Guided Tailscale
 

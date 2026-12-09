@@ -10,7 +10,8 @@
 	import ApplyControl from '$lib/settings/ApplyControl.svelte';
 	import SettingField from '$lib/settings/SettingField.svelte';
 	import ApplyPill from '$lib/settings/ApplyPill.svelte';
-	import SourceRefPicker from '$lib/settings/SourceRefPicker.svelte';
+	import GitRefMenu from '$lib/components/GitRefMenu.svelte';
+	import { IMAGE_TAG_API, SOURCE_REF_API } from '$lib/gitRefs';
 	import TailscaleGuide from '$lib/settings/TailscaleGuide.svelte';
 	import EnvironmentEditor from '$lib/settings/EnvironmentEditor.svelte';
 	import {
@@ -33,6 +34,27 @@
 	let draft = $state<ManagedConfig | null>(
 		untrack(() => (settings.available ? structuredClone(settings.config) : null))
 	);
+	/** The registry repository of the published DevHarbour image. */
+	const IMAGE_REPOSITORY = 'ghcr.io/axelthas/devharbour';
+	/** The open menu of the Version section. Only one is open at a time. */
+	let versionMenu = $state<'ref' | 'image' | null>(null);
+	/** The menu text of the image setting: only the version for the DevHarbour image. */
+	const imageVersion = $derived.by(() => {
+		const image = String(draft?.settings.image ?? `${IMAGE_REPOSITORY}:latest`);
+		return image.startsWith(`${IMAGE_REPOSITORY}:`)
+			? image.slice(IMAGE_REPOSITORY.length + 1)
+			: image;
+	});
+	/** Select the branch, tag or commit of a local build, then close the menu. */
+	function selectSourceRef(ref: string) {
+		if (draft?.source) draft.source.ref = ref;
+		versionMenu = null;
+	}
+	/** Select a published version, or a typed full image reference, then close the menu. */
+	function selectImage(value: string) {
+		change('image', value.includes('/') ? value : `${IMAGE_REPOSITORY}:${value}`);
+		versionMenu = null;
+	}
 	// A link can open one section, for example ?section=host.
 	let section = $state(
 		untrack(() => {
@@ -513,11 +535,28 @@ devharbour reset-password</pre>
 									</div>
 									{#if draft.source?.mode === 'build'}<div class="special">
 											<label for="source-ref">Branch or tag <ApplyPill policy="recreate" /></label>
-											<SourceRefPicker
+											<GitRefMenu
 												id="source-ref"
-												value={draft.source.ref ?? 'main'}
-												onchange={(ref) => {
-													if (draft?.source) draft.source.ref = ref;
+												api={SOURCE_REF_API}
+												currentBranch={draft.source.ref ?? 'main'}
+												currentTag={draft.source.ref ?? 'main'}
+												open={versionMenu === 'ref'}
+												checkingOut={false}
+												onToggle={() => (versionMenu = versionMenu === 'ref' ? null : 'ref')}
+												onClose={() => (versionMenu = null)}
+												onCheckout={(target) =>
+													selectSourceRef(
+														'branch' in target
+															? target.branch
+															: 'tag' in target
+																? target.tag
+																: target.remote
+													)}
+												onCustom={selectSourceRef}
+												labels={{
+													local: 'Branches',
+													search: 'Search branches and tags, or type a commit',
+													fetch: 'Read the branches and tags of the DevHarbour repository again'
 												}}
 											/>
 											<small
@@ -526,11 +565,22 @@ devharbour reset-password</pre>
 											>
 										</div>{:else}<div class="special">
 											<label for="image-version">Version <ApplyPill policy="recreate" /></label>
-											<SourceRefPicker
+											<GitRefMenu
 												id="image-version"
-												kind="image"
-												value={String(draft.settings.image ?? 'ghcr.io/axelthas/devharbour:latest')}
-												onchange={(value) => change('image', value)}
+												api={IMAGE_TAG_API}
+												currentTag={imageVersion}
+												open={versionMenu === 'image'}
+												checkingOut={false}
+												onToggle={() => (versionMenu = versionMenu === 'image' ? null : 'image')}
+												onClose={() => (versionMenu = null)}
+												onCheckout={(target) => 'tag' in target && selectImage(target.tag)}
+												onCustom={selectImage}
+												labels={{
+													tags: 'Published versions',
+													search: 'Search versions, or type an image reference',
+													none: 'No version matches',
+													fetch: 'Read the published versions from the registry again'
+												}}
 											/>
 											<small
 												>The published version of the DevHarbour image. <code>latest</code> is the newest
@@ -682,6 +732,40 @@ devharbour reset-password</pre>
 		height: 100%;
 		overflow: auto;
 		padding-bottom: 0;
+		/* The scale of the DevHarbour desktop: small text, compact controls, tinted buttons.
+		   The parts of Settings read these variables; the phone layout keeps its larger sizes. */
+		--s-help: 0.75rem;
+		--s-control-h: 2.125rem;
+		--s-control-text: 0.75rem;
+		--s-button-h: 1.875rem;
+		--s-button-pad: 0.375rem 0.75rem;
+		--s-button-text: 0.75rem;
+		--s-button-weight: 600;
+		--s-button-bg: #434c5e;
+		--s-button-fg: #88c0d0;
+		--s-button-hover: #4c566a;
+		--s-pad: 1rem;
+		font-family: inherit;
+		font-size: 0.875rem;
+	}
+	.settings-app.embedded.light {
+		--s-button-bg: #e5e9f0;
+		--s-button-fg: #5e81ac;
+		--s-button-hover: #d8dee9;
+	}
+	.embedded h1 {
+		font-size: 1.25rem;
+		font-weight: 800;
+		letter-spacing: normal;
+	}
+	.embedded h2 {
+		font-size: 0.875rem;
+	}
+	.embedded .lede {
+		margin-bottom: 1rem;
+	}
+	.embedded .legend {
+		font-size: 0.75rem;
 	}
 	.embedded .dock {
 		position: sticky;
@@ -694,6 +778,7 @@ devharbour reset-password</pre>
 		gap: 0.6rem;
 	}
 	.reload {
+		background: transparent;
 		min-height: 0;
 		padding: 0.35rem;
 		color: var(--settings-dim);
@@ -716,8 +801,8 @@ devharbour reset-password</pre>
 	}
 	.light {
 		--settings-bg: #eceff4;
-		--settings-surface: #e5e9f0;
-		--settings-edge: #c5ccd8;
+		--settings-surface: #ffffff;
+		--settings-edge: #d8dee9;
 		--settings-dim: #4c566a;
 		--settings-accent: #5e81ac;
 		--settings-warn: #5e81ac;
@@ -766,6 +851,9 @@ devharbour reset-password</pre>
 	}
 	/* The section menu looks like the main menu of DevHarbour. */
 	nav button {
+		background: transparent;
+		color: inherit;
+		font-weight: 400;
 		white-space: nowrap;
 		display: flex;
 		align-items: center;
@@ -816,7 +904,8 @@ devharbour reset-password</pre>
 	.panel {
 		border: 1px solid var(--settings-edge);
 		background: var(--settings-surface);
-		border-radius: 0.55rem;
+		border-radius: 0.75rem;
+		box-shadow: 0 1px 2px 0 rgb(0 0 0 / 0.05);
 		overflow: hidden;
 	}
 	/* A menu of a field can extend below the panel. */
@@ -853,7 +942,7 @@ devharbour reset-password</pre>
 	}
 	.special,
 	.password {
-		padding: 1.2rem;
+		padding: var(--s-pad, 1.2rem);
 	}
 	.special {
 		border-bottom: 1px solid var(--settings-edge);
@@ -862,17 +951,18 @@ devharbour reset-password</pre>
 	}
 	label {
 		display: block;
-		font-weight: 500;
+		font-weight: 600;
 	}
 	select,
 	input:not([type='checkbox']) {
 		width: 100%;
-		min-height: 2.75rem;
+		min-height: var(--s-control-h, 2.75rem);
 		background: var(--settings-bg);
 		color: inherit;
 		border: 1px solid var(--settings-edge);
-		border-radius: 0.4rem;
-		padding: 0.5rem 0.7rem;
+		border-radius: 0.5rem;
+		padding: 0.375rem 0.75rem;
+		font-size: var(--s-control-text, 1rem);
 	}
 	.password {
 		margin-top: 1rem;
@@ -880,20 +970,32 @@ devharbour reset-password</pre>
 		gap: 0.6rem;
 	}
 	button {
-		min-height: 2.4rem;
+		min-height: var(--s-button-h, 2.4rem);
 		border: 1px solid var(--settings-edge);
-		padding: 0.45rem 0.75rem;
-		border-radius: 0.4rem;
+		padding: var(--s-button-pad, 0.45rem 0.75rem);
+		border-radius: 0.5rem;
+		background: var(--s-button-bg, transparent);
+		color: var(--s-button-fg, inherit);
+		font-size: var(--s-button-text, inherit);
+		font-weight: var(--s-button-weight, 400);
 		cursor: pointer;
+		transition: background-color 120ms ease;
+	}
+	button:hover:not(:disabled) {
+		background: var(--s-button-hover, transparent);
 	}
 	button:disabled {
 		opacity: 0.5;
 		cursor: default;
 	}
 	.primary {
-		background: var(--settings-accent);
-		color: var(--settings-on-accent);
+		background: #88c0d0;
+		border-color: #88c0d0;
+		color: #2e3440;
 		font-weight: 600;
+	}
+	.primary:hover:not(:disabled) {
+		background: #81a1c1;
 	}
 	button:focus-visible,
 	a:focus-visible,

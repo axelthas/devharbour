@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { page, userEvent } from 'vitest/browser';
 import { flushSync, mount, unmount } from 'svelte';
 import GitRefMenu from './GitRefMenu.svelte';
-import { BOOTSTRAP_REF_API } from '$lib/gitRefs';
+import { BOOTSTRAP_REF_API, IMAGE_TAG_API } from '$lib/gitRefs';
 import type { RepoRefsResponse } from '$lib/types';
 
 const hoursAgo = (h: number) => new Date(Date.now() - h * 3600e3).toISOString();
@@ -137,5 +137,61 @@ describe('Git ref menu', () => {
 		expect(String(fetchSpy.mock.calls[0][0])).toBe('/api/bootstrap/branches');
 		await expect.element(page.getByRole('button', { name: 'Fetch' })).toBeInTheDocument();
 		expect(page.getByRole('button', { name: /Pull/ }).elements()).toHaveLength(0);
+	});
+
+	it('shows the Settings texts and offers a typed value that is not in the list', async () => {
+		vi.spyOn(globalThis, 'fetch').mockImplementation(async () =>
+			Response.json({
+				branches: [],
+				tags: ['latest', '1.0.4'],
+				refs: {
+					local: [],
+					remote: [],
+					tags: [
+						{ name: 'latest', sha: 'a1', date: hoursAgo(5) },
+						{ name: '1.0.4', sha: 'a1', date: hoursAgo(5) }
+					]
+				}
+			} satisfies RepoRefsResponse)
+		);
+		const target = document.createElement('div');
+		target.style.cssText = 'padding: 16px; min-height: 520px';
+		document.body.append(target);
+		targets.push(target);
+		const onCheckout = vi.fn();
+		const onCustom = vi.fn();
+		const props = $state({ open: false });
+		mounted.push(
+			mount(GitRefMenu, {
+				target,
+				props: {
+					id: 'image-version',
+					api: IMAGE_TAG_API,
+					currentTag: 'latest',
+					get open() {
+						return props.open;
+					},
+					checkingOut: false,
+					onToggle: () => (props.open = !props.open),
+					onClose: () => (props.open = false),
+					onCheckout,
+					onCustom,
+					labels: { tags: 'Published versions', search: 'Search versions' }
+				}
+			})
+		);
+		flushSync();
+		expect(document.querySelector('#image-version')).not.toBeNull();
+		await page.getByRole('button', { name: 'latest' }).click();
+		await expect.element(page.getByText('Published versions')).toBeVisible();
+		const search = page.getByRole('combobox', { name: 'Search versions' });
+		// A name that is in the list is not offered a second time as a typed value.
+		await userEvent.type(search, '1.0.4');
+		expect(page.getByRole('button', { name: /^Use/ }).elements()).toHaveLength(0);
+		await userEvent.clear(search);
+		await userEvent.type(search, 'registry.example/devharbour:2');
+		await page.getByRole('button', { name: 'Use registry.example/devharbour:2' }).click();
+		expect(onCustom).toHaveBeenCalledWith('registry.example/devharbour:2');
+		expect(onCheckout).not.toHaveBeenCalled();
 	});
 });

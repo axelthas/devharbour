@@ -115,8 +115,8 @@ npm run test             # deployment + unit + e2e combined
 | `/setup`                                               | One-time first-run page that sets the login password from the setup link                          |
 | `/apps/devharbour/settings`                            | Settings in the desktop main area; `/settings` is the phone page                                  |
 | `/api/tailscale` (GET)                                 | Tailscale readiness checks and every route that the host serves or funnels                        |
-| `/api/settings/source-refs` (GET)                      | Branches and tags of the DevHarbour repository for the local-build dropdown                       |
-| `/api/settings/image-tags` (GET)                       | Published versions of the DevHarbour image for the published-image dropdown                       |
+| `/api/settings/source-refs` (GET, POST)                | Dated branches and tags of the DevHarbour repository for the local-build menu; POST fetches again |
+| `/api/settings/image-tags` (GET, POST)                 | Dated published versions of the DevHarbour image for the published-image menu; POST reads again   |
 | `/api/workspaces` (POST)                               | Creates a workspace folder below the workspace root                                               |
 | `/api/workspaces/clone` (POST)                         | Clones a repository by HTTPS or SSH URL into a workspace                                          |
 | `/healthz`                                             | Public production readiness (GET or HEAD)                                                         |

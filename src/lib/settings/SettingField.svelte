@@ -84,7 +84,7 @@
 		position: relative;
 		display: grid;
 		gap: 1rem;
-		padding: 1.2rem;
+		padding: var(--s-pad, 1.2rem);
 		border-bottom: 1px solid var(--settings-edge);
 	}
 	.field:last-child {
@@ -105,7 +105,7 @@
 	p {
 		margin: 0.35rem 0;
 		color: var(--settings-dim);
-		font-size: 0.875rem;
+		font-size: var(--s-help, 0.875rem);
 	}
 	small {
 		font-size: 0.75rem;
@@ -122,14 +122,14 @@
 	input:not([type='checkbox']),
 	textarea {
 		width: 100%;
-		min-height: 2.75rem;
+		min-height: var(--s-control-h, 2.75rem);
 		border: 1px solid var(--settings-edge);
 		background: var(--settings-bg);
 		color: inherit;
-		border-radius: 0.4rem;
-		padding: 0.5rem 0.65rem;
+		border-radius: 0.5rem;
+		padding: 0.375rem 0.75rem;
 		font-family: ui-monospace, monospace;
-		font-size: 0.875rem;
+		font-size: var(--s-control-text, 0.875rem);
 	}
 	input:focus,
 	textarea:focus {
@@ -141,7 +141,7 @@
 		align-items: center;
 		justify-content: flex-end;
 		gap: 0.75rem;
-		min-height: 2.75rem;
+		min-height: var(--s-control-h, 2.75rem);
 	}
 	input[type='checkbox'] {
 		width: 1.3rem;

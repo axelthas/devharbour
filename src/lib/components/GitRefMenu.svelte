@@ -5,6 +5,8 @@
 	 * Fetch and Pull, and three sections in this order: local branches, remote branches
 	 * and tags, each newest first. Pull shows only when the source has a pull route.
 	 * A press outside the menu, or Escape, closes it.
+	 * Settings uses the same menu for the DevHarbour branch and the published version:
+	 * `labels` replaces the texts, and `onCustom` accepts a typed value that is not in the list.
 	 */
 	import {
 		ArrowDownToLine,
@@ -28,6 +30,7 @@
 		summarizeFetch,
 		summarizePull,
 		type GitRefApi,
+		type GitRefLabels,
 		type RefItem,
 		type RefTarget
 	} from '$lib/gitRefs';
@@ -48,6 +51,12 @@
 		onCheckout: (target: RefTarget) => void;
 		/** Called after a pull, so that the parent refreshes the repository row. */
 		onPulled?: () => Promise<void> | void;
+		/** The id of the trigger button, so that a label can name it. */
+		id?: string;
+		/** Texts for a source that is not a checkout. */
+		labels?: GitRefLabels;
+		/** When set, the menu offers the typed search text as a value that is not in the list. */
+		onCustom?: (text: string) => void;
 	}
 
 	let {
@@ -60,7 +69,10 @@
 		onToggle,
 		onClose,
 		onCheckout,
-		onPulled
+		onPulled,
+		id,
+		labels,
+		onCustom
 	}: Props = $props();
 
 	/** Rows per section. The search finds the rest. */
@@ -87,6 +99,13 @@
 
 	const view = $derived(refs ? filterRefs(refs, query, LIMIT) : null);
 	const items = $derived<RefItem[]>(view ? refItems(view) : []);
+	const searchLabel = $derived(labels?.search ?? 'Search branches and tags');
+	/** The typed text, offered as a value when no row has exactly this name. */
+	const custom = $derived.by(() => {
+		const text = query.trim();
+		if (!onCustom || !text || items.some((item) => item.ref.name === text)) return '';
+		return text;
+	});
 	const currentLocal = $derived(refs?.local.find((b) => b.name === currentBranch));
 	const pullBlocked = $derived.by(() => {
 		if (!currentBranch) return 'HEAD is detached. Check out a branch to pull.';
@@ -137,6 +156,11 @@
 		onClose();
 	}
 
+	/** Bring an opened menu into view when it extends below the visible area. */
+	function revealOnMount(node: HTMLElement) {
+		node.scrollIntoView({ block: 'nearest' });
+	}
+
 	/** Put the cursor in the search field when the menu opens. */
 	function focusOnMount(node: HTMLInputElement) {
 		node.focus();
@@ -149,14 +173,16 @@
 		busy = kind;
 		notice = null;
 		try {
-			const data = await requestJson<{ output?: string }>(url, {
+			const data = await requestJson<{ output?: string; message?: string }>(url, {
 				method: 'POST',
 				headers: { 'Content-Type': 'application/json' },
 				body: JSON.stringify(source.body)
 			});
 			notice = {
 				ok: true,
-				text: kind === 'fetch' ? summarizeFetch(data.output) : summarizePull(data.output)
+				text:
+					data.message ??
+					(kind === 'fetch' ? summarizeFetch(data.output) : summarizePull(data.output))
 			};
 			await load();
 			if (kind === 'pull') await onPulled?.();
@@ -197,6 +223,7 @@
 			event.preventDefault();
 			const item = items[activeIndex];
 			if (item) choose(item);
+			else if (custom) onCustom?.(custom);
 		}
 	}
 
@@ -299,6 +326,7 @@
 <div class="relative" bind:this={root}>
 	<button
 		bind:this={trigger}
+		{id}
 		onclick={(e) => {
 			e.stopPropagation();
 			toggle();
@@ -323,6 +351,8 @@
 
 	{#if open}
 		<div
+			{@attach revealOnMount}
+			data-ref-menu
 			class="absolute top-full left-0 z-30 mt-1 flex w-80 flex-col overflow-hidden rounded-lg border border-[#d8dee9] bg-white shadow-lg dark:border-[#4c566a] dark:bg-[#3b4252]"
 		>
 			<!-- Search -->
@@ -337,11 +367,11 @@
 					onkeydown={onSearchKeydown}
 					type="search"
 					role="combobox"
-					aria-label="Search branches and tags"
+					aria-label={searchLabel}
 					aria-expanded="true"
 					aria-controls="{uid}-refs"
 					aria-activedescendant={items[activeIndex] ? `${uid}-ref-${activeIndex}` : undefined}
-					placeholder="Search branches and tags"
+					placeholder={searchLabel}
 					autocomplete="off"
 					spellcheck="false"
 					class="min-w-0 flex-1 bg-transparent text-xs text-[#2e3440] outline-none placeholder:text-[#4c566a]/70 dark:text-[#eceff4] dark:placeholder:text-[#d8dee9]/40"
@@ -356,7 +386,7 @@
 					type="button"
 					onclick={() => runGit('fetch')}
 					disabled={!!busy || checkingOut}
-					title="Fetch all remotes and prune deleted remote branches"
+					title={labels?.fetch ?? 'Fetch all remotes and prune deleted remote branches'}
 					class="flex items-center gap-1 rounded border border-[#d8dee9] px-2 py-0.5 text-xs text-[#2e3440] transition-colors hover:bg-[#e5e9f0] disabled:opacity-50 dark:border-[#4c566a] dark:text-[#d8dee9] dark:hover:bg-[#434c5e]"
 				>
 					{#if busy === 'fetch'}<Loader size={11} class="animate-spin" />{:else}<CloudDownload
@@ -421,7 +451,11 @@
 					<div class="px-3 py-2 text-xs text-[#bf616a]">{loadError}</div>
 				{:else if view}
 					{#if view.totals.local > 0}
-						{@render sectionHeader('Local branches', view.local.length, view.totals.local)}
+						{@render sectionHeader(
+							labels?.local ?? 'Local branches',
+							view.local.length,
+							view.totals.local
+						)}
 						{#each view.local as ref, i (ref.name)}
 							{@render row(items[offsets.local + i], offsets.local + i)}
 						{/each}
@@ -433,16 +467,28 @@
 						{/each}
 					{/if}
 					{#if view.totals.tags > 0}
-						{@render sectionHeader('Tags', view.tags.length, view.totals.tags)}
+						{@render sectionHeader(labels?.tags ?? 'Tags', view.tags.length, view.totals.tags)}
 						{#each view.tags as ref, i (ref.name)}
 							{@render row(items[offsets.tags + i], offsets.tags + i)}
 						{/each}
 					{/if}
-					{#if items.length === 0}
+					{#if items.length === 0 && !custom}
 						<div class="px-3 py-2 text-xs text-[#4c566a] italic dark:text-[#d8dee9]/60">
-							{query ? `No branch or tag matches "${query}"` : 'No branches or tags found'}
+							{query
+								? `${labels?.none ?? 'No branch or tag matches'} "${query}"`
+								: 'No branches or tags found'}
 						</div>
 					{/if}
+				{/if}
+				{#if custom}
+					<button
+						type="button"
+						onclick={() => onCustom?.(custom)}
+						class="flex w-full items-center gap-2 border-t border-[#d8dee9] px-3 py-1.5 text-left text-xs text-[#2e3440] transition-colors hover:bg-[#e5e9f0] dark:border-[#4c566a] dark:text-[#d8dee9] dark:hover:bg-[#434c5e]"
+					>
+						<span class="shrink-0 text-[#4c566a] dark:text-[#d8dee9]/60">Use</span>
+						<span class="min-w-0 flex-1 truncate font-mono">{custom}</span>
+					</button>
 				{/if}
 			</div>
 		</div>

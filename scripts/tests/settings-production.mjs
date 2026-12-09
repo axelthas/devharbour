@@ -35,9 +35,9 @@ async function openAccess(page) {
 }
 /** Report whether the open picker menu is visible at each of its four corners. */
 async function menuIsComplete(page) {
-	await page.locator('.picker .menu').waitFor();
+	await page.locator('[data-ref-menu]').waitFor();
 	return page.evaluate(() => {
-		const menu = document.querySelector('.picker .menu');
+		const menu = document.querySelector('[data-ref-menu]');
 		const box = menu.getBoundingClientRect();
 		const corners = [
 			[box.left + 3, box.top + 3],
