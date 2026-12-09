@@ -27,7 +27,7 @@ export const handle: Handle = async ({ event, resolve }) => {
 	const write = !['GET', 'HEAD', 'OPTIONS'].includes(event.request.method);
 	if (write && !sameOrigin(origin, expected))
 		return new Response('Dashboard origin required', { status: 403 });
-	if (process.env.TAILSCALE_SOCKET) {
+	if (process.env.TAILSCALE_SOCKET || process.env.LOCAL_SERVICE_DOCK === '1') {
 		const site = event.request.headers.get('sec-fetch-site');
 		const navigation = event.request.headers.get('sec-fetch-mode') === 'navigate';
 		if (

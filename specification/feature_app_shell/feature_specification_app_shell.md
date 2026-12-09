@@ -67,7 +67,7 @@ are simulated. The requirements below govern production behavior.
   initial release. Do not embed a service on the dashboard's own origin in
   the persistent shell. Preserve upstream frame protections and existing
   access rules. A same-origin wrapper pins the inner frame to the validated
-  HTTPS origin and does not permit top-level navigation. Do not treat the
+  service origin and does not permit top-level navigation. Do not treat the
   iframe load event as proof of compatibility. Browsers do not report every
   cross-origin framing failure to the dashboard, so the app bar always offers
   a new-tab action when it has a valid destination.
@@ -76,6 +76,22 @@ are simulated. The requirements below govern production behavior.
   when the operator opens a service in a new tab. A stopped, removed or
   unapproved service must not render a stale frame. Offer retry or return to
   Home as appropriate; do not invent an unvalidated URL.
+
+### Local HTTP
+
+- Local app viewing is opt-in. Bind the dashboard and app gateway to IPv4
+  loopback on a Linux Docker host. Use one distinct `.localhost` hostname per
+  approved container service. Do not enable the mode behind a reverse proxy or
+  with Tailscale. Remote service frames continue to require isolated HTTPS.
+- Serve each app from its own origin root. Require a live Docker container and
+  an approved, unambiguous IPv4-loopback publication. Recheck the binding for
+  HTTP and WebSocket requests. Reject a changed binding rather than using the
+  old app session for a different target.
+- An authenticated frame exchanges a short-lived, single-use handoff for a
+  host-only partitioned app cookie. Do not forward that cookie or the dashboard
+  session to the service. The app session must stop authorizing requests when
+  the dashboard session expires or is revoked. Browsers that do not support
+  this cookie on localhost can use the separate launch path.
 
 ## Interfaces and constraints
 

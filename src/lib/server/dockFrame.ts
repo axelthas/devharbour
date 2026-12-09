@@ -1,4 +1,4 @@
-/** Wrap a server-validated, isolated HTTPS origin without relaxing upstream framing policy. */
+/** Wrap a server-validated, isolated service origin without relaxing upstream framing policy. */
 export function dockFrameResponse(target: URL): Response {
 	// An app can navigate its own frame. The wrapper's policy prevents it from
 	// navigating into the dashboard origin while retaining its own app storage.

@@ -318,7 +318,11 @@ export function startAi(mcp?: { url: string; token: string }) {
 			}
 			uiPassword ||= randomBytes(24).toString('base64url');
 			await writeFile(join(storage, 'ui-password'), uiPassword, { mode: 0o600 });
-			runtime.chamberPort = process.env.TAILSCALE_SOCKET ? await availablePort() : 3002;
+			runtime.chamberPort = process.env.TAILSCALE_SOCKET
+				? await availablePort()
+				: process.env.LOCAL_SERVICE_DOCK === '1'
+					? Number(process.env.AI_PUBLIC_PORT ?? '3002')
+					: 3002;
 			if (closing) return;
 			const chamber = launch(
 				'openchamber',
@@ -326,7 +330,9 @@ export function startAi(mcp?: { url: string; token: string }) {
 					'serve',
 					'--foreground',
 					'--host',
-					process.env.TAILSCALE_SOCKET ? '127.0.0.1' : '0.0.0.0',
+					process.env.TAILSCALE_SOCKET || process.env.LOCAL_SERVICE_DOCK === '1'
+						? '127.0.0.1'
+						: '0.0.0.0',
 					'--port',
 					String(runtime.chamberPort)
 				],

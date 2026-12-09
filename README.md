@@ -68,15 +68,23 @@ terminal or editor. Use **Services** to open the ports that the container publis
 
 ## Switch between services on desktop
 
-With private Tailscale HTTPS configured, **Services → Open in DevHarbour** opens
+With private Tailscale HTTPS or **Local app viewing** configured, **Services → Open in DevHarbour** opens
 an approved service in the main area and adds it to the left dock. Switch back
 with **Home** or the dock. The six most recently used app frames stay loaded.
 Brain and the terminal drawer remain available while you switch.
 
 Use **Open in new tab**, Ctrl/Cmd-click, or middle-click to open an app separately.
 An app that blocks framing or requires an external sign-in can still use this
-path. Without an isolated HTTPS origin, DevHarbour keeps the existing separate
+path. Without an isolated service origin, DevHarbour keeps the existing separate
 launch behavior. Phone controls are unchanged.
+
+For local HTTP on Linux, enable **Local app viewing** in Settings and recreate
+DevHarbour. Direct launcher users can pass `--local-service-dock`. Open the
+printed loopback address from a browser on the Docker host. The app must publish
+its port on IPv4 loopback. The dashboard stays on HTTP and serves each app on a
+separate `.localhost` hostname. The browser must support partitioned cookies on
+HTTP localhost subdomains (verified in Chromium). Do not use this mode with
+Tailscale, a reverse proxy, or a non-loopback bind address.
 
 ## Run more copies of a Compose sandbox
 

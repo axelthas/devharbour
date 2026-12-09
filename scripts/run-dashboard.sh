@@ -52,6 +52,7 @@ Other options:
                            Dashboard/bootstrap only; never mounts private keys.
   --no-create-workspace    Skip local workspace creation.
   --non-interactive        Disable prompts; password input required.
+  --local-service-dock     Isolated HTTP app hosts on Linux loopback (host networking).
   --gateway                Enable existing path service gateway.
   --gateway-host HOST      Path gateway upstream host.
   --gateway-ports SPEC     Shared service policy (port:http|https|off,...).
@@ -97,7 +98,7 @@ parse_arguments() {
   GATEWAY_HOST='' GATEWAY_PORTS='' VSCODE_SSH_HOST=''
   IMAGE='' PLATFORM='' TEST_NAME='' HEALTH_TIMEOUT=''
   TAILSCALE_SOCKET='' TAILSCALE_PORTS='' TAILSCALE_GATEWAY_PORT=''
-  TAILSCALE_ALLOW_WILDCARD_BINDINGS=0
+  TAILSCALE_ALLOW_WILDCARD_BINDINGS=0 LOCAL_SERVICE_DOCK=0
   while (( $# )); do
     case "$1" in
       --help|-h) SHOW_HELP=1; return ;;
@@ -152,6 +153,7 @@ parse_arguments() {
       --no-create-workspace) CREATE_WORKSPACE=0; shift ;;
       --non-interactive) NON_INTERACTIVE=1; shift ;;
       --gateway) GATEWAY=1; shift ;;
+      --local-service-dock) LOCAL_SERVICE_DOCK=1; shift ;;
       --tailscale-allow-wildcard-bindings) TAILSCALE_ALLOW_WILDCARD_BINDINGS=1; shift ;;
       --build) MODE=build; shift ;;
       *) fail "Unknown option: $1 (use --help)" ;;
@@ -342,6 +344,11 @@ validate_options() {
     [[ -z "$TAILSCALE_PORTS" && -z "$TAILSCALE_GATEWAY_PORT" && "$TAILSCALE_ALLOW_WILDCARD_BINDINGS" == 0 ]] ||
       fail 'Tailscale port and binding flags require --tailscale-socket'
   fi
+  if [[ "$LOCAL_SERVICE_DOCK" == 1 ]]; then
+    [[ "$(uname -s)" == Linux ]] || fail 'Local service dock requires a Linux Docker host'
+    [[ "${BIND_ADDRESS:-127.0.0.1}" == 127.0.0.1 && -z "$ORIGIN" && -z "$TAILSCALE_SOCKET" && "$GATEWAY" == 0 && -z "$GATEWAY_HOST" ]] ||
+      fail 'Local service dock requires 127.0.0.1 and cannot be combined with a proxy origin, Tailscale or the path gateway'
+  fi
   validate_brain_options
   if [[ -n "$MANAGED_NAME" ]]; then
     [[ "$MODE" == registry ]] || fail 'Managed instances cannot use --build'
@@ -388,6 +395,9 @@ validate_brain_options() {
 # Verify the daemon and Linux networking contract before pulling or building.
 check_daemon() {
   docker info >/dev/null 2>&1 || fail 'Cannot access the Docker daemon; check --socket'
+  if [[ "$LOCAL_SERVICE_DOCK" == 1 ]]; then
+    [[ "$(docker info --format '{{.OSType}}')" == linux ]] || fail 'Local service dock requires a native Linux Docker daemon'
+  fi
   if [[ -n "$TAILSCALE_SOCKET" ]]; then
     [[ "$(docker info --format '{{.OSType}}')" == linux ]] || fail 'Tailscale mode requires a native Linux Docker daemon'
     echo 'Tailscale mode uses host networking and grants broad host tailscaled control.'
@@ -439,6 +449,7 @@ prepare_arguments() {
   for path in "${ENV_FILES[@]}"; do ARGS+=(--env-file "$path"); done
   # Docker applies explicit --env entries after env files, preserving launcher inputs.
   ARGS+=(--env DASHBOARD_PASSWORD --env HOST_USER --env HOST_UID --env HOST_GID --env HOST_HOME
+    --env "LOCAL_SERVICE_DOCK=$LOCAL_SERVICE_DOCK"
     --env "TAILSCALE_ALLOW_WILDCARD_BINDINGS=$TAILSCALE_ALLOW_WILDCARD_BINDINGS"
     --env "WORKSPACE_ROOT=$WORKSPACE" --env "HOST_HOSTNAME=$HOST_NAME"
     --env AI_ENABLED=1 --env "AI_PUBLIC_PORT=$AI_PORT"
@@ -466,6 +477,9 @@ prepare_arguments() {
       --env "TAILSCALE_GATEWAY_PORT=$TAILSCALE_GATEWAY_PORT"
       --mount "type=bind,source=$TAILSCALE_SOCKET,target=/var/run/tailscale/tailscaled.sock")
     PUBLICATION=()
+  elif [[ "$LOCAL_SERVICE_DOCK" == 1 ]]; then
+    ARGS+=(--network host --env "PORT=$PORT")
+    PUBLICATION=()
   elif [[ "$MODE" == build ]]; then PUBLICATION=(--publish "127.0.0.1:$PORT:3000" --publish "127.0.0.1:$AI_PORT:3002")
   else PUBLICATION=(--publish "$BIND_ADDRESS:$PORT:3000" --publish "$BIND_ADDRESS:$AI_PORT:3002")
   fi
@@ -479,7 +493,7 @@ prepare_arguments() {
         --mount "type=bind,source=$BRAIN_TOKEN_FILE,target=/run/brain-mcp-token,readonly")
     else ARGS+=(--env BRAIN_MCP_TOKEN_FILE=)
     fi
-    if [[ -z "$TAILSCALE_SOCKET" ]]; then
+    if [[ -z "$TAILSCALE_SOCKET" && "$LOCAL_SERVICE_DOCK" == 0 ]]; then
       PUBLICATION+=(--publish "127.0.0.1:$BRAIN_PORT:$BRAIN_PORT")
     fi
   fi

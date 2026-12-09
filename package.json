@@ -23,6 +23,7 @@
 		"test:ssh": "node --experimental-strip-types --test scripts/tests/devcontainer-agent.test.mjs scripts/tests/devcontainer-rebuild.test.mjs",
 		"test:production": "node scripts/tests/production-smoke.mjs",
 		"test:gateway": "node --test scripts/tests/service-gateway.test.mjs && npm run test:tailscale && npm run test:ai && npm run test:brain",
+		"test:local-dock": "node --test scripts/tests/local-service-dock.test.mjs",
 		"test:tailscale": "node --experimental-strip-types --test scripts/tests/tailscale-*.test.mjs",
 		"test": "npm run test:cli && npm run test:settings && npm run test:deployment && npm run test:ssh && npm run test:ai && npm run test:brain && npm run test:compose && npm run test:terminal-engines && npm run test:unit -- --run && npm run test:e2e",
 		"test:e2e": "playwright install && playwright test",

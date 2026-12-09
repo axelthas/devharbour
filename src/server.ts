@@ -13,7 +13,12 @@ import { readDockPromotions } from './lib/server/dockPromotions.js';
 import { serviceProtocol } from './lib/server/serviceProtocol.js';
 import docker from './lib/server/docker.js';
 import { allocateServePort, createServeConfigClient } from './lib/server/tailscaleServe.js';
-import { startTailscaleServices, tailscaleSettings } from './lib/server/tailscaleServiceRuntime.js';
+import {
+	serviceBinding,
+	startTailscaleServices,
+	tailscaleSettings
+} from './lib/server/tailscaleServiceRuntime.js';
+import { startLocalServiceDock } from './lib/server/localServiceDock.js';
 import { dashboardRoute, startDashboardServe } from './lib/server/tailscaleDashboard.js';
 import { installShutdown } from './lib/server/shutdown.js';
 import { startAi, inspectAi } from './lib/server/aiRuntime.js';
@@ -39,6 +44,33 @@ assertAuthConfigured();
 const brain = await prepareBrain(process.env);
 delete process.env.BRAIN_MCP_TOKEN;
 const tailscale = tailscaleSettings(process.env);
+const localDockEnabled = process.env.LOCAL_SERVICE_DOCK === '1';
+if (
+	localDockEnabled &&
+	(tailscale ||
+		process.env.ORIGIN ||
+		process.env.HOST_HEADER ||
+		process.env.PROTOCOL_HEADER ||
+		process.env.SERVICE_PROXY_ENABLED === '1')
+)
+	throw new Error(
+		'Local service dock requires direct loopback HTTP without proxy or Tailscale settings.'
+	);
+const localDock = localDockEnabled
+	? startLocalServiceDock(PORT, async (id, port) => {
+			const info = await docker.getContainer(id).inspect();
+			const protocol = serviceProtocol(
+				info,
+				port,
+				resolveServicePorts()[port],
+				parseServiceProxyPorts(process.env.SERVICE_PROXY_PORTS)[port],
+				await readServiceOverrides(),
+				await readDockPromotions().catch(() => new Set<string>())
+			);
+			if (protocol !== 'http' && protocol !== 'https') throw new Error('Port is not enabled.');
+			return { id: info.Id, protocol, port: serviceBinding(info, id, port) };
+		})
+	: null;
 const funnelSettings = brainFunnelSettings(process.env, brain);
 // Check permissions before any Serve cleanup, daemon writes, child processes or listeners.
 if (tailscale && funnelSettings) await preflightBrainFunnel(tailscale.socket, funnelSettings);
@@ -79,6 +111,10 @@ let localAiMcp: Awaited<ReturnType<typeof startLocalAiMcp>> | null = null;
 const { handler } = await import('./handler.js');
 const serviceGateway = tailscale ? null : createRuntimeServiceGateway(`http://localhost:${PORT}`);
 const server = createServer((request, response) => {
+	if (localDock && !localDock.isDashboard(request)) {
+		localDock.handle(request, response);
+		return;
+	}
 	if (request.url === '/healthz' && (request.method === 'GET' || request.method === 'HEAD')) {
 		response.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
 		response.end(request.method === 'HEAD' ? undefined : '{"status":"ready"}');
@@ -91,12 +127,18 @@ const server = createServer((request, response) => {
 	}
 	handler(request, response);
 });
-server.on('upgrade', (request, socket, head) => {
+const dashboardUpgrades = localDock ? createServer() : server;
+if (localDock)
+	server.on('upgrade', (request, socket, head) => {
+		if (!localDock.isDashboard(request)) localDock.upgrade(request, socket, head);
+		else dashboardUpgrades.emit('upgrade', request, socket, head);
+	});
+dashboardUpgrades.on('upgrade', (request, socket, head) => {
 	if (serviceGateway?.matches(request.url)) void serviceGateway.upgrade(request, socket, head);
 });
-attachTerminalServer(server);
+attachTerminalServer(dashboardUpgrades);
 // Brain terminal tabs use the dashboard's authenticated listener, never the MCP listener.
-attachBrainTerminalServer(server);
+attachBrainTerminalServer(dashboardUpgrades);
 // The MCP endpoint has its own listener, so publishing it never exposes the dashboard.
 const brainServer = brain ? createBrainServer(brain) : null;
 let funnel: Awaited<ReturnType<typeof startBrainFunnel>> | null = null;
@@ -134,7 +176,7 @@ try {
 	if (brain && brainServer) {
 		await new Promise<void>((resolve, reject) => {
 			brainServer.once('error', reject);
-			brainServer.listen(brain.port, tailscale ? '127.0.0.1' : '0.0.0.0', resolve);
+			brainServer.listen(brain.port, tailscale || localDock ? '127.0.0.1' : '0.0.0.0', resolve);
 		});
 		console.log(`Brain MCP endpoint listening on port ${brain.port}`);
 	}
@@ -148,7 +190,7 @@ try {
 	}
 	await new Promise<void>((resolve, reject) => {
 		server.once('error', reject);
-		server.listen(PORT, tailscale ? '127.0.0.1' : '0.0.0.0', resolve);
+		server.listen(PORT, tailscale || localDock ? '127.0.0.1' : '0.0.0.0', resolve);
 	});
 	if (tailscaleClient) {
 		// DevHarbour serves its own port on its Tailscale HTTPS address. This never throws.

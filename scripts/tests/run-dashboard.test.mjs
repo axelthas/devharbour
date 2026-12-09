@@ -78,6 +78,7 @@ esac
 const fs = require('node:fs');
 const args = process.argv.slice(2);
 fs.appendFileSync(process.env.CALL_LOG, JSON.stringify({args, user:process.env.HOST_USER, uid:process.env.HOST_UID, gid:process.env.HOST_GID, home:process.env.HOST_HOME, passwordChars:(process.env.DASHBOARD_PASSWORD||'').length})+'\\n');
+if(args[0]==='info' && args[2]?.includes('OSType')) console.log('linux');
 if(args[0]==='container') process.exit(process.env.EXISTING==='1'?0:1);
 if(args[0]==='buildx' && args[1]==='build' && process.env.FAIL_BUILD==='1') process.exit(2);
 if(args[0]==='run' && process.env.FAIL_RUN==='1') process.exit(2);
@@ -836,4 +837,25 @@ test('managed Settings mounts the config directory at its host path and ignores 
 	assert.ok(launch.includes(`type=bind,source=${f.dir},target=${f.dir}`));
 	assert.ok(launch.includes('DEVHARBOUR_CONFIG=' + config));
 	assert.ok(!launch.includes('DEVHARBOUR_CONFIG=/untrusted/ambient.json'));
+});
+
+test('local service dock uses host networking on loopback without Docker port publication', (t) => {
+	const f = fixture(t);
+	const local = registry(f, ['--local-service-dock', '--port', '4321', '--brain']);
+	assert.equal(local.status, 0, local.stderr);
+	const { args } = runCall(local);
+	assert.equal(args[args.indexOf('--network') + 1], 'host');
+	assert.ok(args.includes('LOCAL_SERVICE_DOCK=1'));
+	assert.ok(args.includes('PORT=4321'));
+	assert.ok(!args.includes('--publish'));
+	for (const flags of [
+		['--bind-address', '0.0.0.0'],
+		['--origin', 'http://localhost:4321'],
+		['--gateway']
+	]) {
+		const refused = registry(f, ['--local-service-dock', ...flags]);
+		assert.notEqual(refused.status, 0);
+		assert.match(refused.stderr, /Local service dock requires 127\.0\.0\.1/);
+		assert.deepEqual(refused.calls, []);
+	}
 });

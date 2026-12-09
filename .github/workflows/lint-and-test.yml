@@ -38,3 +38,6 @@ jobs:
 
       - name: Service gateway tests
         run: npm run test:gateway
+
+      - name: Local HTTP dock browser regression
+        run: npm run test:local-dock

@@ -127,6 +127,14 @@
 						"maxLength": 4096
 					}
 				},
+				"local-service-dock": {
+					"type": "boolean",
+					"title": "Local app viewing",
+					"description": "Opens loopback-published container apps in the desktop dock over HTTP. Uses Linux host networking and keeps listeners on loopback. Do not combine it with Tailscale or a reverse proxy.",
+					"x-section": "access",
+					"x-apply": "recreate",
+					"default": false
+				},
 				"gateway": {
 					"type": "boolean",
 					"title": "Service gateway",

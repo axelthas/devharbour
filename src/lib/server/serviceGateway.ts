@@ -84,6 +84,13 @@ export interface GatewayOptions {
 	upstreamHost?: string;
 	ports?: Record<string, 'http' | 'https' | 'off'>;
 	connectTimeoutMs?: number;
+	/** An isolated app origin may mount this verified service at its root. */
+	rootService?: {
+		id: string;
+		port: string;
+		sessionCookie: string;
+		resolve: () => Promise<{ protocol: 'http' | 'https'; port: number }>;
+	};
 }
 
 interface Target {
@@ -92,6 +99,7 @@ interface Target {
 	port: number;
 	path: string;
 	prefix: string;
+	sessionCookie?: string;
 }
 
 /** Expose bounded diagnostics instead of internal upstream exceptions. */
@@ -164,21 +172,27 @@ function requestHeaders(request: IncomingMessage, target: Target): http.Outgoing
 		?.split(';')
 		.filter((cookie) => {
 			const name = cookie.split('=')[0].trim();
-			return name !== SESSION_COOKIE && !name.startsWith('__Host-');
+			return (
+				name !== SESSION_COOKIE && name !== target.sessionCookie && !name.startsWith('__Host-')
+			);
 		})
 		.join(';');
 	if (cookies) headers.cookie = cookies;
 	else delete headers.cookie;
-	headers['x-forwarded-prefix'] = target.prefix.slice(0, -1);
+	if (!target.sessionCookie) headers['x-forwarded-prefix'] = target.prefix.slice(0, -1);
 	return headers;
 }
 
 /** Scope service cookies to their prefix and protect the dashboard cookie name. */
-function scopeCookies(cookies: string[] | undefined, prefix: string): string[] | undefined {
+function scopeCookies(
+	cookies: string[] | undefined,
+	prefix: string,
+	sessionCookie?: string
+): string[] | undefined {
 	return cookies?.flatMap((cookie) => {
 		const parts = cookie.split(';');
 		const name = parts[0].split('=')[0].trim();
-		if (name === SESSION_COOKIE || name.startsWith('__Host-')) return [];
+		if (name === SESSION_COOKIE || name === sessionCookie || name.startsWith('__Host-')) return [];
 		return [
 			[
 				parts[0],
@@ -198,7 +212,11 @@ function responseHeaders(upstream: IncomingMessage, target: Target): http.Outgoi
 	}
 	headers['cache-control'] = 'no-store';
 	delete headers['service-worker-allowed'];
-	const cookies = scopeCookies(upstream.headers['set-cookie'], target.prefix);
+	if (target.sessionCookie) {
+		delete headers['clear-site-data'];
+		delete headers['alt-svc'];
+	}
+	const cookies = scopeCookies(upstream.headers['set-cookie'], target.prefix, target.sessionCookie);
 	if (cookies?.length) headers['set-cookie'] = cookies;
 	else delete headers['set-cookie'];
 	if (upstream.headers.location) {
@@ -211,6 +229,8 @@ function responseHeaders(upstream: IncomingMessage, target: Target): http.Outgoi
 				'Service redirected to another origin. Configure a dedicated HTTPS service origin.'
 			);
 		}
+		if (target.sessionCookie && redirect.pathname.startsWith('//'))
+			throw new GatewayError(502, 'Invalid service redirect.');
 		headers.location = `${target.prefix}${redirect.pathname.slice(1)}${redirect.search}${redirect.hash}`;
 	}
 	return headers;
@@ -229,6 +249,21 @@ function authorize(request: IncomingMessage, options: GatewayOptions, upgrade: b
 
 /** Revalidate the running container and its TCP port for every incoming request. */
 async function resolveTarget(raw: string, options: GatewayOptions): Promise<Target> {
+	const root = options.rootService;
+	if (root) {
+		if (!raw.startsWith('/')) throw new GatewayError(400, 'Invalid service path.');
+		const parsed = parseServicePath(`${PREFIX}${root.id}/${root.port}${raw}`);
+		if (!parsed) throw new GatewayError(400, 'Invalid service path.');
+		const binding = await root.resolve();
+		return {
+			protocol: `${binding.protocol}:`,
+			hostname: '127.0.0.1',
+			port: binding.port,
+			path: parsed.path,
+			prefix: '/',
+			sessionCookie: root.sessionCookie
+		};
+	}
 	const parsed = parseServicePath(raw);
 	if (!parsed) throw new GatewayError(404, 'Unknown service route.');
 	const scheme = resolveServiceScheme(options.ports, parsed.port);
