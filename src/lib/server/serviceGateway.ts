@@ -90,6 +90,8 @@ export interface GatewayOptions {
 		port: string;
 		sessionCookie: string;
 		resolve: () => Promise<{ protocol: 'http' | 'https'; port: number }>;
+		/** Extra headers for the loopback hop. They replace request headers of the same name. */
+		headers?: () => Record<string, string> | undefined;
 	};
 }
 
@@ -100,6 +102,7 @@ interface Target {
 	path: string;
 	prefix: string;
 	sessionCookie?: string;
+	extra?: Record<string, string>;
 }
 
 /** Expose bounded diagnostics instead of internal upstream exceptions. */
@@ -180,7 +183,7 @@ function requestHeaders(request: IncomingMessage, target: Target): http.Outgoing
 	if (cookies) headers.cookie = cookies;
 	else delete headers.cookie;
 	if (!target.sessionCookie) headers['x-forwarded-prefix'] = target.prefix.slice(0, -1);
-	return headers;
+	return { ...headers, ...target.extra };
 }
 
 /** Scope service cookies to their prefix and protect the dashboard cookie name. */
@@ -261,7 +264,8 @@ async function resolveTarget(raw: string, options: GatewayOptions): Promise<Targ
 			port: binding.port,
 			path: parsed.path,
 			prefix: '/',
-			sessionCookie: root.sessionCookie
+			sessionCookie: root.sessionCookie,
+			extra: root.headers?.()
 		};
 	}
 	const parsed = parseServicePath(raw);

@@ -86,6 +86,43 @@ separate `.localhost` hostname. The browser must support partitioned cookies on
 HTTP localhost subdomains (verified in Chromium). Do not use this mode with
 Tailscale, a reverse proxy, or a non-loopback bind address.
 
+## Edit code in DevHarbour
+
+Configure these options in **Settings**. Settings shows the content of the JSON
+configuration file. Do not pass options on the command line.
+
+- **Editor** opens code-server in a running container or in the workspace. It
+  needs an isolated origin for each editor: configure Tailscale access, or enable
+  **Local app viewing** for a browser on the Docker host.
+- **vscode.dev** is off by default. Enable **vscode.dev** in Settings and recreate
+  DevHarbour. The control then appears on running containers and in **Open with**.
+  Editor traffic passes Microsoft dev tunnels, and you sign in with GitHub.
+
+### OpenChamber in a devcontainer
+
+OpenChamber refuses a frame unless `OPENCHAMBER_FRAME_ANCESTORS` names the page
+that frames it. DevHarbour sets `DDASH_OPENCHAMBER_FRAME_ANCESTORS` in its own
+environment at start:
+
+| Access             | Value                                             |
+| ------------------ | ------------------------------------------------- |
+| Tailscale or proxy | The configured origin                             |
+| Local app viewing  | `http://localhost:<port> http://127.0.0.1:<port>` |
+| Other              | Empty                                             |
+
+Pass the value to OpenChamber in `devcontainer.json`:
+
+```json
+"containerEnv": {
+	"OPENCHAMBER_FRAME_ANCESTORS": "${localEnv:DDASH_OPENCHAMBER_FRAME_ANCESTORS}"
+}
+```
+
+Rebuild the devcontainer from DevHarbour after you change how you reach
+DevHarbour. Do not put this variable in `devcontainer.env`: DevHarbour replaces
+it. That file is for values that DevHarbour cannot derive, such as
+`OPENCODE_PASSWORD`.
+
 ## Run more copies of a Compose sandbox
 
 1. In **Local Workspaces**, open the **Sandbox** panel of a repository with a

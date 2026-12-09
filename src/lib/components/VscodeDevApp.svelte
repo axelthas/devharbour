@@ -61,8 +61,8 @@
 		{:else if !store.status.enabled}
 			<p class="font-semibold">vscode.dev is not enabled in this deployment.</p>
 			<p class="text-sm opacity-80">
-				A tunnel sends editor traffic through a Microsoft service. Start DevHarbour with
-				<code class="font-mono">VSCODE_DEV_ENABLED=1</code> to enable it.
+				A tunnel sends editor traffic through a Microsoft service. Enable
+				<strong>vscode.dev</strong> in Settings to use it.
 			</p>
 		{:else if !tunnel}
 			<h2 class="font-semibold">Open {title} in vscode.dev</h2>

@@ -19,12 +19,15 @@ import {
 	tailscaleSettings
 } from './lib/server/tailscaleServiceRuntime.js';
 import { startLocalServiceDock } from './lib/server/localServiceDock.js';
+import { publishFrameAncestors } from './lib/server/frameAncestors.js';
 import { dashboardRoute, startDashboardServe } from './lib/server/tailscaleDashboard.js';
 import { installShutdown } from './lib/server/shutdown.js';
 import { startAi, inspectAi } from './lib/server/aiRuntime.js';
 import {
 	closeEditorBridges,
+	EDITOR_SERVICE_PORT,
 	editorUpstreamHeaders,
+	editorWorkerScripts,
 	inspectEditor
 } from './lib/server/editor/sessions.js';
 import { createBrainServer } from './lib/server/brain/gateway.js';
@@ -39,6 +42,8 @@ import {
 import { brainState } from './lib/server/brain/state.js';
 
 const PORT = parseInt(process.env.PORT ?? '3000', 10);
+// Devcontainer builds read the framing origins of this deployment through localEnv.
+publishFrameAncestors();
 assertAuthConfigured();
 // Read the Brain MCP credential once, then remove it, so no child process inherits it.
 const brain = await prepareBrain(process.env);
@@ -57,19 +62,34 @@ if (
 		'Local service dock requires direct loopback HTTP without proxy or Tailscale settings.'
 	);
 const localDock = localDockEnabled
-	? startLocalServiceDock(PORT, async (id, port) => {
-			const info = await docker.getContainer(id).inspect();
-			const protocol = serviceProtocol(
-				info,
-				port,
-				resolveServicePorts()[port],
-				parseServiceProxyPorts(process.env.SERVICE_PROXY_PORTS)[port],
-				await readServiceOverrides(),
-				await readDockPromotions().catch(() => new Set<string>())
-			);
-			if (protocol !== 'http' && protocol !== 'https') throw new Error('Port is not enabled.');
-			return { id: info.Id, protocol, port: serviceBinding(info, id, port) };
-		})
+	? startLocalServiceDock(
+			PORT,
+			async (id, port) => {
+				// An editor session is a DevHarbour-owned HTTP bridge on loopback.
+				const editor = inspectEditor(id);
+				if (editor) {
+					const binding = editor.NetworkSettings.Ports[`${EDITOR_SERVICE_PORT}/tcp`];
+					if (port !== EDITOR_SERVICE_PORT) throw new Error('Port is not enabled.');
+					return { id: editor.Id, protocol: 'http' as const, port: Number(binding[0].HostPort) };
+				}
+				const info = await docker.getContainer(id).inspect();
+				const protocol = serviceProtocol(
+					info,
+					port,
+					resolveServicePorts()[port],
+					parseServiceProxyPorts(process.env.SERVICE_PROXY_PORTS)[port],
+					await readServiceOverrides(),
+					await readDockPromotions().catch(() => new Set<string>())
+				);
+				if (protocol !== 'http' && protocol !== 'https') throw new Error('Port is not enabled.');
+				return { id: info.Id, protocol, port: serviceBinding(info, id, port) };
+			},
+			{
+				upstreamHeaders: (id) => (inspectEditor(id) ? editorUpstreamHeaders(id) : undefined),
+				// code-server webviews load their content through a service worker.
+				workerScripts: editorWorkerScripts
+			}
+		)
 	: null;
 const funnelSettings = brainFunnelSettings(process.env, brain);
 // Check permissions before any Serve cleanup, daemon writes, child processes or listeners.
@@ -92,6 +112,8 @@ const tailscaleRuntime =
 				ports: resolveServicePorts(),
 				// An editor session is a DevHarbour-owned HTTP bridge on loopback.
 				upstreamHeaders: editorUpstreamHeaders,
+				// code-server webviews load their content through a service worker.
+				workerScripts: editorWorkerScripts,
 				resolveProtocol: async (info, port, policy) =>
 					inspectEditor(info.Id)
 						? 'http'

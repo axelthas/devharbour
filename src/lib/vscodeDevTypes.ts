@@ -40,7 +40,7 @@ export interface TunnelSession {
 }
 
 export interface VscodeDevStatus {
-	/** False unless the deployment sets `VSCODE_DEV_ENABLED=1`. */
+	/** False unless the vscode.dev setting is on (`VSCODE_DEV_ENABLED=1`). */
 	enabled: boolean;
 	/** True after the operator accepted the terms in this DevHarbour. */
 	accepted: boolean;
@@ -50,7 +50,7 @@ export interface VscodeDevStatus {
 }
 
 export const VSCODE_DEV_DISABLED =
-	'vscode.dev is not enabled in this deployment. Start DevHarbour with VSCODE_DEV_ENABLED=1.';
+	'vscode.dev is not enabled in this deployment. Enable vscode.dev in Settings.';
 export const GITHUB_DEVICE_URL = 'https://github.com/login/device';
 
 /**

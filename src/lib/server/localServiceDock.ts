@@ -12,6 +12,16 @@ const maxSessions = 128;
 const handoffMs = 30_000;
 type Binding = { id: string; protocol: 'http' | 'https'; port: number };
 type Resolve = (id: string, port: string) => Promise<Binding>;
+type Options = {
+	/** Extra headers for the loopback hop to a service that DevHarbour owns, by service ID. */
+	upstreamHeaders?: (id: string) => Record<string, string> | undefined;
+	/**
+	 * Paths of the service worker scripts of a service that DevHarbour owns (the editor).
+	 * Only these scripts can be registered. Their content must be public: Chromium sends no
+	 * partitioned cookie with the script request, so the app session is not checked for it.
+	 */
+	workerScripts?: (id: string) => RegExp | undefined;
+};
 type Runtime = ReturnType<typeof createLocalServiceDock>;
 const shared = globalThis as typeof globalThis & { __devharbourLocalDock?: Runtime };
 
@@ -21,8 +31,8 @@ export function localServiceDock() {
 }
 
 /** Start local mode only from the custom server. */
-export function startLocalServiceDock(port: number, resolve: Resolve) {
-	return (shared.__devharbourLocalDock = createLocalServiceDock(port, resolve));
+export function startLocalServiceDock(port: number, resolve: Resolve, options: Options = {}) {
+	return (shared.__devharbourLocalDock = createLocalServiceDock(port, resolve, options));
 }
 
 /** Read a single host-only cookie without accepting an ambiguous duplicate. */
@@ -44,7 +54,11 @@ function deny(response: ServerResponse, status: number, message: string) {
 }
 
 /** Create the host dispatcher. The caller must listen only on loopback. */
-export function createLocalServiceDock(dashboardPort: number, resolve: Resolve) {
+export function createLocalServiceDock(
+	dashboardPort: number,
+	resolve: Resolve,
+	options: Options = {}
+) {
 	const pending = new Map<
 		string,
 		{
@@ -60,7 +74,12 @@ export function createLocalServiceDock(dashboardPort: number, resolve: Resolve) 
 	>();
 	const sessions = new Map<
 		string,
-		{ host: string; dashboardSession: string; gateway: ReturnType<typeof createServiceGateway> }
+		{
+			id: string;
+			host: string;
+			dashboardSession: string;
+			gateway: ReturnType<typeof createServiceGateway>;
+		}
 	>();
 	const authority = (host: string) => (dashboardPort === 80 ? host : `${host}:${dashboardPort}`);
 	const localHosts = new Set(['localhost', '127.0.0.1'].map(authority));
@@ -143,6 +162,7 @@ export function createLocalServiceDock(dashboardPort: number, resolve: Resolve) 
 				id: entry.id,
 				port: entry.port,
 				sessionCookie: cookieName,
+				headers: () => options.upstreamHeaders?.(entry.id),
 				resolve: async () => {
 					const current = await resolve(entry.id, entry.port);
 					if (current.port !== entry.binding.port || current.protocol !== entry.binding.protocol)
@@ -151,7 +171,12 @@ export function createLocalServiceDock(dashboardPort: number, resolve: Resolve) 
 				}
 			}
 		});
-		sessions.set(token, { host: entry.host, dashboardSession: entry.dashboardSession, gateway });
+		sessions.set(token, {
+			id: entry.id,
+			host: entry.host,
+			dashboardSession: entry.dashboardSession,
+			gateway
+		});
 		// .localhost is potentially trustworthy in supported browsers, including for Secure cookies.
 		response.writeHead(200, {
 			'cache-control': 'no-store',
@@ -166,6 +191,32 @@ export function createLocalServiceDock(dashboardPort: number, resolve: Resolve) 
 		);
 	}
 
+	/** True when the request is for a registered worker script of a DevHarbour-owned service. */
+	function workerScript(id: string, request: IncomingMessage) {
+		return Boolean(
+			request.method === 'GET' && options.workerScripts?.(id)?.test(request.url ?? '')
+		);
+	}
+
+	/**
+	 * Find the app of a worker script request that has no app cookie. The app must have a
+	 * live session on this host. Only the browser can send the `Service-Worker` header.
+	 */
+	function workerSession(request: IncomingMessage) {
+		if (
+			request.headers['service-worker'] !== 'script' ||
+			request.headers['sec-fetch-dest'] !== 'serviceworker' ||
+			request.headers['sec-fetch-site'] !== 'same-origin'
+		)
+			return undefined;
+		return [...sessions.values()].find(
+			(value) =>
+				value.host === request.headers.host &&
+				isSessionValid(value.dashboardSession, false) &&
+				workerScript(value.id, request)
+		);
+	}
+
 	/** Accept only same-origin app requests with a live, host-bound dashboard lease. */
 	function session(request: IncomingMessage, upgrade = false) {
 		const token = appCookie(request.headers.cookie);
@@ -174,8 +225,10 @@ export function createLocalServiceDock(dashboardPort: number, resolve: Resolve) 
 			!value ||
 			request.headers.host !== value.host ||
 			!isSessionValid(value.dashboardSession, false) ||
-			request.headers['service-worker'] ||
-			request.headers['sec-fetch-dest'] === 'serviceworker' ||
+			// A service worker outlives its app session. Only a known script can be registered.
+			((request.headers['service-worker'] ||
+				request.headers['sec-fetch-dest'] === 'serviceworker') &&
+				!workerScript(value.id, request)) ||
 			(request.headers.origin && request.headers.origin !== `http://${value.host}`) ||
 			(upgrade
 				? request.headers.origin !== `http://${value.host}`
@@ -200,7 +253,7 @@ export function createLocalServiceDock(dashboardPort: number, resolve: Resolve) 
 		handle(request: IncomingMessage, response: ServerResponse) {
 			if (request.url?.startsWith(`${handoffPath}?`))
 				return bootstrap(request, response, request.url.slice(handoffPath.length + 1));
-			const value = session(request);
+			const value = session(request) ?? workerSession(request);
 			if (!value)
 				return deny(
 					response,

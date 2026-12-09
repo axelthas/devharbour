@@ -59,10 +59,20 @@ illustrates the layout; its data is simulated.
 
 - code-server listens on a Unix socket in a directory that only its user can enter. It
   uses no TCP port. DevHarbour reaches the socket through `docker exec` only.
-- The editor needs Tailscale service origins. Each session gets its own HTTPS origin
-  from the [Tailscale service runtime](../../src/lib/server/tailscaleServiceRuntime.ts).
-  That gateway authenticates the dashboard session for every request. Without
-  `TAILSCALE_SOCKET` the Editor must report that it is unavailable.
+- The editor needs an isolated origin for each session. With Tailscale, a session gets
+  its own HTTPS origin from the
+  [Tailscale service runtime](../../src/lib/server/tailscaleServiceRuntime.ts). With
+  local app viewing, a session gets its own HTTP `.localhost` origin from the
+  [local service dock](../../src/lib/server/localServiceDock.ts). Each gateway
+  authenticates the dashboard session. Without `TAILSCALE_SOCKET` and without
+  `LOCAL_SERVICE_DOCK=1` the Editor must report that it is unavailable.
+- VS Code webviews load their content through a service worker. Each gateway must let
+  the browser register the webview service worker of code-server for an editor session,
+  and no other service worker. `Service-Worker-Allowed` stays removed. Chromium sends no
+  partitioned cookie with a worker script request, so the local service dock serves
+  this one public file to a host that has a live app session.
+- The wrapper frame of an editor allows modal dialogs and new tabs. Other apps keep the
+  stricter sandbox.
 - The loopback bridge of a session accepts a connection only when its first request
   carries the session key. Only the gateway adds the key. Views, URLs and logs must not
   contain the key, the bridge port or the socket path.
@@ -77,7 +87,8 @@ illustrates the layout; its data is simulated.
 
 ## Out of scope
 
-- The Editor without Tailscale service origins, and the phone layout.
+- The Editor without an isolated origin (no Tailscale and no local app viewing), and the
+  phone layout.
 - Microsoft C/C++ (`ms-vscode.cpptools`) and its `cppdbg` debugger. Its license does not
   permit use in code-server.
   The [vscode.dev tunnel](../feature_vscode_dev/feature_specification_vscode_dev.md)

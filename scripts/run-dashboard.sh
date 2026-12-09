@@ -67,6 +67,7 @@ Other options:
                            Proxy existing all-interface service bindings over HTTPS.
                            Requires --tailscale-socket; original HTTP exposure stays.
   --vscode-ssh-host VALUE  VS Code SSH host.
+  --vscode-dev             Enable VS Code tunnels for vscode.dev (Microsoft service).
   --image REF              Registry image (default ghcr.io/axelthas/devharbour:latest).
   --build                  Build and run this checkout; never publish an image.
   --platform VALUE         Buildx platform (build only).
@@ -98,7 +99,7 @@ parse_arguments() {
   GATEWAY_HOST='' GATEWAY_PORTS='' VSCODE_SSH_HOST=''
   IMAGE='' PLATFORM='' TEST_NAME='' HEALTH_TIMEOUT=''
   TAILSCALE_SOCKET='' TAILSCALE_PORTS='' TAILSCALE_GATEWAY_PORT=''
-  TAILSCALE_ALLOW_WILDCARD_BINDINGS=0 LOCAL_SERVICE_DOCK=0
+  TAILSCALE_ALLOW_WILDCARD_BINDINGS=0 LOCAL_SERVICE_DOCK=0 VSCODE_DEV=0
   while (( $# )); do
     case "$1" in
       --help|-h) SHOW_HELP=1; return ;;
@@ -154,6 +155,7 @@ parse_arguments() {
       --non-interactive) NON_INTERACTIVE=1; shift ;;
       --gateway) GATEWAY=1; shift ;;
       --local-service-dock) LOCAL_SERVICE_DOCK=1; shift ;;
+      --vscode-dev) VSCODE_DEV=1; shift ;;
       --tailscale-allow-wildcard-bindings) TAILSCALE_ALLOW_WILDCARD_BINDINGS=1; shift ;;
       --build) MODE=build; shift ;;
       *) fail "Unknown option: $1 (use --help)" ;;
@@ -470,6 +472,8 @@ prepare_arguments() {
   [[ -z "$GATEWAY_HOST" ]] || ARGS+=(--env "SERVICE_PROXY_HOST=$GATEWAY_HOST")
   [[ -z "$GATEWAY_PORTS" ]] || ARGS+=(--env "SERVICE_PROXY_PORTS=$GATEWAY_PORTS")
   [[ -z "$VSCODE_SSH_HOST" ]] || ARGS+=(--env "VSCODE_SSH_HOST=$VSCODE_SSH_HOST")
+  # The setting only enables. An env file that sets the variable stays valid.
+  [[ "$VSCODE_DEV" == 0 ]] || ARGS+=(--env VSCODE_DEV_ENABLED=1)
   if [[ -n "$TAILSCALE_SOCKET" ]]; then
     ARGS+=(--network host --env "PORT=$PORT" --env SERVICE_PROXY_ENABLED=1
       --env TAILSCALE_SOCKET=/var/run/tailscale/tailscaled.sock

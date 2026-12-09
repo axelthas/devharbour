@@ -859,3 +859,13 @@ test('local service dock uses host networking on loopback without Docker port pu
 		assert.deepEqual(refused.calls, []);
 	}
 });
+
+test('vscode.dev is enabled only by its flag', (t) => {
+	const f = fixture(t);
+	const enabled = registry(f, ['--vscode-dev']);
+	assert.equal(enabled.status, 0, enabled.stderr);
+	assert.ok(runCall(enabled).args.includes('VSCODE_DEV_ENABLED=1'));
+	const plain = registry(f, []);
+	assert.equal(plain.status, 0, plain.stderr);
+	assert.ok(!runCall(plain).args.some((value) => value.startsWith('VSCODE_DEV_ENABLED')));
+});

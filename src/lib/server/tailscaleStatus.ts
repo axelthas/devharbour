@@ -74,7 +74,8 @@ export function evaluateTailscale(
 					id: 'running',
 					label: 'DevHarbour can check Tailscale on this host',
 					ok: false,
-					detail: 'DevHarbour could not run the Docker check. Verify Tailscale on the host with tailscale status, then select Check again.'
+					detail:
+						'DevHarbour could not run the Docker check. Verify Tailscale on the host with tailscale status, then select Check again.'
 				}
 			],
 			ready: false,

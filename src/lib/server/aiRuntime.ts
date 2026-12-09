@@ -8,6 +8,7 @@ import { aiDirectory } from './aiPaths.js';
 import { scratchOf } from './agentSessions.js';
 import { validAiId, type AiRequest } from './aiSessions.js';
 import { terminateTerminalTree } from './terminalProcesses.js';
+import { dashboardFrameAncestors } from './frameAncestors.js';
 import { freeModelsSwitch, inlineConfig, withDefaultPlugins, withModelPolicy } from './aiConfig.js';
 
 type State = 'starting' | 'ready' | 'failed' | 'stopped';
@@ -345,7 +346,7 @@ export function startAi(mcp?: { url: string; token: string }) {
 					OPENCHAMBER_UI_PASSWORD: uiPassword,
 					OPENCHAMBER_RELAY_HOST: 'off',
 					// The dashboard origin is authoritative, including over env-file overrides.
-					OPENCHAMBER_FRAME_ANCESTORS: process.env.ORIGIN ?? ''
+					OPENCHAMBER_FRAME_ANCESTORS: dashboardFrameAncestors()
 				}
 			);
 			await waitForAi(chamber, `http://127.0.0.1:${runtime.chamberPort}/`, {}, () => closing);

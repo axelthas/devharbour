@@ -135,6 +135,14 @@
 					"x-apply": "recreate",
 					"default": false
 				},
+				"vscode-dev": {
+					"type": "boolean",
+					"title": "vscode.dev",
+					"description": "Adds vscode.dev to the editors of a running container. DevHarbour starts a VS Code tunnel in the container when you ask for it. Editor traffic passes Microsoft dev tunnels, and you sign in with GitHub.",
+					"x-section": "env",
+					"x-apply": "recreate",
+					"default": false
+				},
 				"gateway": {
 					"type": "boolean",
 					"title": "Service gateway",
