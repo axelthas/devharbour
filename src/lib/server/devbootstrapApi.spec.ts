@@ -44,6 +44,10 @@ case "$2" in
 esac
 `;
 
+// These tests start real processes in terminal sessions and wait for them to end. On a loaded
+// CI runner that takes longer than the default limit of 5 s, which made the cancel test time out.
+vi.setConfig({ testTimeout: 30_000 });
+
 type Api = typeof import('./devbootstrapApi');
 type Runs = typeof import('./guidedRuns');
 let api: Api;
@@ -82,7 +86,7 @@ const input = {
 
 /** Wait until the run reaches one of the states. */
 async function waitFor(id: string, states: string[]) {
-	for (let i = 0; i < 200; i++) {
+	for (let i = 0; i < 800; i++) {
 		const snapshot = await runs.readGuidedRun(id);
 		if (states.includes(snapshot.state)) return snapshot;
 		await new Promise((r) => setTimeout(r, 25));
