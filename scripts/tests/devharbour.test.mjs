@@ -166,19 +166,34 @@ function writeSettings(path, args) {
 	for (let i = 0; i < args.length; i++) {
 		const arg = args[i];
 		const key = arg.startsWith('--') ? arg.slice(2) : undefined;
-		if (!key || COMMAND_OPTIONS.has(arg)) rest.push(arg);
-		else if (arg === '--branch' || arg === '--config') rest.push(arg, args[++i]);
-		else if (key === 'instance-name') ((value.instanceName = args[++i]), (changed = true));
-		else if (key === 'restart-policy') ((value.restartPolicy = args[++i]), (changed = true));
-		else if (key === 'clear') (delete value.settings[args[++i]], (changed = true));
-		else if (key === 'env-file') (envFiles ??= []).push(args[++i]);
-		else if (schema[key]?.type === 'boolean') ((value.settings[key] = true), (changed = true));
-		else if (schema[key]?.type === 'integer')
-			((value.settings[key] = Number(args[++i])), (changed = true));
-		else if (schema[key]) ((value.settings[key] = args[++i]), (changed = true));
-		else rest.push(arg);
+		if (!key || COMMAND_OPTIONS.has(arg)) {
+			rest.push(arg);
+			continue;
+		}
+		if (arg === '--branch' || arg === '--config') {
+			rest.push(arg, args[++i]);
+			continue;
+		}
+		if (key === 'env-file') {
+			envFiles = [...(envFiles ?? []), args[++i]];
+			continue;
+		}
+		if (key === 'instance-name') value.instanceName = args[++i];
+		else if (key === 'restart-policy') value.restartPolicy = args[++i];
+		else if (key === 'clear') delete value.settings[args[++i]];
+		else if (schema[key]?.type === 'boolean') value.settings[key] = true;
+		else if (schema[key]?.type === 'integer') value.settings[key] = Number(args[++i]);
+		else if (schema[key]) value.settings[key] = args[++i];
+		else {
+			rest.push(arg);
+			continue;
+		}
+		changed = true;
 	}
-	if (envFiles) ((value.settings['env-file'] = envFiles), (changed = true));
+	if (envFiles) {
+		value.settings['env-file'] = envFiles;
+		changed = true;
+	}
 	if (changed) writeFileSync(path, JSON.stringify(value), { mode: 0o600 });
 	return rest;
 }
