@@ -45,6 +45,26 @@ def select_ports(settings):
             settings['ai-port'] = chosen
 
 
+def refresh_image(cli, config):
+    """Pull the published image of a first start.
+
+    A tag such as `latest` moves. A copy from an earlier installation can be on
+    this host, and the command pulls an image only when it is absent. An old copy
+    has no setup page, so the setup link of the first start then shows the login
+    page. A failed pull is not an error here: the command reports a missing image
+    later, and an existing copy is used with a note.
+    """
+    if config.get('source', {}).get('mode') == 'build':
+        return
+    from devharbour_banner import status
+    image = config['settings'].get('image', cli.DEFAULTS['image'])
+    status('note', 'Pulling ' + image + '. This can take a minute.')
+    if cli.run(['docker', 'pull', '--quiet', image], capture=True, check=False).returncode == 0:
+        status('ok', 'Pulled ' + image)
+    elif cli.run(['docker', 'image', 'inspect', image], capture=True, check=False).returncode == 0:
+        status('note', 'Could not pull ' + image + '. DevHarbour uses the copy on this host, which can be old.')
+
+
 def quickstart(cli, config, args):
     """Fill in a first start without a question.
 
@@ -78,6 +98,8 @@ def quickstart(cli, config, args):
     settings.setdefault('bind-address', '127.0.0.1')
     settings.setdefault('host-name', socket.gethostname())
     settings.setdefault('ai-state-volume', cli.volume_names(config)[2])
+    # The setup link needs the setup page of the current image, not of an old local copy.
+    refresh_image(cli, config)
     if 'password-file' in settings:
         return None
     # Nobody knows this password. The setup link replaces it.
