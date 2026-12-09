@@ -28,7 +28,7 @@
 		"test:e2e": "playwright install && playwright test",
 		"test:settings:production": "node scripts/tests/settings-production.mjs",
 		"test:settings": "node --test scripts/tests/settings.test.mjs scripts/tests/apply.test.mjs",
-		"test:cli": "node --test scripts/tests/devharbour.test.mjs scripts/tests/devharbour-source.test.mjs"
+		"test:cli": "node --test scripts/tests/devharbour.test.mjs scripts/tests/devharbour-source.test.mjs scripts/tests/devharbour-quickstart.test.mjs"
 	},
 	"devDependencies": {
 		"@eslint/compat": "^2.0.4",
