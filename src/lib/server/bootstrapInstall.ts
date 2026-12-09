@@ -84,6 +84,22 @@ async function checkAgent(): Promise<InstallCheck> {
 	return { id: 'agent', label, ok: true, detail: [type, comment].filter(Boolean).join(' · ') };
 }
 
+/**
+ * Report whether `ssh-keygen -F <host>` output holds a host key.
+ * A key line has a host field, a key type (`ssh-...`, `ecdsa-...`, `sk-...`) and the key;
+ * lines that start with `#` are comments. The host field is not compared: it can be hashed, and `ssh-keygen -F` has
+ * already matched the host.
+ */
+export function hasHostKey(output: string): boolean {
+	return output.split('\n').some((line) => {
+		const fields = line.trim().split(/\s+/);
+		if (fields[0].startsWith('#') || fields.length < 3) return false;
+		// A marker such as `@cert-authority` can come before the host field.
+		const type = fields[0].startsWith('@') ? fields[2] : fields[1];
+		return /^(ssh-|ecdsa-|sk-)[a-z0-9@.-]+$/.test(type ?? '');
+	});
+}
+
 async function checkKnownHost(): Promise<InstallCheck> {
 	const label = 'gitlab.com in known_hosts';
 	const user = await probe('ssh-keygen', ['-F', 'gitlab.com']);
@@ -91,7 +107,8 @@ async function checkKnownHost(): Promise<InstallCheck> {
 		user.code === 0
 			? user
 			: await probe('ssh-keygen', ['-F', 'gitlab.com', '-f', '/etc/ssh/ssh_known_hosts']);
-	const ok = system.code === 0 && system.out.includes('gitlab.com');
+	// `ssh-keygen -F` exits 0 only when it finds the host.
+	const ok = system.code === 0 && hasHostKey(system.out);
 	return {
 		id: 'known_hosts',
 		label,
