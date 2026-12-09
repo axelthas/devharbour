@@ -315,7 +315,7 @@ the browser, placed in a repository, or printed in logs.
 The volume also stores OpenCode configuration, credentials, data, state, cache
 and the installed executable. Startup links the OpenCode home and config to the
 mounted volume, following the dev-bootstrap OpenCode feature pattern. The
-registry default is `dashboard_ai`; a named managed instance can use a
+registry default is `devharbour_ai` (`dashboard_ai` where that volume exists); a named managed instance can use a
 separate volume. Isolated test builds allocate a separate AI volume unless
 one is selected explicitly.
 

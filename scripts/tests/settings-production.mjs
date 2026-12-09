@@ -26,6 +26,23 @@ async function openAccess(page) {
 		.getByRole('button', { name: 'Access', exact: true })
 		.click();
 }
+/** Report whether the open picker menu is visible at each of its four corners. */
+async function menuIsComplete(page) {
+	await page.locator('.picker .menu').waitFor();
+	return page.evaluate(() => {
+		const menu = document.querySelector('.picker .menu');
+		const box = menu.getBoundingClientRect();
+		const corners = [
+			[box.left + 3, box.top + 3],
+			[box.right - 3, box.top + 3],
+			[box.left + 3, box.bottom - 3],
+			[box.right - 3, box.bottom - 3]
+		];
+		return (
+			box.height > 60 && corners.every(([x, y]) => menu.contains(document.elementFromPoint(x, y)))
+		);
+	});
+}
 /** Run one self-contained acceptance sequence and clean up only its fixtures. */
 async function main() {
 	const dir = await mkdtemp(join(tmpdir(), 'devharbour-settings-browser-'));
@@ -130,14 +147,28 @@ async function main() {
 		await page.setViewportSize({ width: 1920, height: 1080 });
 		const geometry = await page.evaluate(() => ({
 			layout: document.querySelector('.layout').getBoundingClientRect().width,
-			mirror: document.querySelector('#settings-json-preview').getBoundingClientRect().width
+			preview: document.querySelector('#settings-json-preview')
 		}));
 		assert.ok(geometry.layout > 1300, 'Settings does not fill the main area');
-		assert.ok(geometry.mirror > 350, 'JSON column does not share remaining width');
-		const separator = page.getByRole('separator', { name: 'Resize settings and JSON' });
-		await separator.focus();
-		await page.keyboard.press('ArrowLeft');
-		assert.equal(await separator.getAttribute('aria-valuenow'), '45');
+		assert.equal(geometry.preview, null, 'the config file shows outside its section');
+		const sections = page.getByRole('navigation', { name: 'Settings sections' });
+		// The config file has a section of its own.
+		await sections.getByRole('button', { name: 'Config file', exact: true }).click();
+		await page.getByLabel('Configuration preview').waitFor();
+		assert.ok((await page.getByLabel('Configuration preview').innerText()).includes('"port"'));
+		// The version menus open completely: no panel cuts them off.
+		await sections.getByRole('button', { name: 'Version', exact: true }).click();
+		await page.setViewportSize({ width: 1440, height: 700 });
+		await page.locator('#image-version').click();
+		assert.ok(await menuIsComplete(page), 'the published version menu is cut off');
+		await page.keyboard.press('Escape');
+		await page.locator('#source-mode').selectOption('build');
+		await page.locator('#source-ref').click();
+		assert.ok(await menuIsComplete(page), 'the branch menu is cut off');
+		await page.keyboard.press('Escape');
+		await page.getByRole('button', { name: 'Discard', exact: true }).click();
+		await page.setViewportSize({ width: 1920, height: 1080 });
+		await openAccess(page);
 		const stale = await context.newPage();
 		await stale.goto(origin + '/settings');
 		await openAccess(stale);
@@ -321,7 +352,7 @@ async function main() {
 		);
 		assert.deepEqual(problems, []);
 		console.log(
-			'PASS: production auth/origin checks, Settings in the main area, one pill per setting, keyboard resizing, save/stale editors, live password and host label, redaction, persistent progress and narrow layouts.'
+			'PASS: production auth/origin checks, Settings in the main area, one pill per setting, the config file section, complete version menus, save/stale editors, live password and host label, redaction, persistent progress and narrow layouts.'
 		);
 	} finally {
 		await browser?.close();

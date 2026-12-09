@@ -9,8 +9,9 @@ Isolated checkout builds default to unique `devharbour-local-*` names. Existing
 saved configurations retain their name unless the operator explicitly sets
 `instanceName` to `devharbour` in the configuration file to migrate the legacy
 default. That edit makes no Docker calls. Both default
-names retain `dashboard_data`, `ddash_zsh_data` and `dashboard_ai`; never rename
-or delete those volumes as part of this change. Keep repository/image references,
+names use the volumes `devharbour_data`, `devharbour_history` and `devharbour_ai`. A volume with its
+old name (`dashboard_data`, `ddash_zsh_data`, `dashboard_ai`) stays in use while it
+exists and the new name does not; never copy, rename or delete those volumes. Keep repository/image references,
 configuration keys, storage keys and the MCP server identifier compatible.
 
 A SvelteKit web dashboard for managing and monitoring local Docker containers. Displays devcontainers and sandbox services with their exposed ports, and provides start/stop/restart controls with an integrated terminal.
@@ -115,6 +116,7 @@ npm run test             # deployment + unit + e2e combined
 | `/apps/devharbour/settings`                            | Settings in the desktop main area; `/settings` is the phone page                                  |
 | `/api/tailscale` (GET)                                 | Tailscale readiness checks and every route that the host serves or funnels                        |
 | `/api/settings/source-refs` (GET)                      | Branches and tags of the DevHarbour repository for the local-build dropdown                       |
+| `/api/settings/image-tags` (GET)                       | Published versions of the DevHarbour image for the published-image dropdown                       |
 | `/api/workspaces` (POST)                               | Creates a workspace folder below the workspace root                                               |
 | `/api/workspaces/clone` (POST)                         | Clones a repository by HTTPS or SSH URL into a workspace                                          |
 | `/healthz`                                             | Public production readiness (GET or HEAD)                                                         |

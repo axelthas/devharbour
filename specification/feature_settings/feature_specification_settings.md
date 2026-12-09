@@ -46,6 +46,10 @@ settings separately from the settings that it has applied.
   `/settings` as a page. Desktop requests for `/settings` redirect to the main area.
 - Settings has the sections General, Access, Tailscale, Workspace and SSH,
   Devcontainers, AI and MCP, Version and Config file. `?section=<name>` opens a section.
+- The section menu uses the selection style of the main DevHarbour menu: a tinted
+  pill with a fine outline, no side border.
+- The configuration file shows only in the Config file section, with the changed
+  lines of a draft marked. No other section shows it.
 - Every setting has a label, an explanation of its purpose and exactly one apply
   pill. The explanation and the apply policy come from the shared schema
   (`description` and `x-apply` in `scripts/devharbour.schema.json`). Do not show an
@@ -90,10 +94,13 @@ recreation. A port or origin change can require a new URL.
 
 ### Version
 
-The Version section selects a registry image or a local build. For a local build,
-a dropdown lists the branches and tags of the DevHarbour repository
-(`/api/settings/source-refs`). When the list cannot be read, the field accepts a
-typed ref and shows the reason.
+The Version section selects a registry image or a local build. For a registry
+image, a dropdown lists the published versions of the DevHarbour image
+(`/api/settings/image-tags`), `latest` first, and accepts a typed full image
+reference. For a local build, a dropdown lists the branches and tags of the
+DevHarbour repository (`/api/settings/source-refs`). When a list cannot be read,
+the field accepts a typed value and shows the reason. An open dropdown is never
+cut off by its panel; it scrolls into view.
 
 ### Guided Tailscale
 

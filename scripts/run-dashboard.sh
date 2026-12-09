@@ -34,7 +34,7 @@ Other options:
   --port N                 Host port (default 3000 registry, 3001 build).
   --ai-port N              OpenChamber host port (default 3002); UI password required.
   --ai-state-volume NAME   Reuse AI state after stopping its previous dashboard.
-                           Defaults: dashboard_ai registry, <name>-ai build.
+                           Defaults: devharbour_ai registry, <name>-ai build.
   --bind-address ADDR      Registry only (default 127.0.0.1).
   --origin URL             Exact external HTTP(S) origin.
   --password VALUE         Visible in process lists; prefer file or prompt.
@@ -417,12 +417,23 @@ prepare_checkout() {
   if docker container inspect "$TEST_NAME" >/dev/null 2>&1; then fail "Container already exists: $TEST_NAME"; fi
 }
 
+# Print the volume name to use: the old name only when it exists and the new name does not.
+# Installations before the rename to devharbour_* keep their data this way.
+default_volume() {
+  local new=$1 old=$2
+  if ! docker volume inspect "$new" >/dev/null 2>&1 && docker volume inspect "$old" >/dev/null 2>&1; then
+    printf '%s\n' "$old"
+  else
+    printf '%s\n' "$new"
+  fi
+}
+
 # Preserve argv boundaries and never put the password value in Docker's argument list.
 prepare_arguments() {
   local path
   if [[ "$CREATE_WORKSPACE" == 1 ]]; then mkdir -p -- "$WORKSPACE"; fi
   if [[ -z "$AI_STATE_VOLUME" ]]; then
-    if [[ "$MODE" == build ]]; then AI_STATE_VOLUME="$TEST_NAME-ai"; else AI_STATE_VOLUME=dashboard_ai; fi
+    if [[ "$MODE" == build ]]; then AI_STATE_VOLUME="$TEST_NAME-ai"; else AI_STATE_VOLUME=$(default_volume devharbour_ai dashboard_ai); fi
   fi
   ARGS=()
   for path in "${ENV_FILES[@]}"; do ARGS+=(--env-file "$path"); done
@@ -521,11 +532,14 @@ print_plan() {
 
 # Pull and run attached; keep data/history volumes after Ctrl+C.
 run_registry() {
+  local data history
+  data=$(default_volume devharbour_data dashboard_data)
+  history=$(default_volume devharbour_history ddash_zsh_data)
   docker pull "$IMAGE"
   printf 'Dashboard address: http://%s:%s\n' "$BIND_ADDRESS" "$PORT"
-  echo 'Ctrl+C stops the container; the dashboard_data and ddash_zsh_data volumes persist.'
+  echo "Ctrl+C stops the container; the $data and $history volumes persist."
   exec docker run --rm "${ARGS[@]}" "${PUBLICATION[@]}" \
-    --volume dashboard_data:/data --volume ddash_zsh_data:/dashboard-history \
+    --volume "$data:/data" --volume "$history:/dashboard-history" \
     --name devharbour "$IMAGE" "${HOOK[@]}"
 }
 

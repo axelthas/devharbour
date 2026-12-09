@@ -361,19 +361,49 @@ def normalized(config, directory):
     return settings
 
 
+# Volume names of the default instance, in the order data, shell history, AI state.
+DEFAULT_VOLUMES = ('devharbour_data', 'devharbour_history', 'devharbour_ai')
+# Names that installations before the rename created. They stay in use while they exist.
+LEGACY_VOLUMES = ('dashboard_data', 'ddash_zsh_data', 'dashboard_ai')
+DEFAULT_INSTANCES = {'devharbour', 'devcontainer-dashboard'}
+_VOLUME_EXISTS = {}
+
+
+def volume_exists(name):
+    """Report whether Docker has a volume with this name; an unreachable Docker counts as no."""
+    if name not in _VOLUME_EXISTS:
+        try:
+            _VOLUME_EXISTS[name] = run(['docker', 'volume', 'inspect', name], capture=True, check=False).returncode == 0
+        except CliError:
+            _VOLUME_EXISTS[name] = False
+    return _VOLUME_EXISTS[name]
+
+
+def default_volumes():
+    """Select each default volume: the old name only when it exists and the new name does not."""
+    return tuple(old if not volume_exists(new) and volume_exists(old) else new
+                 for new, old in zip(DEFAULT_VOLUMES, LEGACY_VOLUMES))
+
+
 def resource_names(config):
-    """Keep legacy default volume names and isolate explicitly named extra instances."""
+    """Validate the instance and return its data, history and AI volume names without a Docker query."""
     name = config['instanceName']
     if not isinstance(name, str) or not re.fullmatch(r'[a-z0-9][a-z0-9_.-]{0,79}', name):
         raise CliError('Invalid instanceName')
     if not isinstance(config['restartPolicy'], str) or config['restartPolicy'] not in {'always', 'unless-stopped', 'on-failure', 'no'}:
         raise CliError('Invalid restartPolicy')
-    return ('dashboard_data', 'ddash_zsh_data', 'dashboard_ai') if name in {'devharbour', 'devcontainer-dashboard'} else (name + '-data', name + '-history', name + '-ai')
+    return DEFAULT_VOLUMES if name in DEFAULT_INSTANCES else (name + '-data', name + '-history', name + '-ai')
+
+
+def volume_names(config):
+    """Return the volumes to deploy with: `resource_names`, but a default instance keeps old volumes that exist."""
+    names = resource_names(config)
+    return default_volumes() if config['instanceName'] in DEFAULT_INSTANCES else names
 
 
 def launch_argv(config, settings, owner, fingerprint, config_path=None):
     """Translate typed data to the shared launcher's literal argv grammar."""
-    data, history, ai = resource_names(config)
+    data, history, ai = volume_names(config)
     arguments = ['bash', str(ROOT / 'run-dashboard.sh'), '--non-interactive']
     for key, value in settings.items():
         if key == 'source-checkout':
@@ -503,7 +533,7 @@ def print_summary(config, settings, path):
     for key in ['workspace', 'host-user', 'host-uid', 'host-gid', 'host-home', 'ssh-agent-socket', 'image', 'bind-address', 'port', 'origin']:
         if key in settings:
             print(key + ':', settings[key])
-    print('Volumes:', ', '.join(resource_names(config)[:2] + (settings.get('ai-state-volume', resource_names(config)[2]),)))
+    print('Volumes:', ', '.join(volume_names(config)[:2] + (settings.get('ai-state-volume', volume_names(config)[2]),)))
     print('Enabled:', ', '.join(sorted(key for key in BOOLEANS if settings.get(key))) or 'none')
     if settings.get('tailscale-socket'):
         print('Tailscale: broad host tailscaled control is enabled')
@@ -563,7 +593,7 @@ def manage(args, config, owner):
 
 def validate_volume_use(config, settings, args, container):
     """Refuse other containers' volumes and require explicit retained-data adoption."""
-    volumes = resource_names(config)[:2] + (settings.get('ai-state-volume', resource_names(config)[2]),)
+    volumes = volume_names(config)[:2] + (settings.get('ai-state-volume', volume_names(config)[2]),)
     current_id = container['Id'] if container else None
     attached = {mount.get('Name') for mount in container.get('Mounts', []) if mount.get('Type') == 'volume'} if container else set()
     for volume in volumes:
@@ -606,7 +636,7 @@ def ensure_instance(config, settings, args, owner, fingerprint, applied):
                 print(' Input file content changed:', source, '(values hidden)')
         print('Current mounts:', json.dumps([{k: m.get(k) for k in ['Type', 'Name', 'Source', 'Destination']} for m in container.get('Mounts', [])]))
         if not owned:
-            expected = dict(zip(['/data', '/dashboard-history', '/dashboard-ai'], resource_names(config)[:2] + (settings.get('ai-state-volume', resource_names(config)[2]),)))
+            expected = dict(zip(['/data', '/dashboard-history', '/dashboard-ai'], volume_names(config)[:2] + (settings.get('ai-state-volume', volume_names(config)[2]),)))
             actual = {m['Destination']: m.get('Name') for m in container.get('Mounts', []) if m.get('Type') == 'volume'}
             if any(actual.get(target) != volume for target, volume in expected.items()):
                 raise CliError('Legacy volume mapping does not match desired volumes; adoption refused')

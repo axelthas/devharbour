@@ -8,8 +8,9 @@ New CLI and direct registry launches use the container name `devharbour`.
 Isolated checkout builds default to unique `devharbour-local-*` names. Existing
 saved configurations keep their name until an explicit save-only legacy migration
 that sets `instanceName` to `devharbour` in the configuration file. This does not rename or
-remove a Docker container. Both default names use the existing `dashboard_data`,
-`ddash_zsh_data` and `dashboard_ai` volumes; reusing retained volumes needs the
+remove a Docker container. Both default names use the `devharbour_data`, `devharbour_history` and `devharbour_ai`
+volumes. An installation that has the old volumes `dashboard_data`, `ddash_zsh_data`
+or `dashboard_ai` keeps each old volume while its new name does not exist; reusing retained volumes needs the
 normal adoption review, and volumes attached to another container are refused.
 Repository/image references, configuration keys, saved browser settings and the
 MCP server identifier remain compatible.

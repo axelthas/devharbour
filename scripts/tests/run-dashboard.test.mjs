@@ -210,8 +210,8 @@ test('registry mode: pulls the default image and runs attached with stable volum
 	assert.equal(run.args[run.args.indexOf('--name') + 1], 'devharbour');
 	assert.ok(run.args.includes('--rm'));
 	assert.ok(run.args.includes('127.0.0.1:3000:3000'));
-	assert.ok(run.args.includes('dashboard_data:/data'));
-	assert.ok(run.args.includes('ddash_zsh_data:/dashboard-history'));
+	assert.ok(run.args.includes('devharbour_data:/data'));
+	assert.ok(run.args.includes('devharbour_history:/dashboard-history'));
 	assert.ok(run.args.includes('type=bind,source=/var/run/docker.sock,target=/var/run/docker.sock'));
 	assert.ok(
 		run.args.includes(

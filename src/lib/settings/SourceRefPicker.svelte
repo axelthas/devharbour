@@ -1,18 +1,51 @@
 <script lang="ts">
 	/**
-	 * Select the branch or tag of the DevHarbour repository for a local build.
-	 * The menu lists the refs of the repository, filters them while the operator types,
-	 * and accepts a typed ref (for example a commit) that is not in the list.
+	 * Select what DevHarbour runs: a branch or tag of its repository for a local build
+	 * (`kind="ref"`), or a published version of its image (`kind="image"`).
+	 * The menu lists the choices, filters them while the operator types, and accepts a
+	 * typed value that is not in the list (a commit, or a full image reference).
 	 */
 	import { resolve } from '$app/paths';
-	import { ChevronDown, GitBranch, RefreshCw, Tag } from 'lucide-svelte';
+	import { ChevronDown, GitBranch, Package, RefreshCw, Tag } from 'lucide-svelte';
 
 	interface Props {
 		id: string;
 		value: string;
 		onchange: (ref: string) => void;
+		kind?: 'ref' | 'image';
 	}
-	let { id, value, onchange }: Props = $props();
+	let { id, value, onchange, kind = 'ref' }: Props = $props();
+
+	/** The registry repository of the published DevHarbour image. */
+	const IMAGE_REPOSITORY = 'ghcr.io/axelthas/devharbour';
+	const image = $derived(kind === 'image');
+	/** The button text: only the version for an image of the DevHarbour repository. */
+	const shown = $derived(
+		image && value.startsWith(`${IMAGE_REPOSITORY}:`)
+			? value.slice(IMAGE_REPOSITORY.length + 1)
+			: value
+	);
+	const text = $derived(
+		image
+			? {
+					find: 'Find a version, or type an image reference',
+					label: 'Find a version',
+					list: 'Published versions',
+					again: 'Read the versions again',
+					reading: 'Reading the versions…',
+					none: 'No version matches.',
+					failed: 'The version list could not be read. Type the version.'
+				}
+			: {
+					find: 'Find a branch or tag, or type a commit',
+					label: 'Find a branch or tag',
+					list: 'Branches and tags',
+					again: 'Read the branches again',
+					reading: 'Reading the branches…',
+					none: 'No branch or tag matches.',
+					failed: 'The branch list could not be read. Type the branch or tag.'
+				}
+	);
 
 	let open = $state(false);
 	let query = $state('');
@@ -30,9 +63,8 @@
 	const typed = $derived.by(() => {
 		const name = query.trim();
 		if (!name || branches.includes(name) || tags.includes(name)) return '';
-		return /^[a-zA-Z0-9_./-]+$/.test(name) && !name.startsWith('-') && !name.includes('..')
-			? name
-			: '';
+		const allowed = image ? /^[a-zA-Z0-9_][a-zA-Z0-9_.:/@-]*$/ : /^[a-zA-Z0-9_./-]+$/;
+		return allowed.test(name) && !name.startsWith('-') && !name.includes('..') ? name : '';
 	});
 
 	/** Read the refs from the server. `refresh` asks the repository again. */
@@ -41,19 +73,17 @@
 		error = '';
 		try {
 			const response = await fetch(
-				`${resolve('/api/settings/source-refs')}${refresh ? '?refresh=1' : ''}`,
+				`${resolve(image ? '/api/settings/image-tags' : '/api/settings/source-refs')}${refresh ? '?refresh=1' : ''}`,
 				{ cache: 'no-store' }
 			);
 			const result = await response.json();
 			if (!response.ok) throw new Error(result.message);
-			branches = result.branches;
-			tags = result.tags;
+			// Published versions use the first group; they have no second group.
+			branches = image ? result.tags : result.branches;
+			tags = image ? [] : result.tags;
 			loaded = true;
 		} catch (cause) {
-			error =
-				cause instanceof Error && cause.message
-					? cause.message
-					: 'The branch list could not be read. Type the branch or tag.';
+			error = cause instanceof Error && cause.message ? cause.message : text.failed;
 		} finally {
 			loading = false;
 		}
@@ -64,8 +94,11 @@
 		if (open && !loaded && !loading) void load();
 	}
 
+	/** Report the choice. A bare version becomes an image of the DevHarbour repository. */
 	function select(ref: string) {
-		onchange(ref);
+		onchange(
+			image && /^[a-zA-Z0-9_][a-zA-Z0-9_.-]*$/.test(ref) ? `${IMAGE_REPOSITORY}:${ref}` : ref
+		);
 		open = false;
 		query = '';
 	}
@@ -83,6 +116,10 @@
 	function outside(event: MouseEvent) {
 		if (open && root && !root.contains(event.target as Node)) open = false;
 	}
+	/** Scroll the opened menu into view, so that the scroll area does not cut it off. */
+	function reveal(node: HTMLElement) {
+		node.scrollIntoView({ block: 'nearest' });
+	}
 </script>
 
 <svelte:window onclick={outside} />
@@ -96,47 +133,47 @@
 		aria-expanded={open}
 		onclick={toggle}
 	>
-		<GitBranch size={15} /><span>{value}</span><ChevronDown size={15} />
+		{#if image}<Package size={15} />{:else}<GitBranch size={15} />{/if}<span>{shown}</span
+		><ChevronDown size={15} />
 	</button>
 	{#if open}
-		<div class="menu">
+		<div class="menu" use:reveal>
 			<div class="search">
 				<!-- svelte-ignore a11y_autofocus -->
 				<input
 					type="text"
 					bind:value={query}
-					placeholder="Find a branch or tag, or type a commit"
-					aria-label="Find a branch or tag"
+					placeholder={text.find}
+					aria-label={text.label}
 					autocomplete="off"
 					spellcheck="false"
 					autofocus
 				/>
-				<button
-					type="button"
-					onclick={() => void load(true)}
-					disabled={loading}
-					title="Read the branches again"
-				>
+				<button type="button" onclick={() => void load(true)} disabled={loading} title={text.again}>
 					<span class:spin={loading}><RefreshCw size={14} /></span> Fetch
 				</button>
 			</div>
 			{#if error}<p class="error" role="alert">{error}</p>{/if}
-			<div class="list" role="listbox" aria-label="Branches and tags">
+			<div class="list" role="listbox" aria-label={text.list}>
 				{#if typed}
 					<button type="button" role="option" aria-selected="false" onclick={() => select(typed)}>
 						<span class="ref">Use “{typed}”</span>
 					</button>
 				{/if}
-				{#if shownBranches.length}<p class="group">Branches</p>{/if}
+				{#if shownBranches.length}<p class="group">
+						{image ? 'Published versions' : 'Branches'}
+					</p>{/if}
 				{#each shownBranches as name (name)}
 					<button
 						type="button"
 						role="option"
-						aria-selected={name === value}
-						class:selected={name === value}
+						aria-selected={name === shown}
+						class:selected={name === shown}
 						onclick={() => select(name)}
 					>
-						<GitBranch size={13} /><span class="ref">{name}</span>
+						{#if image}<Package size={13} />{:else}<GitBranch size={13} />{/if}<span class="ref"
+							>{name}</span
+						>
 					</button>
 				{/each}
 				{#if shownTags.length}<p class="group">Tags</p>{/if}
@@ -151,9 +188,9 @@
 						<Tag size={13} /><span class="ref">{name}</span>
 					</button>
 				{/each}
-				{#if loading && !loaded}<p class="empty">Reading the branches…</p>
+				{#if loading && !loaded}<p class="empty">{text.reading}</p>
 				{:else if loaded && !shownBranches.length && !shownTags.length && !typed}<p class="empty">
-						No branch or tag matches.
+						{text.none}
 					</p>{/if}
 			</div>
 		</div>
@@ -246,8 +283,10 @@
 		background: var(--settings-bg);
 		outline: none;
 	}
+	/* The same selection pill as the main menu of DevHarbour. */
 	.list .selected {
-		box-shadow: inset 2px 0 var(--settings-accent);
+		background: #88c0d02e;
+		box-shadow: inset 0 0 0 1px #88c0d059;
 	}
 	.ref {
 		font-family: ui-monospace, monospace;

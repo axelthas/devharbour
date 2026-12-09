@@ -268,9 +268,9 @@ test('first run creates one detached owned instance and verifies application and
 	const calls = f.calls();
 	const launch = calls.find((a) => a[0] === 'run');
 	assert.equal(launch[launch.indexOf('--name') + 1], 'devharbour');
-	assert.ok(launch.includes('dashboard_data:/data'));
-	assert.ok(launch.includes('ddash_zsh_data:/dashboard-history'));
-	assert.ok(launch.includes('type=volume,source=dashboard_ai,target=/dashboard-ai'));
+	assert.ok(launch.includes('devharbour_data:/data'));
+	assert.ok(launch.includes('devharbour_history:/dashboard-history'));
+	assert.ok(launch.includes('type=volume,source=devharbour_ai,target=/dashboard-ai'));
 	assert.ok(launch.includes('--detach'));
 	assert.ok(launch.includes('--restart'));
 	assert.ok(launch.includes('always'));
@@ -722,13 +722,13 @@ test('installer creates a private devcontainer env file once and never overwrite
 	assert.equal(readFileSync(path, 'utf8'), 'CUSTOM=1\n');
 	assert.match(again.stdout, /existing file kept/);
 });
-test('legacy and default names keep their volume names', (t) => {
+test('default instances use devharbour_ volumes and keep old volumes that exist', (t) => {
 	const f = fixture(t);
 	base(f);
 	ok(
 		wizardProbe(
 			f,
-			`expected=('dashboard_data','ddash_zsh_data','dashboard_ai')\nfor name in ('devharbour','devcontainer-dashboard'):\n config['instanceName']=name\n assert c.resource_names(config)==expected\nconfig['instanceName']='separate'\nassert c.resource_names(config)==('separate-data','separate-history','separate-ai')\n`
+			`new=('devharbour_data','devharbour_history','devharbour_ai')\nold=('dashboard_data','ddash_zsh_data','dashboard_ai')\nfor name in ('devharbour','devcontainer-dashboard'):\n config['instanceName']=name\n c._VOLUME_EXISTS.clear(); c._VOLUME_EXISTS.update({v:False for v in new+old})\n assert c.resource_names(config)==new and c.volume_names(config)==new\n c._VOLUME_EXISTS.update({v:True for v in old})\n assert c.resource_names(config)==new and c.volume_names(config)==old\n c._VOLUME_EXISTS['devharbour_data']=True\n assert c.volume_names(config)==('devharbour_data','ddash_zsh_data','dashboard_ai')\nconfig['instanceName']='separate'\nassert c.resource_names(config)==('separate-data','separate-history','separate-ai')\n`
 		)
 	);
 });

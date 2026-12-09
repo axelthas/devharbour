@@ -41,8 +41,7 @@
 		})
 	);
 	const layoutTheme = getContext<{ readonly dark: boolean } | undefined>('devharbour-theme');
-	let jsonShare = $state(40);
-	let splitArea = $state<HTMLDivElement>();
+
 	let dark = $state(true);
 	let busy = $state(false);
 	let error = $state('');
@@ -110,38 +109,10 @@
 
 	onMount(() => {
 		dark = localStorage.getItem('devcontainer-dashboard-theme') !== 'light';
-		const saved = Number(localStorage.getItem('devharbour-settings-json-share'));
-		if (saved >= 25 && saved <= 60) jsonShare = saved;
 	});
 	beforeNavigate(({ cancel }) => {
 		if (anyDirty && !window.confirm('Discard unsaved Settings changes?')) cancel();
 	});
-	/** Resize the settings/JSON columns while keeping both usable. */
-	function resizeSplit(event: PointerEvent) {
-		if (event.button !== 0 || !splitArea) return;
-		event.preventDefault();
-		const rect = splitArea.getBoundingClientRect();
-		const change = (next: PointerEvent) =>
-			setShare((100 * (rect.right - next.clientX)) / (rect.width - 224));
-		const stop = () => {
-			window.removeEventListener('pointermove', change);
-			window.removeEventListener('pointerup', stop);
-			window.removeEventListener('pointercancel', stop);
-		};
-		window.addEventListener('pointermove', change);
-		window.addEventListener('pointerup', stop);
-		window.addEventListener('pointercancel', stop);
-	}
-	/** Persist a bounded layout preference, never configuration values. */
-	function setShare(value: number) {
-		jsonShare = Math.max(25, Math.min(60, value));
-		localStorage.setItem('devharbour-settings-json-share', String(jsonShare));
-	}
-	function splitKeys(event: KeyboardEvent) {
-		if (!['ArrowLeft', 'ArrowRight', 'Home'].includes(event.key)) return;
-		event.preventDefault();
-		setShare(event.key === 'Home' ? 40 : jsonShare + (event.key === 'ArrowLeft' ? 5 : -5));
-	}
 
 	/** Warn for reload/close without persisting sensitive draft input. */
 	function leaving(event: BeforeUnloadEvent) {
@@ -186,7 +157,8 @@
 		if (name.startsWith('tailscale-')) return accessMode === 'tailscale';
 		if (name.startsWith('gateway')) return accessMode === 'custom';
 		if (name === 'ai-port') return accessMode !== 'tailscale';
-		if (name === 'image') return draft?.source?.mode !== 'build';
+		// The Version section shows the image with a version menu, not as a text field.
+		if (name === 'image') return false;
 		if (name === 'gateway-host' || name === 'gateway-ports')
 			return accessMode === 'custom' && Boolean(draft?.settings.gateway);
 		if (name.startsWith('brain-'))
@@ -341,12 +313,7 @@
 			</div>
 		</header>{/if}
 	<SettingsBanner initial={snapshot} showSuccess />
-	<div
-		class="layout"
-		bind:this={splitArea}
-		style:--json-share={`${jsonShare}fr`}
-		style:--fields-share={`${100 - jsonShare}fr`}
-	>
+	<div class="layout">
 		<nav aria-label="Settings sections">
 			{#each SECTIONS as item (item.id)}<button
 					type="button"
@@ -441,6 +408,17 @@
 								>Write-only, referenced by config.json. No password values are returned.</span
 							>
 						</p>
+					</div>
+					<div class="mirror" id="settings-json-preview">
+						<div class="mirror-heading">
+							<span>config.json</span><small>{dirty ? 'Draft' : 'Saved desired state'}</small>
+						</div>
+						<pre
+							aria-label="Configuration preview">{#each json.split('\n') as line, index (index)}<div
+									class:line-changed={!savedLines.has(line)}><span class="line-number"
+										>{index + 1}</span
+									>{line}</div>{/each}</pre>
+						<div class="mirror-footer">No secret values · {changes.length} unsaved settings</div>
 					</div>
 					<details class="panel commands">
 						<summary>Host commands</summary>
@@ -546,6 +524,18 @@ devharbour reset-password</pre>
 												>The branch or tag of the DevHarbour repository to build. The devharbour
 												command resolves it to a commit when it builds.</small
 											>
+										</div>{:else}<div class="special">
+											<label for="image-version">Version <ApplyPill policy="recreate" /></label>
+											<SourceRefPicker
+												id="image-version"
+												kind="image"
+												value={String(draft.settings.image ?? 'ghcr.io/axelthas/devharbour:latest')}
+												onchange={(value) => change('image', value)}
+											/>
+											<small
+												>The published version of the DevHarbour image. <code>latest</code> is the newest
+												release. To use an image of another registry, type its full reference.</small
+											>
 										</div>{/if}
 								{/if}
 								{#each fields.filter(([, field]) => field['x-section'] === section && field['x-web-editable'] !== false) as [name, definition] (name)}
@@ -595,43 +585,8 @@ devharbour reset-password</pre>
 							>
 						</div>{/if}
 				{/if}
-				<div class="mobile-preview">
-					<details class="panel">
-						<summary>Preview config.json</summary>
-						<pre>{json}</pre>
-					</details>
-				</div>
 			{/if}
 		</main>
-		{#if snapshot && draft}
-			<!-- svelte-ignore a11y_no_noninteractive_tabindex, a11y_no_noninteractive_element_interactions -->
-			<div
-				class="splitter"
-				role="separator"
-				tabindex="0"
-				aria-label="Resize settings and JSON"
-				aria-controls="settings-json-preview"
-				aria-orientation="vertical"
-				aria-valuemin={25}
-				aria-valuemax={60}
-				aria-valuenow={Math.round(jsonShare)}
-				onpointerdown={resizeSplit}
-				onkeydown={splitKeys}
-				ondblclick={() => setShare(40)}
-			></div>
-			<aside id="settings-json-preview">
-				<div class="mirror">
-					<div class="mirror-heading">
-						<span>config.json</span><small>{dirty ? 'Draft' : 'Saved desired state'}</small>
-					</div>
-					<pre
-						aria-label="Configuration preview">{#each json.split('\n') as line, index (index)}<div
-								class:line-changed={!savedLines.has(line)}><span class="line-number"
-									>{index + 1}</span
-								>{line}</div>{/each}</pre>
-					<div class="mirror-footer">No secret values · {changes.length} unsaved settings</div>
-				</div>
-			</aside>{/if}
 	</div>
 	{#if dirty}<div class="dock">
 			<strong>{changes.length} unsaved change{changes.length === 1 ? '' : 's'}</strong>
@@ -809,18 +764,33 @@ devharbour reset-password</pre>
 		overflow-x: auto;
 		gap: 0.3rem;
 	}
+	/* The section menu looks like the main menu of DevHarbour. */
 	nav button {
 		white-space: nowrap;
 		display: flex;
 		align-items: center;
 		gap: 0.5rem;
-		padding: 0.55rem 0.8rem;
+		min-height: 2.5rem;
+		padding: 0 0.7rem;
 		text-align: left;
 		border-color: transparent;
+		border-radius: 0.65rem;
+		font-size: 0.875rem;
+		transition:
+			background-color 120ms ease,
+			box-shadow 120ms ease,
+			transform 120ms ease;
+	}
+	nav button:hover {
+		background: #88c0d026;
+	}
+	nav button:active {
+		transform: scale(0.98);
 	}
 	nav .active {
-		background: var(--settings-surface);
-		box-shadow: inset 2px 0 var(--settings-accent);
+		background: #88c0d02e;
+		box-shadow: inset 0 0 0 1px #88c0d059;
+		font-weight: 600;
 	}
 	.dot {
 		width: 0.5rem;
@@ -848,6 +818,10 @@ devharbour reset-password</pre>
 		background: var(--settings-surface);
 		border-radius: 0.55rem;
 		overflow: hidden;
+	}
+	/* A menu of a field can extend below the panel. */
+	.panel.fields {
+		overflow: visible;
 	}
 	.unavailable {
 		padding: 2rem;
@@ -952,13 +926,8 @@ devharbour reset-password</pre>
 	.commands p {
 		margin-top: 1rem;
 	}
-	aside {
-		display: none;
-		min-width: 0;
-	}
 	.mirror {
-		position: sticky;
-		top: 1.5rem;
+		margin-top: 1rem;
 		border: 1px solid var(--settings-edge);
 		border-radius: 0.5rem;
 		background: #2e3440;
@@ -978,7 +947,7 @@ devharbour reset-password</pre>
 	}
 	.mirror pre {
 		overflow: auto;
-		max-height: calc(100dvh - 15rem);
+		max-height: 32rem;
 		padding: 0.8rem 0;
 		line-height: 1.7;
 		color: #a3be8c;
@@ -1067,26 +1036,6 @@ devharbour reset-password</pre>
 		justify-content: flex-end;
 		gap: 0.5rem;
 	}
-	.splitter {
-		display: none;
-	}
-	@media (min-width: 1280px) {
-		.splitter {
-			display: block;
-			cursor: col-resize;
-			touch-action: none;
-			border-left: 1px solid var(--settings-edge);
-			margin-right: 6px;
-		}
-		.splitter:hover,
-		.splitter:focus-visible {
-			border-color: var(--settings-accent);
-			outline: none;
-		}
-		aside {
-			padding-left: 1rem;
-		}
-	}
 	@media (min-width: 760px) {
 		.layout {
 			grid-template-columns: 200px minmax(0, 1fr);
@@ -1119,46 +1068,22 @@ devharbour reset-password</pre>
 		header {
 			flex-shrink: 0;
 		}
-		.mirror {
-			position: static;
-		}
 		.layout {
 			flex: 1;
 			min-height: 0;
 			height: auto;
 			margin: 0;
 			padding-bottom: 1.5rem;
-			main {
-				overflow-y: auto;
-			}
-			aside {
-				height: 100%;
-				min-height: 0;
-			}
-			.mirror {
-				height: 100%;
-				display: grid;
-				grid-template-rows: auto minmax(0, 1fr) auto;
-			}
-			.mirror pre {
-				max-height: none;
-				min-height: 0;
-			}
-			grid-template-columns: 200px minmax(0, var(--fields-share, 60fr)) 8px minmax(
-					0,
-					var(--json-share, 40fr)
-				);
 			gap: 0;
 			main {
+				overflow-y: auto;
 				padding-right: 1.5rem;
 				padding-left: 1.5rem;
 			}
-		}
-		aside {
-			display: block;
-		}
-		.mobile-preview {
-			display: none;
+			/* Without a side column, keep the lines of text at a readable length. */
+			main > * {
+				max-width: 64rem;
+			}
 		}
 	}
 	@media (max-width: 600px) {

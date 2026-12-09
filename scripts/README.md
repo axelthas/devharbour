@@ -19,7 +19,8 @@ The installed `devharbour` command calls it for managed deployment; direct
 launcher usage remains supported as described below.
 
 - Default (registry) mode pulls the selected image and runs it attached as
-  `devharbour`, with the stable `dashboard_data` and `ddash_zsh_data` named volumes.
+  `devharbour`, with the `devharbour_data` and `devharbour_history` named volumes (or the old
+  `dashboard_data` and `ddash_zsh_data` volumes when they exist).
   Ctrl+C stops the container; the volumes persist.
 - `--build` builds this checkout with Docker Buildx, loads the image, creates a
   uniquely named `devharbour-local-*` test instance on host loopback (unless
@@ -333,7 +334,8 @@ Without a configuration file, `devharbour` starts without a question:
 directory, resolves the ref to a commit, and builds the image before it replaces the
 container. The running DevHarbour keeps running during the build. A failed build
 changes nothing. `devharbour use latest` selects the published image again. Settings,
-**Version** offers the same choice with a menu of the branches and tags.
+**Version** offers the same choice with a menu of the published versions and a menu
+of the branches and tags.
 
 #### Host SSH-agent discovery
 
@@ -476,7 +478,9 @@ name, image and mounts, then explicitly use `--adopt --replace`. Its `/data`,
 requested instance exactly. Retained orphan volumes also need explicit adoption;
 use `--adopt` with a terminal approval, or `--adopt --replace` unattended. Volumes
 attached to another container are refused even with adoption. The default instance
-preserves `dashboard_data`, `ddash_zsh_data` and `dashboard_ai`; extra named
+uses `devharbour_data`, `devharbour_history` and `devharbour_ai`. It keeps an old volume
+(`dashboard_data`, `ddash_zsh_data`, `dashboard_ai`) while that volume exists and the
+new name does not; DevHarbour never copies or renames a volume. Extra named
 instances use `<name>-data`, `<name>-history` and `<name>-ai`. An explicit
 `ai-state-volume` retains the existing launcher override.
 
