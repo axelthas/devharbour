@@ -37,6 +37,8 @@ export interface TailscaleCheck {
 export interface TailscaleProbe {
 	/** False when the tailscaled socket does not answer. */
 	reachable: boolean;
+	/** True when DevHarbour could not run the helper to check the socket. */
+	helperUnavailable?: boolean;
 	status?: unknown;
 	prefs?: unknown;
 	serveConfig?: unknown;
@@ -65,6 +67,20 @@ export function evaluateTailscale(
 	probe: TailscaleProbe,
 	hostUser: string
 ): { checks: TailscaleCheck[]; ready: boolean; dnsName: string } {
+	if (probe.helperUnavailable) {
+		return {
+			checks: [
+				{
+					id: 'running',
+					label: 'DevHarbour can check Tailscale on this host',
+					ok: false,
+					detail: 'DevHarbour could not run the Docker check. Verify Tailscale on the host with tailscale status, then select Check again.'
+				}
+			],
+			ready: false,
+			dnsName: ''
+		};
+	}
 	const status = record(probe.status);
 	const self = record(status.Self);
 	const prefs = record(probe.prefs);
@@ -160,11 +176,25 @@ export function parseProbeOutput(output: string): TailscaleProbe {
 	}
 }
 
+/** Resolve the Docker identity of the running dashboard, not the network host. */
+async function probeContainer(env: NodeJS.ProcessEnv): Promise<string> {
+	if (env.LOCAL_SERVICE_DOCK !== '1') return hostname();
+	// In local app mode Docker shares the host hostname. Settings is managed, so
+	// use the same configured Docker name that live Settings operations use.
+	const path = env.DEVHARBOUR_CONFIG;
+	if (!path?.startsWith('/')) throw new Error('Managed DevHarbour configuration is unavailable');
+	const { instanceName } = record(JSON.parse(await readFile(path, 'utf8')));
+	if (typeof instanceName !== 'string' || !/^[a-zA-Z0-9][a-zA-Z0-9_.-]*$/.test(instanceName)) {
+		throw new Error('Managed DevHarbour instance name is invalid');
+	}
+	return instanceName;
+}
+
 /** Read the host socket through a helper container of the image of this DevHarbour. */
-async function probeThroughDocker(): Promise<TailscaleProbe> {
+async function probeThroughDocker(env: NodeJS.ProcessEnv): Promise<TailscaleProbe> {
+	let timer: ReturnType<typeof setTimeout> | undefined;
 	try {
-		// In bridge mode the container host name is the container ID.
-		const self = await docker.getContainer(hostname()).inspect();
+		const self = await docker.getContainer(await probeContainer(env)).inspect();
 		const chunks: Buffer[] = [];
 		const sink = new Writable({
 			write(chunk: Buffer, _encoding, done) {
@@ -189,11 +219,15 @@ async function probeThroughDocker(): Promise<TailscaleProbe> {
 		});
 		await Promise.race([
 			run,
-			new Promise((_, reject) => setTimeout(() => reject(new Error('timeout')), PROBE_TIMEOUT_MS))
+			new Promise((_, reject) => {
+				timer = setTimeout(() => reject(new Error('timeout')), PROBE_TIMEOUT_MS);
+			})
 		]);
 		return parseProbeOutput(Buffer.concat(chunks).toString('utf8'));
 	} catch {
-		return { reachable: false };
+		return { reachable: false, helperUnavailable: true };
+	} finally {
+		clearTimeout(timer);
 	}
 }
 
@@ -212,7 +246,7 @@ export async function tailscaleOverview(
 	env: NodeJS.ProcessEnv = process.env
 ): Promise<TailscaleOverview> {
 	const socket = env.TAILSCALE_SOCKET;
-	const probe = socket ? await probeSocket(socket) : await probeThroughDocker();
+	const probe = socket ? await probeSocket(socket) : await probeThroughDocker(env);
 	const evaluation = evaluateTailscale(probe, env.HOST_USER || userInfo().username);
 	const range = /^(\d+)-(\d+)$/.exec(env.TAILSCALE_SERVE_PORTS ?? '');
 	const dashboard = dashboardServeState();
