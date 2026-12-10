@@ -946,3 +946,21 @@ test('update pulls the newest image and replaces a container that runs an older 
 	ok(f.exec(['update', '--replace']));
 	assert.equal(f.read().settings.image, 'registry.example/team/devharbour:stable');
 });
+
+test('a command that an older installer installed without the sync module still starts', (t) => {
+	const f = fixture(t);
+	base(f);
+	const { command, data } = installed(f);
+	for (const entry of readdirSync(data, { withFileTypes: true }))
+		if (entry.isDirectory())
+			rmSync(join(data, entry.name, 'devharbour_selfupdate.py'), { force: true });
+	const r = spawnSync(command, f.flags, {
+		env: { ...f.env, IMAGE_CLI: imageCommandFiles(f) },
+		encoding: 'utf8',
+		timeout: 20000
+	});
+	ok(r);
+	assert.match(r.stdout, /cannot update the devharbour command from the image/);
+	assert.match(r.stdout, /DevHarbour is running/);
+	assert.ok(!f.calls().some((a) => a[0] === 'create'));
+});

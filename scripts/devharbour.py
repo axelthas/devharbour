@@ -729,8 +729,13 @@ def resume_as_new_command(args, config, settings, update):
     only `update` replaces a container that runs an older image of the same name.
     A failed sync never stops the start: the installed command stays in use.
     """
-    import devharbour_selfupdate
     from devharbour_banner import status
+    try:
+        import devharbour_selfupdate
+    except ImportError:
+        # An installer older than this revision does not install the sync module.
+        status('note', 'This installation cannot update the devharbour command from the image. Run the installer of this version one time.')
+        return
     try:
         runtime = devharbour_selfupdate.sync(ROOT, settings['image'])
     except (devharbour_selfupdate.SyncError, OSError) as error:
@@ -787,8 +792,8 @@ def main(*, apply_guard=None, progress=None, source_cache=None):
             config['settings']['env-file'] = [str(env_default)]
         run(['docker', 'info'], capture=True)
         from devharbour_banner import show, status, short_path
-        import devharbour_selfupdate
-        if not os.environ.get(devharbour_selfupdate.SYNCED):
+        # The variable is set when a synced revision continues a start; see devharbour_selfupdate.
+        if not os.environ.get('DEVHARBOUR_CLI_SYNCED'):
             show(sys.stdout, VERSION)
         status('ok', 'Docker is running and your user can use it')
         pending = None
