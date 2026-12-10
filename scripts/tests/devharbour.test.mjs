@@ -7,6 +7,7 @@ import {
 	existsSync,
 	mkdirSync,
 	mkdtempSync,
+	readdirSync,
 	readFileSync,
 	rmSync,
 	statSync,
@@ -54,6 +55,12 @@ elif a[:2]==['volume','inspect']:
  else: sys.exit(1)
 elif a[:2]==['image','inspect']:
  if os.environ.get('MISSING_IMAGE'): sys.exit(1)
+ if '--format' in a: print(os.environ.get('IMAGE_ID',''))
+elif a[0]=='create':
+ if os.environ.get('IMAGE_CLI'): print('c'*64)
+elif a[0]=='cp':
+ import tarfile
+ with tarfile.open(fileobj=sys.stdout.buffer,mode='w|') as t: t.add(os.environ['IMAGE_CLI'],arcname='scripts')
 elif a[0]=='run':
  if os.environ.get('FAIL_RUN'): sys.exit(2)
  labels={a[i+1].split('=',1)[0]:a[i+1].split('=',1)[1] for i,v in enumerate(a) if v=='--label'}
@@ -65,7 +72,7 @@ elif a[0]=='start':
 elif a[0]=='stop':
  c['State']['Status']='exited'; p.write_text(json.dumps(c))
 elif a[0]=='rm':
- p.unlink()
+ if 'c'*64 not in a: p.unlink()
 elif a[0]=='exec':
  if 'ssh-add' in a: sys.exit(int(os.environ.get('AGENT_STATUS','0')))
  if os.environ.get('FAIL_READY'): sys.exit(1)
@@ -603,7 +610,7 @@ test('default download installation uses a pinned archive without running Git', 
 	const f = fixture(t);
 	const bin = join(f.dir, 'download-bin');
 	const data = join(f.dir, 'download-data');
-	const program = `import io,json,sys,tarfile,urllib.request\nfrom pathlib import Path\nroot=Path(sys.argv[1]); revision='a'*40; archive=io.BytesIO()\nwith tarfile.open(fileobj=archive,mode='w:gz') as t:\n for name in ['devharbour.schema.json','devharbour_schema.py','devharbour_quickstart.py','devharbour_settings.py','devharbour.py','devharbour_source.py','devharbour_env.py','devharbour_banner.py','run-dashboard.sh']:\n  body=(root/'scripts'/name).read_bytes();info=tarfile.TarInfo('devharbour-'+revision+'/scripts/'+name); info.size=len(body);t.addfile(info,io.BytesIO(body))\n defbody=b'not extracted'; info=tarfile.TarInfo('../../escape');info.size=len(defbody);t.addfile(info,io.BytesIO(defbody))\ncalls=[]\ndef fetch(request,**kwargs):\n url=request.full_url if hasattr(request,'full_url') else request;calls.append(url)\n return io.BytesIO(json.dumps({'sha':revision}).encode() if '/commits/' in url else archive.getvalue())\nurllib.request.urlopen=fetch\nsource=(root/'scripts/install-devharbour.sh').read_text().split("<<'PY'\\n",1)[1].rsplit('\\nPY',1)[0]\nsys.argv=['installer','--no-env-file','--bin-dir',sys.argv[2],'--data-dir',sys.argv[3],'--ref','feature/test']\ndefinitions=source.split('\\ntry:\\n    main()',1)[0]\nscope={}\nexec(compile(definitions,'installer','exec'),scope)\n# This test covers archive installation; do not install menu libraries from PyPI.\nscope['python_environment']=lambda args,runtime: Path(sys.executable)\ndef disallow_subprocess(*args,**kwargs):\n raise AssertionError('Default installation must not invoke Git or Docker')\nscope['subprocess'].run=disallow_subprocess\nscope['main']()\nassert calls==['https://api.github.com/repos/axelthas/devharbour/commits/feature%2Ftest', 'https://codeload.github.com/axelthas/devharbour/tar.gz/'+revision]\n`;
+	const program = `import io,json,sys,tarfile,urllib.request\nfrom pathlib import Path\nroot=Path(sys.argv[1]); revision='a'*40; archive=io.BytesIO()\nwith tarfile.open(fileobj=archive,mode='w:gz') as t:\n for name in ['devharbour.schema.json','devharbour_schema.py','devharbour_quickstart.py','devharbour_settings.py','devharbour.py','devharbour_source.py','devharbour_env.py','devharbour_banner.py','devharbour_selfupdate.py','run-dashboard.sh']:\n  body=(root/'scripts'/name).read_bytes();info=tarfile.TarInfo('devharbour-'+revision+'/scripts/'+name); info.size=len(body);t.addfile(info,io.BytesIO(body))\n defbody=b'not extracted'; info=tarfile.TarInfo('../../escape');info.size=len(defbody);t.addfile(info,io.BytesIO(defbody))\ncalls=[]\ndef fetch(request,**kwargs):\n url=request.full_url if hasattr(request,'full_url') else request;calls.append(url)\n return io.BytesIO(json.dumps({'sha':revision}).encode() if '/commits/' in url else archive.getvalue())\nurllib.request.urlopen=fetch\nsource=(root/'scripts/install-devharbour.sh').read_text().split("<<'PY'\\n",1)[1].rsplit('\\nPY',1)[0]\nsys.argv=['installer','--no-env-file','--bin-dir',sys.argv[2],'--data-dir',sys.argv[3],'--ref','feature/test']\ndefinitions=source.split('\\ntry:\\n    main()',1)[0]\nscope={}\nexec(compile(definitions,'installer','exec'),scope)\n# This test covers archive installation; do not install menu libraries from PyPI.\nscope['python_environment']=lambda args,runtime: Path(sys.executable)\ndef disallow_subprocess(*args,**kwargs):\n raise AssertionError('Default installation must not invoke Git or Docker')\nscope['subprocess'].run=disallow_subprocess\nscope['main']()\nassert calls==['https://api.github.com/repos/axelthas/devharbour/commits/feature%2Ftest', 'https://codeload.github.com/axelthas/devharbour/tar.gz/'+revision]\n`;
 	ok(spawnSync('python3', ['-c', program, root, bin, data], { env: f.env, encoding: 'utf8' }));
 	const r = spawnSync(join(bin, 'devharbour'), ['--version'], { env: f.env, encoding: 'utf8' });
 	ok(r);
@@ -823,4 +830,119 @@ test('local app viewing starts by default only on a native Linux Docker daemon',
 	ok(off.exec([], { DOCKER_OSTYPE: 'linux' }));
 	assert.ok(launch(off).includes('LOCAL_SERVICE_DOCK=0'));
 	assert.ok(launch(off).includes('LOCAL_ALLOW_WILDCARD_BINDINGS=0'));
+});
+
+/** Install the command from this checkout and return its paths. */
+function installed(f) {
+	const bin = join(f.dir, 'sync-bin');
+	const data = join(f.dir, 'sync-data');
+	ok(
+		spawnSync(
+			'bash',
+			[installer, '--source', root, '--bin-dir', bin, '--data-dir', data, '--no-env-file'],
+			{ env: f.env, encoding: 'utf8' }
+		)
+	);
+	return { command: join(bin, 'devharbour'), data };
+}
+
+/** Write the command files of an image: this checkout plus one changed file. */
+function imageCommandFiles(f, { withSync = true } = {}) {
+	const image = join(f.dir, 'image-scripts');
+	mkdirSync(image);
+	for (const name of readdirSync(join(root, 'scripts')))
+		if (/^(devharbour[a-z_]*\.py|devharbour\.schema\.json|run-dashboard\.sh)$/.test(name))
+			writeFileSync(join(image, name), readFileSync(join(root, 'scripts', name)));
+	writeFileSync(
+		join(image, 'devharbour_banner.py'),
+		readFileSync(join(image, 'devharbour_banner.py'), 'utf8') + '\n# A newer revision.\n'
+	);
+	writeFileSync(join(image, 'unrelated.sh'), 'echo never installed\n');
+	if (!withSync) rmSync(join(image, 'devharbour_selfupdate.py'));
+	return image;
+}
+
+test('the installed command installs the command files of the selected image and continues', (t) => {
+	const f = fixture(t);
+	base(f);
+	const { command, data } = installed(f);
+	const before = readFileSync(command, 'utf8');
+	const env = { ...f.env, IMAGE_CLI: imageCommandFiles(f) };
+	const options = { env, encoding: 'utf8', timeout: 20000 };
+	const first = spawnSync(command, f.flags, options);
+	ok(first);
+	assert.match(first.stdout, /Updated the devharbour command to the revision of the image/);
+	assert.match(first.stdout, /DevHarbour is running/);
+	assert.notEqual(readFileSync(command, 'utf8'), before);
+	const version = spawnSync(command, ['--version'], options);
+	assert.match(version.stdout, /\(image-[a-f0-9]{20}\)/);
+	const revision = version.stdout.match(/image-[a-f0-9]{20}/)[0];
+	assert.match(
+		readFileSync(join(data, revision, 'devharbour_banner.py'), 'utf8'),
+		/newer revision/
+	);
+	assert.equal(existsSync(join(data, revision, 'unrelated.sh')), false);
+	assert.equal(existsSync(join(data, revision, 'SOURCE.json')), true);
+	// The new revision started the instance once, and no image container stays.
+	assert.equal(f.calls().filter((a) => a[0] === 'run').length, 1);
+	assert.ok(f.calls().some((a) => a[0] === 'rm' && a.includes('c'.repeat(64))));
+	// The next start finds the same files and changes nothing.
+	const second = spawnSync(command, f.flags, options);
+	ok(second);
+	assert.doesNotMatch(second.stdout, /Updated the devharbour command/);
+	assert.match(spawnSync(command, ['--version'], options).stdout, new RegExp(revision));
+});
+
+test('an image without the sync keeps the installed command, and a failed read does not stop the start', (t) => {
+	const f = fixture(t);
+	base(f);
+	const { command } = installed(f);
+	const before = readFileSync(command, 'utf8');
+	const old = { ...f.env, IMAGE_CLI: imageCommandFiles(f, { withSync: false }) };
+	ok(spawnSync(command, f.flags, { env: old, encoding: 'utf8', timeout: 20000 }));
+	assert.equal(readFileSync(command, 'utf8'), before);
+	// Docker returns no container for the read: the start continues with a note.
+	const failed = spawnSync(command, f.flags, { env: f.env, encoding: 'utf8', timeout: 20000 });
+	ok(failed);
+	assert.match(failed.stdout, /command was not updated from the image/);
+	assert.equal(readFileSync(command, 'utf8'), before);
+});
+
+test('a checkout never syncs itself from the image', (t) => {
+	const f = fixture(t);
+	ok(f.exec([...f.identity], { IMAGE_CLI: imageCommandFiles(f) }));
+	assert.ok(!f.calls().some((a) => a[0] === 'create' || a[0] === 'cp'));
+});
+
+test('update pulls the newest image and replaces a container that runs an older one', (t) => {
+	const f = fixture(t);
+	fails(f.exec(['update']), /No saved config/);
+	ok(f.exec([...f.identity, '--image', 'ghcr.io/axelthas/devharbour:v1.0.0']));
+	fails(f.exec(['update', 'v2.0.0']), /update takes no version/);
+	const pulls = () => f.calls().filter((a) => a[0] === 'pull').length;
+	const runs = () => f.calls().filter((a) => a[0] === 'run').length;
+	// A pinned published version moves to latest; the changed setting needs approval.
+	fails(f.exec(['update']), /.*/);
+	ok(f.exec(['update', '--replace']));
+	assert.equal(f.read().settings.image, 'ghcr.io/axelthas/devharbour:latest');
+	assert.ok(pulls() >= 1);
+	assert.equal(runs(), 2);
+	// The same image: update pulls and keeps the container.
+	const pulled = pulls();
+	const same = f.exec(['update']);
+	ok(same);
+	assert.match(same.stdout, /already runs the newest image/);
+	assert.equal(pulls(), pulled + 1);
+	assert.equal(runs(), 2);
+	// A newer image of the same name: update replaces the container after approval.
+	fails(f.exec(['update'], { IMAGE_ID: 'sha256:' + 'b'.repeat(64) }), /.*/);
+	assert.equal(runs(), 2);
+	ok(f.exec(['update', '--replace'], { IMAGE_ID: 'sha256:' + 'b'.repeat(64) }));
+	assert.equal(runs(), 3);
+	// A full reference of another repository stays as it is.
+	const c = f.read();
+	c.settings.image = 'registry.example/team/devharbour:stable';
+	f.save(c);
+	ok(f.exec(['update', '--replace']));
+	assert.equal(f.read().settings.image, 'registry.example/team/devharbour:stable');
 });

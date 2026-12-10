@@ -40,7 +40,7 @@ DEFAULTS = {'socket': '/var/run/docker.sock', 'port': 3000, 'ai-port': 3002,
             'bind-address': '127.0.0.1', 'image': 'ghcr.io/axelthas/devharbour:latest'}
 DEFAULT_WORKSPACE_NAME = 'devharbour-workspaces'
 IMAGE_REPOSITORY = DEFAULTS['image'].rsplit(':', 1)[0]
-COMMANDS = ['run', 'start', 'stop', 'restart', 'status', 'logs', 'open', 'use', 'reset-password']
+COMMANDS = ['run', 'start', 'stop', 'restart', 'status', 'logs', 'open', 'use', 'update', 'reset-password']
 LABEL_OWNER = 'devharbour.config-owner'
 LABEL_FINGERPRINT = 'devharbour.config-fingerprint'
 SETUP_CODE_SECONDS = 86400
@@ -62,7 +62,7 @@ def parser():
     """Build the grammar: lifecycle commands, version selection and approvals. No settings."""
     result = SafeParser(prog='devharbour', description='Control DevHarbour and select its version. Change settings in DevHarbour Settings.', allow_abbrev=False)
     # apply is the internal command of the Settings worker; it is the same as start.
-    result.add_argument('command', nargs='?', default='run', choices=COMMANDS + ['apply'], metavar='{start,stop,restart,status,logs,open,use,reset-password}')
+    result.add_argument('command', nargs='?', default='run', choices=COMMANDS + ['apply'], metavar='{start,stop,restart,status,logs,open,use,update,reset-password}')
     result.add_argument('target', nargs='?', help='With use: a published version, for example latest or v1.4.2')
     installed = (ROOT / 'VERSION').read_text().strip() if (ROOT / 'VERSION').is_file() else 'checkout'
     result.add_argument('--version', action='version', version='DevHarbour ' + VERSION + ' (' + installed + ')')
@@ -198,9 +198,24 @@ def load_config(path):
 
 
 def select_version(config, args):
-    """Apply `use <version>` or `use --branch <ref>` to the configuration."""
+    """Apply `use <version>`, `use --branch <ref>` or `update` to the configuration.
+
+    `update` selects the newest version of the same kind: the `latest` published
+    image, or the newest commit of the selected source ref. A full image reference
+    of another repository stays as it is; `update` pulls it again.
+    """
     from devharbour_source import validate_source
     branch = getattr(args, 'branch', None)
+    if args.command == 'update':
+        if args.target is not None or branch is not None:
+            raise CliError('update takes no version. Select a version with: devharbour use <version>')
+        if config.get('source', {}).get('mode') == 'build':
+            # Without the pinned revision and checkout, the build fetches the ref again.
+            config['source'] = {'mode': 'build', 'ref': config['source'].get('ref', 'main')}
+            validate_source(config['source'])
+        elif str(config['settings'].get('image', '')).startswith(IMAGE_REPOSITORY + ':'):
+            config['settings']['image'] = IMAGE_REPOSITORY + ':latest'
+        return
     if args.command != 'use':
         if args.target is not None or branch is not None:
             raise CliError('A version or --branch belongs to the use command: devharbour use <version>')
@@ -659,7 +674,7 @@ def ensure_instance(config, settings, args, owner, fingerprint, applied):
         owned = labels.get(LABEL_OWNER) == owner
         if not owned and not (args.adopt and args.replace):
             raise CliError('Existing container is not owned by this config. Use a new instance name, or review --adopt --replace')
-        if owned and deployed(container, fingerprint, applied):
+        if owned and deployed(container, fingerprint, applied) and not getattr(args, 'image_changed', False):
             if container['State']['Status'] not in {'running', 'restarting'}:
                 run(['docker', 'start', name])
             return
@@ -697,6 +712,41 @@ def ensure_instance(config, settings, args, owner, fingerprint, applied):
     run(launch_argv(config, settings, owner, fingerprint, config_path=args.config))
 
 
+def image_changed(name, image):
+    """Report whether the container of this instance runs another image than the selected one."""
+    container = inspect(name)
+    selected = run(['docker', 'image', 'inspect', '--format', '{{.Id}}', image], capture=True, check=False)
+    if not container or selected.returncode or not selected.stdout.strip():
+        return False
+    return container.get('Image') != selected.stdout.strip()
+
+
+def resume_as_new_command(args, config, settings, update):
+    """Install the command files of the selected image and continue as that revision.
+
+    The configuration is saved and the image is on this host, so the new revision
+    continues with `start`. A published update continues with `update`, because
+    only `update` replaces a container that runs an older image of the same name.
+    A failed sync never stops the start: the installed command stays in use.
+    """
+    import devharbour_selfupdate
+    from devharbour_banner import status
+    try:
+        runtime = devharbour_selfupdate.sync(ROOT, settings['image'])
+    except (devharbour_selfupdate.SyncError, OSError) as error:
+        status('note', 'The devharbour command was not updated from the image: ' + str(error if isinstance(error, devharbour_selfupdate.SyncError) else error.strerror))
+        return
+    if runtime is None:
+        return
+    status('ok', 'Updated the devharbour command to the revision of the image (' + runtime.name + ')')
+    published = config.get('source', {}).get('mode') != 'build'
+    arguments = ['update' if update and published else 'start', '--config', args.config]
+    for flag in ('non_interactive', 'replace', 'adopt', 'allow_exposure'):
+        if getattr(args, flag):
+            arguments.append('--' + flag.replace('_', '-'))
+    devharbour_selfupdate.resume(runtime, arguments)
+
+
 def main(*, apply_guard=None, progress=None, source_cache=None):
     """Apply desired state; optional worker guard runs inside the shared CLI lock."""
     args = parser().parse_args()
@@ -706,12 +756,15 @@ def main(*, apply_guard=None, progress=None, source_cache=None):
         raise CliError('DevHarbour CLI requires Linux and Python 3.9+')
     path = Path(os.path.abspath(args.config))
     owner = hashlib.sha256(str(path).encode()).hexdigest()
+    update = args.command == 'update'
     with config_lock(path):
         old, config = load_config(path)
         select_version(config, args)
+        if update and old is None:
+            raise CliError('No saved config; run devharbour first')
         if args.rebuild and config.get('source', {}).get('mode') != 'build':
             raise CliError('--rebuild requires a local build; select one with devharbour use --branch <ref>')
-        if args.command == 'use':
+        if args.command in {'use', 'update'}:
             args.command = 'run'
         elif args.command == 'restart' and old is not None and pending_changes(config, path, owner):
             # Saved settings wait for recreation: restart applies them.
@@ -734,7 +787,9 @@ def main(*, apply_guard=None, progress=None, source_cache=None):
             config['settings']['env-file'] = [str(env_default)]
         run(['docker', 'info'], capture=True)
         from devharbour_banner import show, status, short_path
-        show(sys.stdout, VERSION)
+        import devharbour_selfupdate
+        if not os.environ.get(devharbour_selfupdate.SYNCED):
+            show(sys.stdout, VERSION)
         status('ok', 'Docker is running and your user can use it')
         pending = None
         if old is None and not REQUIRED <= config['settings'].keys():
@@ -789,12 +844,19 @@ def main(*, apply_guard=None, progress=None, source_cache=None):
             atomic_json(path, config)
             status('ok', 'Built DevHarbour from ' + str(config['source'].get('ref', revision)) + ' (' + str(revision)[:12] + ')')
         if config.get('source', {}).get('mode') != 'build':
-            if run(['docker', 'image', 'inspect', settings['image']], capture=True, check=False).returncode:
+            if update or run(['docker', 'image', 'inspect', settings['image']], capture=True, check=False).returncode:
                 status('note', 'Pulling ' + settings['image'] + '. This can take a minute.')
                 run(['docker', 'pull', '--quiet', settings['image']], capture=True)
                 status('ok', 'Pulled ' + settings['image'])
             else:
                 status('ok', 'Image ' + settings['image'] + ' is on this host')
+        if apply_guard is None:
+            resume_as_new_command(args, config, settings, update)
+        if update:
+            # A newer image of the same name does not change the fingerprint.
+            args.image_changed = image_changed(config['instanceName'], settings['image'])
+            if not args.image_changed:
+                status('ok', 'DevHarbour already runs the newest image')
         fingerprint = desired_fingerprint(config, settings)
         state_path = path.with_name(path.name + '.state.json')
         applied = read_json(state_path) if state_path.exists() or state_path.is_symlink() else None
@@ -822,7 +884,7 @@ def main(*, apply_guard=None, progress=None, source_cache=None):
             marker.unlink()
         else:
             status('next', 'Open  ' + address)
-        status('hint', 'Commands: devharbour stop | restart | status | logs | open | use <version> | reset-password')
+        status('hint', 'Commands: devharbour stop | restart | status | logs | open | update | use <version> | reset-password')
 
 
 if __name__ == '__main__':

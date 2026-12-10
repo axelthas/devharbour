@@ -158,20 +158,28 @@ reviews and applies them. Direct launcher deployments do not have managed Settin
 The `devharbour` command controls DevHarbour and selects its version. It has no
 setting options.
 
-| Command                         | What it does                                            |
-| ------------------------------- | ------------------------------------------------------- |
-| `devharbour`                    | Start DevHarbour and print its address.                 |
-| `devharbour stop`               | Stop DevHarbour. Devcontainers keep running.            |
-| `devharbour restart`            | Restart DevHarbour and apply saved settings.            |
-| `devharbour status`             | Show the state and whether saved settings are applied.  |
-| `devharbour logs`               | Show the logs.                                          |
-| `devharbour open`               | Open the last successfully applied address.             |
-| `devharbour use <version>`      | Run a published image version, for example `latest`.    |
-| `devharbour use --branch <ref>` | Build and run a source branch, tag or commit.           |
-| `devharbour reset-password`     | Print a new one-time link that sets the login password. |
+| Command                         | What it does                                              |
+| ------------------------------- | --------------------------------------------------------- |
+| `devharbour`                    | Start DevHarbour and print its address.                   |
+| `devharbour stop`               | Stop DevHarbour. Devcontainers keep running.              |
+| `devharbour restart`            | Restart DevHarbour and apply saved settings.              |
+| `devharbour status`             | Show the state and whether saved settings are applied.    |
+| `devharbour logs`               | Show the logs.                                            |
+| `devharbour open`               | Open the last successfully applied address.               |
+| `devharbour update`             | Update DevHarbour and this command to the newest version. |
+| `devharbour use <version>`      | Run a published image version, for example `latest`.      |
+| `devharbour use --branch <ref>` | Build and run a source branch, tag or commit.             |
+| `devharbour reset-password`     | Print a new one-time link that sets the login password.   |
 
-Run the installer again to update the command. It preserves your configuration and
-data. It does not update the running Docker image. See the
+Run `devharbour update` to update DevHarbour. It pulls the newest image, or builds
+the newest commit of a selected source branch, and replaces the container after
+your approval. Volumes and configuration stay.
+
+The `devharbour` command updates itself from the selected image. Each image
+carries the files of the command. On `start`, `use` and `update`, the command
+installs the files of the selected image and continues as that revision, so the
+command and the image always match. You do not run the installer again. A command
+that was installed before this function needs the installer one more time. See the
 [command reference](scripts/README.md#installed-devharbour-cli) for approvals,
 private files, and upgrades from Devcontainer Dashboard.
 
