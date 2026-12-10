@@ -222,9 +222,14 @@ function base(f) {
 test('help and version require neither config nor Docker', (t) => {
 	const f = fixture(t);
 	ok(f.exec(['--help'], { PATH: '/usr/bin:/bin' }));
-	ok(f.exec(['--version']));
+	const version = f.exec(['--version'], { PATH: '/usr/bin:/bin' });
+	ok(version);
+	assert.match(version.stdout, /^DevHarbour latest/);
 	assert.equal(existsSync(f.config), false);
 	assert.deepEqual(f.calls(), []);
+	// With Docker, --version only reads the labels of the image.
+	ok(f.exec(['--version']));
+	assert.ok(f.calls().every((a) => a[0] === 'image' && a[1] === 'inspect'));
 });
 for (const [name, change] of [
 	['unknown key', (c) => (c.settings.typo = true)],
@@ -876,7 +881,7 @@ test('the installed command installs the command files of the selected image and
 	assert.match(first.stdout, /DevHarbour is running/);
 	assert.notEqual(readFileSync(command, 'utf8'), before);
 	const version = spawnSync(command, ['--version'], options);
-	assert.match(version.stdout, /\(image-[a-f0-9]{20}\)/);
+	assert.match(version.stdout, /Command revision: image-[a-f0-9]{20}\n/);
 	const revision = version.stdout.match(/image-[a-f0-9]{20}/)[0];
 	assert.match(
 		readFileSync(join(data, revision, 'devharbour_banner.py'), 'utf8'),
@@ -977,6 +982,9 @@ test('the banner states the version and commit of the selected published image',
 	ok(r);
 	assert.match(r.stdout, /Your harbour for devcontainers {3}latest 2\.0\.0 \(0aa5eafeafed\)/);
 	// Without labels only the tag is known.
+	const version = f.exec(['--version'], { IMAGE_LABELS: JSON.stringify(labels) });
+	ok(version);
+	assert.match(version.stdout, /^DevHarbour latest 2\.0\.0 \(0aa5eafeafed\)\nCommand revision: /);
 	const plain = f.exec([]);
 	ok(plain);
 	assert.match(plain.stdout, /Your harbour for devcontainers {3}latest\n/);

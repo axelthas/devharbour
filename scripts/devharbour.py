@@ -24,7 +24,6 @@ import sys
 import tempfile
 import time
 
-VERSION = '0.1.0'
 ROOT = Path(__file__).resolve().parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
@@ -60,10 +59,11 @@ class SafeParser(argparse.ArgumentParser):
 
 def image_labels(image):
     """Read the labels of a local image; an absent image or an unreadable answer gives none."""
-    result = run(['docker', 'image', 'inspect', '--format', '{{json .Config.Labels}}', image], capture=True, check=False)
     try:
+        result = run(['docker', 'image', 'inspect', '--format', '{{json .Config.Labels}}', image], capture=True, check=False)
         labels = json.loads(result.stdout) if result.returncode == 0 else None
-    except ValueError:
+    except (CliError, ValueError):
+        # Docker is absent or the answer is not JSON.
         labels = None
     return labels if isinstance(labels, dict) else {}
 
@@ -93,14 +93,28 @@ def version_label(config):
     return name + (' (' + revision + ')' if revision else '')
 
 
+def print_version(config_path):
+    """Print the banner version text and the revision of this command.
+
+    The command needs no configuration and no Docker: without a readable
+    configuration it describes the default image.
+    """
+    try:
+        config = load_config(Path(os.path.abspath(config_path)))[1]
+    except (CliError, OSError, ValueError):
+        config = {'settings': {}}
+    installed = (ROOT / 'VERSION').read_text().strip() if (ROOT / 'VERSION').is_file() else 'checkout'
+    print('DevHarbour ' + version_label(config))
+    print('Command revision: ' + installed)
+
+
 def parser():
     """Build the grammar: lifecycle commands, version selection and approvals. No settings."""
     result = SafeParser(prog='devharbour', description='Control DevHarbour and select its version. Change settings in DevHarbour Settings.', allow_abbrev=False)
     # apply is the internal command of the Settings worker; it is the same as start.
     result.add_argument('command', nargs='?', default='run', choices=COMMANDS + ['apply'], metavar='{start,stop,restart,status,logs,open,use,update,reset-password}')
     result.add_argument('target', nargs='?', help='With use: a published version, for example latest or v1.4.2')
-    installed = (ROOT / 'VERSION').read_text().strip() if (ROOT / 'VERSION').is_file() else 'checkout'
-    result.add_argument('--version', action='version', version='DevHarbour ' + VERSION + ' (' + installed + ')')
+    result.add_argument('--version', action='store_true', help='Show the selected DevHarbour version and the revision of this command')
     result.add_argument('--config', default=str(Path(os.environ.get('XDG_CONFIG_HOME', str(Path.home() / '.config'))) / 'devharbour/config.json'), help='Configuration file of this instance')
     result.add_argument('--branch', default=argparse.SUPPRESS, metavar='REF', help='With use: build and run a source branch, tag or commit')
     result.add_argument('--rebuild', action='store_true', help='Build the selected source again')
@@ -790,6 +804,9 @@ def resume_as_new_command(args, config, settings, update):
 def main(*, apply_guard=None, progress=None, source_cache=None):
     """Apply desired state; optional worker guard runs inside the shared CLI lock."""
     args = parser().parse_args()
+    if args.version:
+        print_version(args.config)
+        return
     if args.command in {'start', 'apply'}:
         args.command = 'run'
     if sys.platform != 'linux' or sys.version_info < (3, 9):
