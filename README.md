@@ -80,10 +80,14 @@ launch behavior. Phone controls are unchanged.
 
 **Local app viewing** is on by default when DevHarbour listens on `127.0.0.1`
 without a proxy origin, the path gateway or Tailscale. With Tailscale access,
-**Allow services on all interfaces** is on by default. Turn either setting off in
+**Allow services on all interfaces** is on by default. Local app viewing has its
+own **Allow services on all interfaces** setting in **Access**, also on by
+default: DevHarbour then opens a service that Docker publishes on `0.0.0.0`,
+and connects to it on loopback. The original port of that service stays
+reachable on the network of the host. Turn any of these settings off in
 Settings; an explicit off stays off. For local app viewing, open the
 printed loopback address from a browser on the Docker host. The app must publish
-its port on IPv4 loopback. The dashboard stays on HTTP and serves each app on a
+its port on IPv4 loopback or, with the setting above, on all interfaces. The dashboard stays on HTTP and serves each app on a
 separate `.localhost` hostname. The browser must support partitioned cookies on
 HTTP localhost subdomains (verified in Chromium). Do not use this mode with
 Tailscale, a reverse proxy, or a non-loopback bind address.

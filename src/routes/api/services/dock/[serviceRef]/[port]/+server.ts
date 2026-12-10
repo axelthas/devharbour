@@ -35,10 +35,14 @@ export const GET: RequestHandler = async ({ url, params, request }) => {
 				frame
 			);
 			return frame ? dockFrameResponse(target) : response({ target: `${url.pathname}?frame=1` });
-		} catch {
+		} catch (error) {
+			// Name the setting when only the all-interfaces policy refuses the service.
+			const code = error && typeof error === 'object' && 'code' in error ? error.code : undefined;
 			return response({
 				reason:
-					'Local app viewing needs an available loopback-published service. Open it in a new tab instead.'
+					code === 'wildcard-binding-disabled'
+						? 'This service is published on all interfaces. Turn on Allow services on all interfaces in Settings, Access, or open it in a new tab.'
+						: 'Local app viewing needs an available service that is published on loopback or on all interfaces. Open it in a new tab instead.'
 			});
 		}
 	}

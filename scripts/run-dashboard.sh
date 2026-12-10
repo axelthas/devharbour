@@ -53,6 +53,9 @@ Other options:
   --no-create-workspace    Skip local workspace creation.
   --non-interactive        Disable prompts; password input required.
   --local-service-dock     Isolated HTTP app hosts on Linux loopback (host networking).
+  --local-allow-wildcard-bindings
+                           Open all-interface service bindings in the local dock.
+                           Requires --local-service-dock; original exposure stays.
   --gateway                Enable existing path service gateway.
   --gateway-host HOST      Path gateway upstream host.
   --gateway-ports SPEC     Shared service policy (port:http|https|off,...).
@@ -100,6 +103,7 @@ parse_arguments() {
   IMAGE='' PLATFORM='' TEST_NAME='' HEALTH_TIMEOUT=''
   TAILSCALE_SOCKET='' TAILSCALE_PORTS='' TAILSCALE_GATEWAY_PORT=''
   TAILSCALE_ALLOW_WILDCARD_BINDINGS=0 LOCAL_SERVICE_DOCK=0 VSCODE_DEV=0
+  LOCAL_ALLOW_WILDCARD_BINDINGS=0
   while (( $# )); do
     case "$1" in
       --help|-h) SHOW_HELP=1; return ;;
@@ -155,6 +159,7 @@ parse_arguments() {
       --non-interactive) NON_INTERACTIVE=1; shift ;;
       --gateway) GATEWAY=1; shift ;;
       --local-service-dock) LOCAL_SERVICE_DOCK=1; shift ;;
+      --local-allow-wildcard-bindings) LOCAL_ALLOW_WILDCARD_BINDINGS=1; shift ;;
       --vscode-dev) VSCODE_DEV=1; shift ;;
       --tailscale-allow-wildcard-bindings) TAILSCALE_ALLOW_WILDCARD_BINDINGS=1; shift ;;
       --build) MODE=build; shift ;;
@@ -346,6 +351,8 @@ validate_options() {
     [[ -z "$TAILSCALE_PORTS" && -z "$TAILSCALE_GATEWAY_PORT" && "$TAILSCALE_ALLOW_WILDCARD_BINDINGS" == 0 ]] ||
       fail 'Tailscale port and binding flags require --tailscale-socket'
   fi
+  [[ "$LOCAL_ALLOW_WILDCARD_BINDINGS" == 0 || "$LOCAL_SERVICE_DOCK" == 1 ]] ||
+    fail '--local-allow-wildcard-bindings requires --local-service-dock'
   if [[ "$LOCAL_SERVICE_DOCK" == 1 ]]; then
     [[ "$(uname -s)" == Linux ]] || fail 'Local service dock requires a Linux Docker host'
     [[ "${BIND_ADDRESS:-127.0.0.1}" == 127.0.0.1 && -z "$ORIGIN" && -z "$TAILSCALE_SOCKET" && "$GATEWAY" == 0 && -z "$GATEWAY_HOST" ]] ||
@@ -452,6 +459,7 @@ prepare_arguments() {
   # Docker applies explicit --env entries after env files, preserving launcher inputs.
   ARGS+=(--env DASHBOARD_PASSWORD --env HOST_USER --env HOST_UID --env HOST_GID --env HOST_HOME
     --env "LOCAL_SERVICE_DOCK=$LOCAL_SERVICE_DOCK"
+    --env "LOCAL_ALLOW_WILDCARD_BINDINGS=$LOCAL_ALLOW_WILDCARD_BINDINGS"
     --env "TAILSCALE_ALLOW_WILDCARD_BINDINGS=$TAILSCALE_ALLOW_WILDCARD_BINDINGS"
     --env "WORKSPACE_ROOT=$WORKSPACE" --env "HOST_HOSTNAME=$HOST_NAME"
     --env AI_ENABLED=1 --env "AI_PUBLIC_PORT=$AI_PORT"

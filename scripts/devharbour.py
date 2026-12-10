@@ -346,13 +346,17 @@ def mode_defaults(settings):
     """Name the settings that are on by default in the access mode of these settings.
 
     Tailscale access allows services on all interfaces. Plain local access on 127.0.0.1,
-    without a proxy origin or the path gateway, uses local app viewing. The Settings page
+    without a proxy origin or the path gateway, uses local app viewing, and local app
+    viewing allows services on all interfaces unless it is off. The Settings page
     shows the same rule: see src/lib/settings/modeDefaults.ts.
     """
     if settings.get('tailscale-socket'):
         return ['tailscale-allow-wildcard-bindings']
     local = settings.get('bind-address') == '127.0.0.1' and not any(settings.get(key) for key in ('origin', 'gateway', 'gateway-host'))
-    return ['local-service-dock'] if local else []
+    if not local:
+        return []
+    dock_off = settings.get('local-service-dock') is False
+    return ['local-service-dock'] + ([] if dock_off else ['local-allow-wildcard-bindings'])
 
 
 def normalized(config, directory):
@@ -435,6 +439,9 @@ def launch_argv(config, settings, owner, fingerprint, config_path=None):
     skip_dock = default_dock_unsupported(config, settings)
     for key, value in settings.items():
         if key == 'source-checkout' or (key == 'local-service-dock' and skip_dock):
+            continue
+        # The implied all-interfaces default applies only where local app viewing runs.
+        if key == 'local-allow-wildcard-bindings' and key not in config['settings'] and (skip_dock or not settings.get('local-service-dock')):
             continue
         if key in BOOLEANS:
             if value:

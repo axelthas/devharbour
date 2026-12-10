@@ -183,6 +183,18 @@ async function main() {
 		const dock = page.locator('.field', { has: page.locator('#setting-local-service-dock') });
 		assert.ok(await page.locator('#setting-local-service-dock').isChecked());
 		assert.match(await dock.innerText(), /Local app viewing[\s\S]*Default:\s*true/);
+		const localWide = page.locator('#setting-local-allow-wildcard-bindings');
+		assert.ok(await localWide.isChecked());
+		assert.match(
+			await page.locator('.field', { has: localWide }).innerText(),
+			/Allow services on all interfaces[\s\S]*Default:\s*true/
+		);
+		// With local app viewing off, the all-interfaces setting does not apply.
+		await page
+			.locator('label.switch', { has: page.locator('#setting-local-service-dock') })
+			.click();
+		await localWide.waitFor({ state: 'detached' });
+		await page.getByRole('button', { name: 'Discard', exact: true }).click();
 		// Tailscale access: services on all interfaces is on by default.
 		await page.locator('#access-mode').selectOption('tailscale');
 		await sectionsNav.getByRole('button', { name: 'Tailscale', exact: true }).click();

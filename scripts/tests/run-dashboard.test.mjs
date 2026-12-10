@@ -846,7 +846,15 @@ test('local service dock uses host networking on loopback without Docker port pu
 	const { args } = runCall(local);
 	assert.equal(args[args.indexOf('--network') + 1], 'host');
 	assert.ok(args.includes('LOCAL_SERVICE_DOCK=1'));
+	assert.ok(args.includes('LOCAL_ALLOW_WILDCARD_BINDINGS=0'));
 	assert.ok(args.includes('PORT=4321'));
+	const wide = registry(f, ['--local-service-dock', '--local-allow-wildcard-bindings']);
+	assert.equal(wide.status, 0, wide.stderr);
+	assert.ok(runCall(wide).args.includes('LOCAL_ALLOW_WILDCARD_BINDINGS=1'));
+	const alone = registry(f, ['--local-allow-wildcard-bindings']);
+	assert.notEqual(alone.status, 0);
+	assert.match(alone.stderr, /requires --local-service-dock/);
+	assert.deepEqual(alone.calls, []);
 	assert.ok(!args.includes('--publish'));
 	for (const flags of [
 		['--bind-address', '0.0.0.0'],

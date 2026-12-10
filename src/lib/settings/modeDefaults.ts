@@ -14,7 +14,11 @@ export function modeDefaults(settings: Record<string, SettingValue | undefined>)
 		!settings.origin &&
 		!settings.gateway &&
 		!settings['gateway-host'];
-	return local ? ['local-service-dock'] : [];
+	if (!local) return [];
+	// Local app viewing allows services on all interfaces unless it is off.
+	return settings['local-service-dock'] === false
+		? ['local-service-dock']
+		: ['local-service-dock', 'local-allow-wildcard-bindings'];
 }
 
 /** Return the definition with the default that applies in the access mode of the draft. */

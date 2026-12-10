@@ -3,8 +3,10 @@ import { modeDefaults, withModeDefault } from './modeDefaults';
 
 describe('modeDefaults', () => {
 	it('turns local app viewing on for plain local access', () => {
-		expect(modeDefaults({})).toEqual(['local-service-dock']);
-		expect(modeDefaults({ 'bind-address': '127.0.0.1' })).toEqual(['local-service-dock']);
+		const both = ['local-service-dock', 'local-allow-wildcard-bindings'];
+		expect(modeDefaults({})).toEqual(both);
+		expect(modeDefaults({ 'bind-address': '127.0.0.1' })).toEqual(both);
+		expect(modeDefaults({ 'local-service-dock': false })).toEqual(['local-service-dock']);
 	});
 
 	it('turns services on all interfaces on for Tailscale access', () => {

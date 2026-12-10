@@ -85,7 +85,10 @@ are simulated. The requirements below govern production behavior.
   approved container service. Do not enable the mode behind a reverse proxy or
   with Tailscale. Remote service frames continue to require isolated HTTPS.
 - Serve each app from its own origin root. Require a live Docker container and
-  an approved, unambiguous IPv4-loopback publication. Recheck the binding for
+  an approved, unambiguous IPv4-loopback publication. With **Allow services on
+  all interfaces** (on by default with local app viewing), accept an
+  all-interface publication also, and connect to it on loopback. Do not claim
+  that DevHarbour closes the original port. Recheck the binding for
   HTTP and WebSocket requests. Reject a changed binding rather than using the
   old app session for a different target.
 - An authenticated frame exchanges a short-lived, single-use handoff for a

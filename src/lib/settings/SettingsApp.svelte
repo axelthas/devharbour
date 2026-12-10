@@ -176,6 +176,9 @@
 	/** Hide controls that cannot affect the selected access or listener mode. */
 	function visible(name: string): boolean {
 		if (name === 'bind-address') return accessMode === 'custom';
+		if (name === 'local-service-dock') return accessMode === 'local';
+		if (name === 'local-allow-wildcard-bindings')
+			return accessMode === 'local' && draft?.settings['local-service-dock'] !== false;
 		if (name === 'origin') return accessMode !== 'local';
 		if (name.startsWith('tailscale-')) return accessMode === 'tailscale';
 		if (name.startsWith('gateway')) return accessMode === 'custom';
@@ -203,6 +206,8 @@
 			'tailscale-ports',
 			'tailscale-gateway-port',
 			'tailscale-allow-wildcard-bindings',
+			'local-service-dock',
+			'local-allow-wildcard-bindings',
 			'brain-funnel',
 			'brain-funnel-port',
 			'origin'

@@ -135,6 +135,14 @@
 					"x-apply": "recreate",
 					"default": false
 				},
+				"local-allow-wildcard-bindings": {
+					"type": "boolean",
+					"title": "Allow services on all interfaces",
+					"description": "Lets local app viewing open a service that Docker publishes on every network interface. DevHarbour connects to it on loopback. The original port of that service stays reachable on the network of the host. On by default with local app viewing.",
+					"x-section": "access",
+					"x-apply": "recreate",
+					"default": false
+				},
 				"vscode-dev": {
 					"type": "boolean",
 					"title": "vscode.dev",

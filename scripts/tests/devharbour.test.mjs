@@ -781,16 +781,24 @@ test('access mode selects the default of local app viewing and of services on al
 	const socket = '/var/run/tailscale/tailscaled.sock';
 	const local = normalizedSettings({});
 	assert.equal(local['local-service-dock'], true);
+	assert.equal(local['local-allow-wildcard-bindings'], true);
 	assert.equal(local['tailscale-allow-wildcard-bindings'], undefined);
 	const tailscale = normalizedSettings({ 'tailscale-socket': socket });
 	assert.equal(tailscale['tailscale-allow-wildcard-bindings'], true);
 	assert.equal(tailscale['local-service-dock'], undefined);
+	assert.equal(tailscale['local-allow-wildcard-bindings'], undefined);
 	for (const other of [
 		{ origin: 'https://dev.example' },
 		{ gateway: true },
 		{ 'bind-address': '0.0.0.0' }
 	])
 		assert.equal(normalizedSettings(other)['local-service-dock'], undefined);
+	// Without local app viewing there is no all-interfaces default.
+	const dockOff = normalizedSettings({ 'local-service-dock': false });
+	assert.equal(dockOff['local-allow-wildcard-bindings'], undefined);
+	const narrow = normalizedSettings({ 'local-allow-wildcard-bindings': false });
+	assert.equal(narrow['local-allow-wildcard-bindings'], false);
+	assert.equal(narrow['local-service-dock'], true);
 	// An explicit false stays false.
 	assert.equal(normalizedSettings({ 'local-service-dock': false })['local-service-dock'], false);
 	const explicit = { 'tailscale-socket': socket, 'tailscale-allow-wildcard-bindings': false };
@@ -802,9 +810,11 @@ test('local app viewing starts by default only on a native Linux Docker daemon',
 	const linux = fixture(t);
 	ok(linux.exec([...linux.identity], { DOCKER_OSTYPE: 'linux' }));
 	assert.ok(launch(linux).includes('LOCAL_SERVICE_DOCK=1'));
+	assert.ok(launch(linux).includes('LOCAL_ALLOW_WILDCARD_BINDINGS=1'));
 	const other = fixture(t);
 	ok(other.exec([...other.identity]));
 	assert.ok(launch(other).includes('LOCAL_SERVICE_DOCK=0'));
+	assert.ok(launch(other).includes('LOCAL_ALLOW_WILDCARD_BINDINGS=0'));
 	const off = fixture(t);
 	base(off);
 	const config = off.read();
@@ -812,4 +822,5 @@ test('local app viewing starts by default only on a native Linux Docker daemon',
 	off.save(config);
 	ok(off.exec([], { DOCKER_OSTYPE: 'linux' }));
 	assert.ok(launch(off).includes('LOCAL_SERVICE_DOCK=0'));
+	assert.ok(launch(off).includes('LOCAL_ALLOW_WILDCARD_BINDINGS=0'));
 });

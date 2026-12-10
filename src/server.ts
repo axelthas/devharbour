@@ -82,7 +82,12 @@ const localDock = localDockEnabled
 					await readDockPromotions().catch(() => new Set<string>())
 				);
 				if (protocol !== 'http' && protocol !== 'https') throw new Error('Port is not enabled.');
-				return { id: info.Id, protocol, port: serviceBinding(info, id, port) };
+				// With the setting on, DevHarbour reaches an all-interface publication on loopback.
+				return {
+					id: info.Id,
+					protocol,
+					port: serviceBinding(info, id, port, process.env.LOCAL_ALLOW_WILDCARD_BINDINGS === '1')
+				};
 			},
 			{
 				upstreamHeaders: (id) => (inspectEditor(id) ? editorUpstreamHeaders(id) : undefined),
