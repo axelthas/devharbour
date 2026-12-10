@@ -55,7 +55,8 @@ elif a[:2]==['volume','inspect']:
  else: sys.exit(1)
 elif a[:2]==['image','inspect']:
  if os.environ.get('MISSING_IMAGE'): sys.exit(1)
- if '--format' in a: print(os.environ.get('IMAGE_ID',''))
+ if '{{json .Config.Labels}}' in a: print(os.environ.get('IMAGE_LABELS','null'))
+ elif '--format' in a: print(os.environ.get('IMAGE_ID',''))
 elif a[0]=='create':
  if os.environ.get('IMAGE_CLI'): print('c'*64)
 elif a[0]=='cp':
@@ -963,4 +964,44 @@ test('a command that an older installer installed without the sync module still 
 	assert.match(r.stdout, /cannot update the devharbour command from the image/);
 	assert.match(r.stdout, /DevHarbour is running/);
 	assert.ok(!f.calls().some((a) => a[0] === 'create'));
+});
+
+test('the banner states the version and commit of the selected published image', (t) => {
+	const f = fixture(t);
+	base(f);
+	const labels = {
+		'org.opencontainers.image.version': '2.0.0',
+		'org.opencontainers.image.revision': '0aa5eafeafed8df87265bbe6b228cf33c9542f26'
+	};
+	const r = f.exec([], { IMAGE_LABELS: JSON.stringify(labels) });
+	ok(r);
+	assert.match(r.stdout, /Your harbour for devcontainers {3}latest 2\.0\.0 \(0aa5eafeafed\)/);
+	// Without labels only the tag is known.
+	const plain = f.exec([]);
+	ok(plain);
+	assert.match(plain.stdout, /Your harbour for devcontainers {3}latest\n/);
+});
+
+test('the version label of a source build is the ref and the commit of the last build', () => {
+	const program = `import sys,json
+sys.path.insert(0, sys.argv[1])
+import devharbour as c
+c.image_labels = lambda image: {'org.opencontainers.image.version': '24.04', 'org.opencontainers.image.revision': 'f' * 40}
+build = {'settings': {'image': 'devharbour-local:42d2936'}, 'source': {'mode': 'build', 'ref': 'feat/x', 'revision': '42d293653d6ffaa703d18c0f67219bbb71d9afe2'}}
+print(json.dumps([
+ c.version_label(build),
+ c.version_label({'settings': {}, 'source': {'mode': 'build', 'ref': 'feat/x'}}),
+ c.version_label({'settings': {'image': c.IMAGE_REPOSITORY + ':2.0.0'}}),
+ c.version_label({'settings': {'image': 'example.test/other:1'}}),
+]))`;
+	const r = spawnSync('python3', ['-c', program, join(import.meta.dirname, '..')], {
+		encoding: 'utf8'
+	});
+	assert.equal(r.status, 0, r.stderr);
+	const [built, unbuilt, pinned, foreign] = JSON.parse(r.stdout);
+	assert.equal(built, 'feat/x (42d293653d6f)');
+	assert.equal(unbuilt, 'feat/x');
+	// A base-image version label is not a DevHarbour release.
+	assert.equal(pinned, '2.0.0 24.04 (ffffffffffff)');
+	assert.equal(foreign, 'example.test/other:1 (ffffffffffff)');
 });

@@ -58,6 +58,41 @@ class SafeParser(argparse.ArgumentParser):
         raise CliError('Invalid command arguments; run devharbour --help')
 
 
+def image_labels(image):
+    """Read the labels of a local image; an absent image or an unreadable answer gives none."""
+    result = run(['docker', 'image', 'inspect', '--format', '{{json .Config.Labels}}', image], capture=True, check=False)
+    try:
+        labels = json.loads(result.stdout) if result.returncode == 0 else None
+    except ValueError:
+        labels = None
+    return labels if isinstance(labels, dict) else {}
+
+
+def version_label(config):
+    """Describe the selected DevHarbour version for the banner.
+
+    A source build gives the ref and the commit of the last build, for example
+    `main (0aa5eafeafed)`. A published image gives its tag, the released version
+    when the tag does not state it, and the commit, for example
+    `latest 2.0.0 (0aa5eafeafed)`. The version and commit come from the labels of
+    the image on this host; without the image only the tag is known.
+    """
+    source = config.get('source', {})
+    if source.get('mode') == 'build':
+        revision = str(source.get('revision', ''))[:12]
+        return str(source.get('ref', 'main')) + (' (' + revision + ')' if revision else '')
+    image = str(config['settings'].get('image', DEFAULTS['image']))
+    prefix = IMAGE_REPOSITORY + ':'
+    name = image[len(prefix):] if image.startswith(prefix) else image
+    labels = image_labels(image)
+    version = str(labels.get('org.opencontainers.image.version', ''))
+    revision = str(labels.get('org.opencontainers.image.revision', ''))[:12]
+    # Only the DevHarbour repository sets the version label to a DevHarbour release.
+    if image.startswith(prefix) and version and version != name.lstrip('v'):
+        name += ' ' + version
+    return name + (' (' + revision + ')' if revision else '')
+
+
 def parser():
     """Build the grammar: lifecycle commands, version selection and approvals. No settings."""
     result = SafeParser(prog='devharbour', description='Control DevHarbour and select its version. Change settings in DevHarbour Settings.', allow_abbrev=False)
@@ -794,7 +829,7 @@ def main(*, apply_guard=None, progress=None, source_cache=None):
         from devharbour_banner import show, status, short_path
         # The variable is set when a synced revision continues a start; see devharbour_selfupdate.
         if not os.environ.get('DEVHARBOUR_CLI_SYNCED'):
-            show(sys.stdout, VERSION)
+            show(sys.stdout, version_label(config))
         status('ok', 'Docker is running and your user can use it')
         pending = None
         if old is None and not REQUIRED <= config['settings'].keys():

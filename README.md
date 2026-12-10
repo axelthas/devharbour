@@ -171,6 +171,10 @@ setting options.
 | `devharbour use --branch <ref>` | Build and run a source branch, tag or commit.             |
 | `devharbour reset-password`     | Print a new one-time link that sets the login password.   |
 
+The banner of the command shows the selected version: the image tag, the
+released version and the commit (`latest 2.0.0 (ecb0eb95bb62)`), or the ref and
+the commit of a source build (`main (42d293653d6f)`).
+
 Run `devharbour update` to update DevHarbour. It pulls the newest image, or builds
 the newest commit of a selected source branch, and replaces the container after
 your approval. Volumes and configuration stay.
