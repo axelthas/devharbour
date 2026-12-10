@@ -9,6 +9,7 @@
 	import SettingsBanner from '$lib/settings/SettingsBanner.svelte';
 	import ApplyControl from '$lib/settings/ApplyControl.svelte';
 	import SettingField from '$lib/settings/SettingField.svelte';
+	import { withModeDefault } from '$lib/settings/modeDefaults';
 	import ApplyPill from '$lib/settings/ApplyPill.svelte';
 	import GitRefMenu from '$lib/components/GitRefMenu.svelte';
 	import { IMAGE_TAG_API, SOURCE_REF_API } from '$lib/gitRefs';
@@ -175,6 +176,9 @@
 	/** Hide controls that cannot affect the selected access or listener mode. */
 	function visible(name: string): boolean {
 		if (name === 'bind-address') return accessMode === 'custom';
+		if (name === 'local-service-dock') return accessMode === 'local';
+		if (name === 'local-allow-wildcard-bindings')
+			return accessMode === 'local' && draft?.settings['local-service-dock'] !== false;
 		if (name === 'origin') return accessMode !== 'local';
 		if (name.startsWith('tailscale-')) return accessMode === 'tailscale';
 		if (name.startsWith('gateway')) return accessMode === 'custom';
@@ -202,6 +206,8 @@
 			'tailscale-ports',
 			'tailscale-gateway-port',
 			'tailscale-allow-wildcard-bindings',
+			'local-service-dock',
+			'local-allow-wildcard-bindings',
 			'brain-funnel',
 			'brain-funnel-port',
 			'origin'
@@ -391,7 +397,7 @@
 							{#each fields.filter(([, field]) => field['x-section'] === 'env') as [name, definition] (name)}
 								<SettingField
 									{name}
-									{definition}
+									definition={withModeDefault(name, definition, draft.settings)}
 									value={draft.settings[name]}
 									changed={changes.includes(name)}
 									onchange={(value) => change(name, value)}
@@ -592,7 +598,7 @@ devharbour reset-password</pre>
 									{#if visible(name)}
 										<SettingField
 											{name}
-											{definition}
+											definition={withModeDefault(name, definition, draft.settings)}
 											value={draft.settings[name]}
 											changed={changes.includes(name)}
 											onchange={(value) => change(name, value)}

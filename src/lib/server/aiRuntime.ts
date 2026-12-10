@@ -8,6 +8,7 @@ import { aiDirectory } from './aiPaths.js';
 import { scratchOf } from './agentSessions.js';
 import { validAiId, type AiRequest } from './aiSessions.js';
 import { terminateTerminalTree } from './terminalProcesses.js';
+import { dashboardFrameAncestors } from './frameAncestors.js';
 import { freeModelsSwitch, inlineConfig, withDefaultPlugins, withModelPolicy } from './aiConfig.js';
 
 type State = 'starting' | 'ready' | 'failed' | 'stopped';
@@ -318,7 +319,11 @@ export function startAi(mcp?: { url: string; token: string }) {
 			}
 			uiPassword ||= randomBytes(24).toString('base64url');
 			await writeFile(join(storage, 'ui-password'), uiPassword, { mode: 0o600 });
-			runtime.chamberPort = process.env.TAILSCALE_SOCKET ? await availablePort() : 3002;
+			runtime.chamberPort = process.env.TAILSCALE_SOCKET
+				? await availablePort()
+				: process.env.LOCAL_SERVICE_DOCK === '1'
+					? Number(process.env.AI_PUBLIC_PORT ?? '3002')
+					: 3002;
 			if (closing) return;
 			const chamber = launch(
 				'openchamber',
@@ -326,7 +331,9 @@ export function startAi(mcp?: { url: string; token: string }) {
 					'serve',
 					'--foreground',
 					'--host',
-					process.env.TAILSCALE_SOCKET ? '127.0.0.1' : '0.0.0.0',
+					process.env.TAILSCALE_SOCKET || process.env.LOCAL_SERVICE_DOCK === '1'
+						? '127.0.0.1'
+						: '0.0.0.0',
 					'--port',
 					String(runtime.chamberPort)
 				],
@@ -339,7 +346,7 @@ export function startAi(mcp?: { url: string; token: string }) {
 					OPENCHAMBER_UI_PASSWORD: uiPassword,
 					OPENCHAMBER_RELAY_HOST: 'off',
 					// The dashboard origin is authoritative, including over env-file overrides.
-					OPENCHAMBER_FRAME_ANCESTORS: process.env.ORIGIN ?? ''
+					OPENCHAMBER_FRAME_ANCESTORS: dashboardFrameAncestors()
 				}
 			);
 			await waitForAi(chamber, `http://127.0.0.1:${runtime.chamberPort}/`, {}, () => closing);

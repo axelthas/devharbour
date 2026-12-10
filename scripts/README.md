@@ -285,7 +285,33 @@ shell arguments for build paths remain coordinated with issue #11.
 The installer needs Linux, Bash, `curl` and Python 3.9+. The command uses the Python
 standard library only; it has no menu dependencies and no virtual environment. The
 installer publishes the command files in a versioned private directory and replaces
-only its own `devharbour` wrapper.
+only its own `devharbour` wrapper. It records the wrapper path in `install.json` in
+the data directory.
+
+### Updates
+
+`devharbour update` selects the newest version of the same kind and applies it:
+
+- A published image of the DevHarbour repository moves to `latest`. The command
+  pulls the image and replaces a container that runs an older image.
+- A source build fetches the selected ref again and builds its newest commit.
+- A full image reference of another repository stays as it is. The command pulls it.
+
+Replacement of the container needs the same approval as for other changes.
+
+The command keeps itself at the revision of the selected image. The image carries
+the command files in `/app/scripts`. On `start`, `use` and `update`, after the
+image is on the host, the command reads these files from a container that is created
+and never started. If they differ from the installed files, the command installs
+them as a new revision directory, switches the wrapper, and continues as the new
+revision. These rules apply:
+
+- Only an installer-managed command syncs. A source checkout and the copy inside
+  the image do not change themselves. A change through Settings runs the copy in
+  the image; the host command syncs at its next `start`, `use` or `update`.
+- An image without the sync function keeps the installed command.
+- A failed sync does not stop the start. The command prints a note and continues.
+- Only allowlisted regular files are installed, each with a size limit.
 
 ### Commands
 
@@ -513,7 +539,7 @@ change credentials or copy data. Last-applied state remains unchanged until a
 successful subsequent launch. A collision with an existing `devharbour` container
 still follows the normal ownership and explicit adoption/replacement checks.
 
-The CLI does not provision host boot ordering, auto-update an image/CLI, delete
+The CLI does not provision host boot ordering, update without a command, delete
 installation data, or silently rebuild a devcontainer. Existing direct launcher
 flags remain supported. The new `--validate-only` path checks explicit settings
 without reading credentials, creating workspaces, prompting or accessing Docker.

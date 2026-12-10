@@ -69,25 +69,27 @@ npm run test             # deployment + unit + e2e combined
 
 ### Environment variables
 
-| Variable                   | Default                          | Purpose                                                                                  |
-| -------------------------- | -------------------------------- | ---------------------------------------------------------------------------------------- |
-| `DASHBOARD_PASSWORD`       | required                         | Initial shared password; a password saved in Settings replaces it without a restart      |
-| `WORKSPACE_ROOT`           | `/workspaces`                    | Root directory scanned for local workspace discovery                                     |
-| `HOST_HOSTNAME`            | `os.hostname()`                  | Displayed hostname in dashboard header                                                   |
-| `VSCODE_SSH_HOST`          | (empty)                          | SSH host for VS Code remote URIs                                                         |
-| `PRESETS_FILE`             | `/data/presets.json`             | Path to bootstrap presets JSON file                                                      |
-| `BOOTSTRAP_PROVIDERS_FILE` | `/data/bootstrap-providers.json` | Path to bootstrap provider definitions                                                   |
-| `PORT`                     | `3000`                           | Port used by the custom server entry point                                               |
-| `DASHBOARD_BIND_ADDRESS`   | `127.0.0.1`                      | Launcher publication address; pass `--bind-address`                                      |
-| `SERVICE_PROXY_ENABLED`    | (empty)                          | Set to `1` to enable the opt-in service gateway                                          |
-| `SERVICE_PROXY_HOST`       | (empty)                          | Operator-owned host route for gateway upstreams                                          |
-| `SERVICE_PROXY_PORTS`      | (empty)                          | `port:http\|https\|off` policy overrides                                                 |
-| `EDITOR_IDLE_MINUTES`      | `30`                             | Minutes without a connection after which an editor stops (5 to 720)                      |
-| `VSCODE_DEV_ENABLED`       | (empty)                          | Set to `1` to enable VS Code tunnels for vscode.dev (traffic passes a Microsoft service) |
-| `BRAIN_MCP_TOKEN`          | (empty)                          | Bearer token that enables the Brain MCP endpoint (32 to 512 characters)                  |
-| `BRAIN_MCP_TOKEN_FILE`     | (empty)                          | Absolute path of a file with the token; use instead of `BRAIN_MCP_TOKEN`                 |
-| `BRAIN_MCP_PORT`           | `3100`                           | Port of the dedicated Brain MCP listener                                                 |
-| `BRAIN_MCP_PUBLIC_URL`     | (empty)                          | Public HTTPS URL of the endpoint, shown in the Brain panel                               |
+| Variable                            | Default                          | Purpose                                                                                                                                             |
+| ----------------------------------- | -------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `DASHBOARD_PASSWORD`                | required                         | Initial shared password; a password saved in Settings replaces it without a restart                                                                 |
+| `WORKSPACE_ROOT`                    | `/workspaces`                    | Root directory scanned for local workspace discovery                                                                                                |
+| `HOST_HOSTNAME`                     | `os.hostname()`                  | Displayed hostname in dashboard header                                                                                                              |
+| `VSCODE_SSH_HOST`                   | (empty)                          | SSH host for VS Code remote URIs                                                                                                                    |
+| `PRESETS_FILE`                      | `/data/presets.json`             | Path to bootstrap presets JSON file                                                                                                                 |
+| `BOOTSTRAP_PROVIDERS_FILE`          | `/data/bootstrap-providers.json` | Path to bootstrap provider definitions                                                                                                              |
+| `PORT`                              | `3000`                           | Port used by the custom server entry point                                                                                                          |
+| `DASHBOARD_BIND_ADDRESS`            | `127.0.0.1`                      | Launcher publication address; pass `--bind-address`                                                                                                 |
+| `SERVICE_PROXY_ENABLED`             | (empty)                          | Set to `1` to enable the opt-in service gateway                                                                                                     |
+| `SERVICE_PROXY_HOST`                | (empty)                          | Operator-owned host route for gateway upstreams                                                                                                     |
+| `SERVICE_PROXY_PORTS`               | (empty)                          | `port:http\|https\|off` policy overrides                                                                                                            |
+| `EDITOR_IDLE_MINUTES`               | `30`                             | Minutes without a connection after which an editor stops (5 to 720)                                                                                 |
+| `VSCODE_DEV_ENABLED`                | (empty)                          | `1` enables VS Code tunnels for vscode.dev (traffic passes a Microsoft service). Set by the `vscode-dev` setting                                    |
+| `LOCAL_SERVICE_DOCK`                | (empty)                          | `1` serves apps and editors on `.localhost` origins. Set by the `local-service-dock` setting                                                        |
+| `DDASH_OPENCHAMBER_FRAME_ANCESTORS` | (derived)                        | Origins that may frame OpenChamber in a devcontainer. The server derives it at start from `ORIGIN` or the local dock; it replaces an env-file value |
+| `BRAIN_MCP_TOKEN`                   | (empty)                          | Bearer token that enables the Brain MCP endpoint (32 to 512 characters)                                                                             |
+| `BRAIN_MCP_TOKEN_FILE`              | (empty)                          | Absolute path of a file with the token; use instead of `BRAIN_MCP_TOKEN`                                                                            |
+| `BRAIN_MCP_PORT`                    | `3100`                           | Port of the dedicated Brain MCP listener                                                                                                            |
+| `BRAIN_MCP_PUBLIC_URL`              | (empty)                          | Public HTTPS URL of the endpoint, shown in the Brain panel                                                                                          |
 
 ### Runtime notes
 

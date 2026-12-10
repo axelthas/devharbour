@@ -68,15 +68,66 @@ terminal or editor. Use **Services** to open the ports that the container publis
 
 ## Switch between services on desktop
 
-With private Tailscale HTTPS configured, **Services → Open in DevHarbour** opens
+With private Tailscale HTTPS or **Local app viewing** configured, **Services → Open in DevHarbour** opens
 an approved service in the main area and adds it to the left dock. Switch back
 with **Home** or the dock. The six most recently used app frames stay loaded.
 Brain and the terminal drawer remain available while you switch.
 
 Use **Open in new tab**, Ctrl/Cmd-click, or middle-click to open an app separately.
 An app that blocks framing or requires an external sign-in can still use this
-path. Without an isolated HTTPS origin, DevHarbour keeps the existing separate
+path. Without an isolated service origin, DevHarbour keeps the existing separate
 launch behavior. Phone controls are unchanged.
+
+**Local app viewing** is on by default when DevHarbour listens on `127.0.0.1`
+without a proxy origin, the path gateway or Tailscale. With Tailscale access,
+**Allow services on all interfaces** is on by default. Local app viewing has its
+own **Allow services on all interfaces** setting in **Access**, also on by
+default: DevHarbour then opens a service that Docker publishes on `0.0.0.0`,
+and connects to it on loopback. The original port of that service stays
+reachable on the network of the host. Turn any of these settings off in
+Settings; an explicit off stays off. For local app viewing, open the
+printed loopback address from a browser on the Docker host. The app must publish
+its port on IPv4 loopback or, with the setting above, on all interfaces. The dashboard stays on HTTP and serves each app on a
+separate `.localhost` hostname. The browser must support partitioned cookies on
+HTTP localhost subdomains (verified in Chromium). Do not use this mode with
+Tailscale, a reverse proxy, or a non-loopback bind address.
+
+## Edit code in DevHarbour
+
+Configure these options in **Settings**. Settings shows the content of the JSON
+configuration file. Do not pass options on the command line.
+
+- **Editor** opens code-server in a running container or in the workspace. It
+  needs an isolated origin for each editor: configure Tailscale access, or keep
+  **Local app viewing** on for a browser on the Docker host.
+- **vscode.dev** is off by default. Enable **vscode.dev** in Settings and recreate
+  DevHarbour. The control then appears on running containers and in **Open with**.
+  Editor traffic passes Microsoft dev tunnels, and you sign in with GitHub.
+
+### OpenChamber in a devcontainer
+
+OpenChamber refuses a frame unless `OPENCHAMBER_FRAME_ANCESTORS` names the page
+that frames it. DevHarbour sets `DDASH_OPENCHAMBER_FRAME_ANCESTORS` in its own
+environment at start:
+
+| Access             | Value                                             |
+| ------------------ | ------------------------------------------------- |
+| Tailscale or proxy | The configured origin                             |
+| Local app viewing  | `http://localhost:<port> http://127.0.0.1:<port>` |
+| Other              | Empty                                             |
+
+Pass the value to OpenChamber in `devcontainer.json`:
+
+```json
+"containerEnv": {
+	"OPENCHAMBER_FRAME_ANCESTORS": "${localEnv:DDASH_OPENCHAMBER_FRAME_ANCESTORS}"
+}
+```
+
+Rebuild the devcontainer from DevHarbour after you change how you reach
+DevHarbour. Do not put this variable in `devcontainer.env`: DevHarbour replaces
+it. That file is for values that DevHarbour cannot derive, such as
+`OPENCODE_PASSWORD`.
 
 ## Run more copies of a Compose sandbox
 
@@ -107,20 +158,32 @@ reviews and applies them. Direct launcher deployments do not have managed Settin
 The `devharbour` command controls DevHarbour and selects its version. It has no
 setting options.
 
-| Command                         | What it does                                            |
-| ------------------------------- | ------------------------------------------------------- |
-| `devharbour`                    | Start DevHarbour and print its address.                 |
-| `devharbour stop`               | Stop DevHarbour. Devcontainers keep running.            |
-| `devharbour restart`            | Restart DevHarbour and apply saved settings.            |
-| `devharbour status`             | Show the state and whether saved settings are applied.  |
-| `devharbour logs`               | Show the logs.                                          |
-| `devharbour open`               | Open the last successfully applied address.             |
-| `devharbour use <version>`      | Run a published image version, for example `latest`.    |
-| `devharbour use --branch <ref>` | Build and run a source branch, tag or commit.           |
-| `devharbour reset-password`     | Print a new one-time link that sets the login password. |
+| Command                         | What it does                                              |
+| ------------------------------- | --------------------------------------------------------- |
+| `devharbour`                    | Start DevHarbour and print its address.                   |
+| `devharbour stop`               | Stop DevHarbour. Devcontainers keep running.              |
+| `devharbour restart`            | Restart DevHarbour and apply saved settings.              |
+| `devharbour status`             | Show the state and whether saved settings are applied.    |
+| `devharbour logs`               | Show the logs.                                            |
+| `devharbour open`               | Open the last successfully applied address.               |
+| `devharbour update`             | Update DevHarbour and this command to the newest version. |
+| `devharbour use <version>`      | Run a published image version, for example `latest`.      |
+| `devharbour use --branch <ref>` | Build and run a source branch, tag or commit.             |
+| `devharbour reset-password`     | Print a new one-time link that sets the login password.   |
 
-Run the installer again to update the command. It preserves your configuration and
-data. It does not update the running Docker image. See the
+The banner of the command shows the selected version: the image tag, the
+released version and the commit (`latest 2.0.0 (ecb0eb95bb62)`), or the ref and
+the commit of a source build (`main (42d293653d6f)`).
+
+Run `devharbour update` to update DevHarbour. It pulls the newest image, or builds
+the newest commit of a selected source branch, and replaces the container after
+your approval. Volumes and configuration stay.
+
+The `devharbour` command updates itself from the selected image. Each image
+carries the files of the command. On `start`, `use` and `update`, the command
+installs the files of the selected image and continues as that revision, so the
+command and the image always match. You do not run the installer again. A command
+that was installed before this function needs the installer one more time. See the
 [command reference](scripts/README.md#installed-devharbour-cli) for approvals,
 private files, and upgrades from Devcontainer Dashboard.
 

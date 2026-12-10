@@ -20,7 +20,8 @@ default.
 
 ### Enablement
 
-- The feature is available only when the deployment sets `VSCODE_DEV_ENABLED=1`.
+- The feature is available only when the operator enables the `vscode-dev` setting
+  (**vscode.dev** in Settings). The launcher then sets `VSCODE_DEV_ENABLED=1`.
   Without it, DevHarbour must show no vscode.dev control and must refuse the API.
 - Before the first tunnel, the page must show these facts and must wait for the operator
   to accept them:

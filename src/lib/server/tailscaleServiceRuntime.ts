@@ -63,6 +63,12 @@ type Options = {
 	 * service ID. They replace request headers of the same name.
 	 */
 	upstreamHeaders?: (id: string) => Record<string, string> | undefined;
+	/**
+	 * Paths of the service worker scripts of a service that DevHarbour owns (the editor).
+	 * Only these scripts can be registered. `Service-Worker-Allowed` stays removed, so a
+	 * worker controls only its own directory.
+	 */
+	workerScripts?: (id: string) => RegExp | undefined;
 	/** Only tests override the cadence; production reconciles every five seconds. */
 	reconcileMs?: number;
 };
@@ -208,7 +214,7 @@ export function serviceBinding(
 	if (!allowWildcardBindings && entries.some((entry) => ['0.0.0.0', '::'].includes(entry.HostIp))) {
 		throw serviceError(
 			'wildcard-binding-disabled',
-			'Wildcard service binding refused; turn on Allow services on all interfaces in Settings, Tailscale, or publish on loopback'
+			'Wildcard service binding refused; turn on Allow services on all interfaces in Settings, or publish on loopback'
 		);
 	}
 	if (!entries.some((entry) => ['127.0.0.1', '0.0.0.0'].includes(entry.HostIp))) {
@@ -484,7 +490,10 @@ export async function startTailscaleServices(options: Options): Promise<Runtime>
 			(request.headers.origin && request.headers.origin !== origin) ||
 			((upgrade || !['GET', 'HEAD', 'OPTIONS'].includes(request.method ?? '')) &&
 				request.headers.origin !== origin) ||
-			request.headers['service-worker'] ||
+			(request.headers['service-worker'] &&
+				!(
+					request.method === 'GET' && options.workerScripts?.(entry.id)?.test(request.url ?? '')
+				)) ||
 			(!request.headers.origin &&
 				request.headers['sec-fetch-site'] &&
 				!['same-origin', 'none'].includes(String(request.headers['sec-fetch-site'])) &&

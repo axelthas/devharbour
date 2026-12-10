@@ -2,12 +2,13 @@ import { json } from '@sveltejs/kit';
 import { dockContainer, dockService, type DockViewer } from '$lib/appDock';
 import { listDashboardContainers } from '$lib/server/containerDiscovery';
 import { dockFrameResponse } from '$lib/server/dockFrame';
+import { localServiceDock } from '$lib/server/localServiceDock';
 import { loadServiceViewer } from '$lib/server/serviceViewer';
 import { UNAVAILABLE_REASONS, unavailableText } from '$lib/serviceViewer';
 import type { RequestHandler } from './$types';
 
 /** Resolve only live Docker references through the authenticated, isolated service gateway. */
-export const GET: RequestHandler = async ({ url, params }) => {
+export const GET: RequestHandler = async ({ url, params, request }) => {
 	const frame = url.searchParams.get('frame') === '1';
 	const response = (value: DockViewer) =>
 		frame
@@ -22,6 +23,29 @@ export const GET: RequestHandler = async ({ url, params }) => {
 	if (!container) return response({ reason: UNAVAILABLE_REASONS['unknown-container'] });
 	if (container.state !== 'running')
 		return response({ reason: UNAVAILABLE_REASONS['not-running'] });
+	const local = localServiceDock();
+	if (local) {
+		try {
+			const target = await local.launch(
+				url,
+				container.id,
+				service.port,
+				container.serviceIdentities?.[service.port]?.path ?? '/',
+				request.headers.get('cookie') ?? undefined,
+				frame
+			);
+			return frame ? dockFrameResponse(target) : response({ target: `${url.pathname}?frame=1` });
+		} catch (error) {
+			// Name the setting when only the all-interfaces policy refuses the service.
+			const code = error && typeof error === 'object' && 'code' in error ? error.code : undefined;
+			return response({
+				reason:
+					code === 'wildcard-binding-disabled'
+						? 'This service is published on all interfaces. Turn on Allow services on all interfaces in Settings, Access, or open it in a new tab.'
+						: 'Local app viewing needs an available service that is published on loopback or on all interfaces. Open it in a new tab instead.'
+			});
+		}
+	}
 	if (!process.env.TAILSCALE_SOCKET) {
 		return response({
 			reason:

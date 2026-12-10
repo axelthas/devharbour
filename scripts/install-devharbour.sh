@@ -23,7 +23,7 @@ import urllib.parse
 import urllib.request
 import subprocess
 
-FILES = ('devharbour.schema.json', 'devharbour_schema.py', 'devharbour_quickstart.py', 'devharbour_settings.py', 'devharbour.py', 'devharbour_source.py', 'devharbour_env.py', 'devharbour_banner.py', 'run-dashboard.sh')
+FILES = ('devharbour.schema.json', 'devharbour_schema.py', 'devharbour_quickstart.py', 'devharbour_settings.py', 'devharbour.py', 'devharbour_source.py', 'devharbour_env.py', 'devharbour_banner.py', 'devharbour_selfupdate.py', 'run-dashboard.sh')
 MARKER = '# devharbour-managed-command-v1'
 REPO_SLUG = 'axelthas/devharbour'
 REPO_NAME = REPO_SLUG.rsplit('/', 1)[1]
@@ -164,6 +164,11 @@ def install(args):
                 os.fsync(output.fileno())
             os.chmod(temporary, 0o755)
             os.replace(temporary, destination)
+            # The command reads this record to keep itself at the revision of the selected image.
+            fd_record, temp_record = tempfile.mkstemp(prefix='.install-record-', dir=args.data_dir)
+            with os.fdopen(fd_record, 'w') as output:
+                output.write(json.dumps({'schemaVersion': 1, 'command': str(destination)}, indent=2) + '\n')
+            os.replace(temp_record, args.data_dir / 'install.json')
         finally:
             if os.path.exists(temporary):
                 os.unlink(temporary)

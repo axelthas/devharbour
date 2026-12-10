@@ -27,6 +27,12 @@ import {
 export const EDITOR_SERVICE_PORT = '13337';
 /** Header that the service gateway adds on the loopback hop to the bridge. */
 export const EDITOR_KEY_HEADER = 'x-devharbour-editor-key';
+/**
+ * The service worker of VS Code webviews. Webviews (extension pages, previews, notebooks)
+ * load their content through it. The file is part of the public code-server release.
+ */
+const WEBVIEW_WORKER =
+	/^\/stable-[0-9a-f]{40}\/static\/out\/vs\/workbench\/contrib\/webview\/browser\/pre\/service-worker\.js(?:\?|$)/;
 const MAX_SESSIONS = 8;
 const MAX_EXTENSIONS = 40;
 const HEAD_LIMIT = 65_536;
@@ -446,6 +452,11 @@ export function inspectEditor(id: string) {
 			}
 		}
 	};
+}
+
+/** The worker scripts that a gateway lets the browser register for this session. */
+export function editorWorkerScripts(id: string): RegExp | undefined {
+	return state.sessions.has(id) ? WEBVIEW_WORKER : undefined;
 }
 
 /** The header that lets the gateway through the bridge of this session. */

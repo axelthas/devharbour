@@ -178,6 +178,49 @@ async function main() {
 			'a setting lacks its one pill'
 		);
 		assert.ok(!(await page.content()).includes('redaction-fixture-12345'));
+		// Local access: local app viewing is on by default, and the field says so.
+		const sectionsNav = page.getByRole('navigation', { name: 'Settings sections' });
+		const dock = page.locator('.field', { has: page.locator('#setting-local-service-dock') });
+		assert.ok(await page.locator('#setting-local-service-dock').isChecked());
+		assert.match(await dock.innerText(), /Local app viewing[\s\S]*Default:\s*true/);
+		const localWide = page.locator('#setting-local-allow-wildcard-bindings');
+		assert.ok(await localWide.isChecked());
+		assert.match(
+			await page.locator('.field', { has: localWide }).innerText(),
+			/Allow services on all interfaces[\s\S]*Default:\s*true/
+		);
+		// With local app viewing off, the all-interfaces setting does not apply.
+		await page
+			.locator('label.switch', { has: page.locator('#setting-local-service-dock') })
+			.click();
+		await localWide.waitFor({ state: 'detached' });
+		await page.getByRole('button', { name: 'Discard', exact: true }).click();
+		// Tailscale access: services on all interfaces is on by default.
+		await page.locator('#access-mode').selectOption('tailscale');
+		await sectionsNav.getByRole('button', { name: 'Tailscale', exact: true }).click();
+		const wildcard = page.locator('#setting-tailscale-allow-wildcard-bindings');
+		await wildcard.waitFor({ state: 'attached' });
+		assert.ok(await wildcard.isChecked());
+		assert.match(
+			await page.locator('.field', { has: wildcard }).innerText(),
+			/Allow services on all interfaces[\s\S]*Default:\s*true/
+		);
+		await page.getByRole('button', { name: 'Discard', exact: true }).click();
+		// vscode.dev is a setting of the Devcontainers section, off by default.
+		await sectionsNav.getByRole('button', { name: 'Devcontainers', exact: true }).click();
+		const vscodeDev = page.locator('#setting-vscode-dev');
+		await vscodeDev.waitFor({ state: 'attached' });
+		assert.equal(await vscodeDev.isChecked(), false);
+		await page.locator('label.switch', { has: vscodeDev }).click();
+		assert.ok(await vscodeDev.isChecked());
+		await sectionsNav.getByRole('button', { name: 'Config file', exact: true }).click();
+		assert.ok(
+			(await page.getByLabel('Configuration preview').innerText()).includes('"vscode-dev": true')
+		);
+		if (process.env.SETTINGS_SCREENSHOT)
+			await page.screenshot({ path: process.env.SETTINGS_SCREENSHOT });
+		await page.getByRole('button', { name: 'Discard', exact: true }).click();
+		await openAccess(page);
 		await page.setViewportSize({ width: 1920, height: 1080 });
 		const geometry = await page.evaluate(() => ({
 			layout: document.querySelector('.layout').getBoundingClientRect().width,

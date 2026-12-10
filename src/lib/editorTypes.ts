@@ -44,7 +44,7 @@ export interface EditorSession {
 }
 
 export interface EditorStatus {
-	/** False when this deployment cannot give the editor an isolated HTTPS origin. */
+	/** False when this deployment cannot give the editor an isolated origin. */
 	available: boolean;
 	reason?: string;
 	version: string;
@@ -58,7 +58,7 @@ export interface EditorViewer {
 }
 
 export const EDITOR_UNAVAILABLE =
-	'The editor needs an isolated HTTPS origin. Start DevHarbour with Tailscale service origins.';
+	'The editor needs an isolated origin. In Settings, configure Tailscale access or enable Local app viewing.';
 
 /** Folder paths go into a URL and a shell argument; accept a plain absolute path only. */
 export function validEditorFolder(value: unknown): value is string {
