@@ -119,3 +119,23 @@ export async function reviewAppCommit(
 	}
 	return { commit, manifest: parseAppManifest(manifest.toString('utf8')) };
 }
+
+/** Select a newer DevHarbour release tag from ls-remote output, ignoring unrelated refs. */
+export function newestAppTag(output: string, installedRef: string): string | undefined {
+	const pattern = /^refs\/tags\/v([1-9][0-9]{0,8})$/;
+	const current = pattern.exec(
+		installedRef.startsWith('refs/') ? installedRef : `refs/tags/${installedRef}`
+	);
+	if (!current) return;
+	let newest = Number(current[1]);
+	let ref: string | undefined;
+	for (const line of output.split('\n')) {
+		const [commit, name, extra] = line.split('\t');
+		if (!COMMIT.test(commit) || !name || extra !== undefined) continue;
+		const tag = pattern.exec(name);
+		if (!tag || Number(tag[1]) <= newest) continue;
+		newest = Number(tag[1]);
+		ref = name;
+	}
+	return ref;
+}

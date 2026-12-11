@@ -70,6 +70,79 @@
 				>
 			</form>
 		</header>
+		<details class="shrink-0 border-b border-[#81a1c1]/30 px-4 py-2">
+			<summary class="cursor-pointer text-sm font-medium">Git and versions</summary>
+			<div class="flex flex-wrap gap-5 py-3">
+				<form
+					method="POST"
+					action={`?/share&app=${app.id}`}
+					use:enhance={submit}
+					class="flex flex-wrap items-end gap-2"
+				>
+					<input type="hidden" name="id" value={app.id} />
+					<label class="grid gap-1 text-sm"
+						>Share to Git<input
+							name="remote"
+							class={input}
+							value={app.share?.remote ?? ''}
+							placeholder="git@gitlab.example:team/app.git"
+							required
+						/></label
+					>
+					<label class="grid gap-1 text-sm"
+						>Tag<input
+							name="tag"
+							class={input}
+							placeholder="v1"
+							pattern={'v[1-9][0-9]{0,8}'}
+							required
+						/></label
+					>
+					<button class={button} disabled={pending}>Push selected revision</button>
+				</form>
+				{#if app.source}
+					<form
+						method="POST"
+						action={`?/update&app=${app.id}`}
+						use:enhance={submit}
+						class="flex flex-wrap items-end gap-2"
+					>
+						<input type="hidden" name="id" value={app.id} />
+						<label class="grid gap-1 text-sm"
+							>Check source ref<input
+								name="ref"
+								class={input}
+								value={app.source.ref}
+								required
+							/></label
+						>
+						<button class={button} disabled={pending}>Check for updates</button>
+					</form>
+				{/if}
+				{#if app.versions.length}
+					<form
+						method="POST"
+						action={`?/update&app=${app.id}`}
+						use:enhance={submit}
+						class="flex flex-wrap items-end gap-2"
+					>
+						<input type="hidden" name="id" value={app.id} />
+						<input type="hidden" name="rollback" value="1" />
+						<label class="grid gap-1 text-sm"
+							>Earlier revision<select name="ref" class={input}
+								>{#each app.versions as commit (commit)}<option value={commit}
+										>{commit.slice(0, 12)}</option
+									>{/each}</select
+							></label
+						>
+						<button class={button} disabled={pending}>Review rollback</button>
+					</form>
+				{/if}
+			</div>
+			{#if app.share}<p class="pb-2 text-sm break-all">
+					Shared at <code>{app.share.remote}</code>, tag <code>{app.share.tag}</code>.
+				</p>{/if}
+		</details>
 		{#if app.started}
 			<iframe
 				class="min-h-0 w-full flex-1 border-0 bg-white"
@@ -94,12 +167,15 @@
 				href={resolve('/apps/devharbour/artifacts')}
 				class="inline-flex items-center gap-1 text-sm underline"><ArrowLeft size={16} /> Library</a
 			>
-			<h2 class="text-2xl font-semibold">Install {item.name}</h2>
+			<h2 class="text-2xl font-semibold">
+				{item.change ? (item.change.rollback ? 'Roll back' : 'Update') : 'Install'}
+				{item.name}
+			</h2>
 			<p class="text-sm break-all opacity-80">{item.source?.remote} · {item.source?.ref}</p>
 			<p class="font-mono text-xs" title={item.commit}>
 				Reviewed revision: {item.commit.slice(0, 12)}
 			</p>
-			{#if item.manifest.needs.length}
+			{#if item.manifest.needs.length && (!item.change || item.change.requiresBindings)}
 				<p class="rounded-lg border border-[#d08770]/50 p-3 text-sm">
 					A runner can reach other peers on the selected network, not just the service you choose.
 					Use test networks and read-only credentials where possible.
@@ -112,7 +188,7 @@
 				class="space-y-4"
 			>
 				<input type="hidden" name="id" value={item.id} />
-				{#each item.manifest.needs as need (need.key)}
+				{#each item.change && !item.change.requiresBindings ? [] : item.manifest.needs as need (need.key)}
 					<fieldset class="space-y-3 rounded-lg border border-[#81a1c1]/45 px-4 pb-4">
 						<legend class="px-1 font-semibold"
 							>{need.key} · {need.protocol} · {need.access}{need.optional
@@ -151,10 +227,20 @@
 						</div>
 					</fieldset>
 				{:else}
-					<p class="text-sm opacity-75">This app does not request any sibling services.</p>
+					<p class="text-sm opacity-75">
+						{item.change && !item.change.requiresBindings
+							? 'The service requirements are unchanged. Current approved bindings will be reused.'
+							: 'This app does not request any sibling services.'}
+					</p>
 				{/each}
 				<button class={button} disabled={pending}
-					>{pending ? 'Installing…' : 'Install stopped'}</button
+					>{pending
+						? 'Working…'
+						: item.change
+							? item.change.rollback
+								? 'Apply rollback'
+								: 'Apply update'
+							: 'Install stopped'}</button
 				>
 			</form>
 		</div>

@@ -1,6 +1,7 @@
 import { error, fail, redirect } from '@sveltejs/kit';
 import { pageLibrary } from '$lib/server/artifacts/pages';
 import {
+	applyAppChange,
 	appReview,
 	appServiceTargets,
 	appSummary,
@@ -9,6 +10,8 @@ import {
 	installWebApp,
 	listWebApps,
 	prepareAppImport,
+	prepareAppChange,
+	shareWebApp,
 	startWebApp,
 	stopWebApp
 } from '$lib/server/artifacts/webapps';
@@ -45,7 +48,10 @@ export const load: PageServerLoad = async ({ url, setHeaders }) => {
 	if (reviewId) {
 		const review = ID.test(reviewId) ? await appReview(reviewId) : undefined;
 		if (!review) error(404, 'Review expired. Check the repository again.');
-		const targets = review.manifest.needs.length ? await appServiceTargets() : [];
+		const targets =
+			review.manifest.needs.length && (!review.change || review.change.requiresBindings)
+				? await appServiceTargets()
+				: [];
 		return { detail: null, pages: [], apps: [], app: null, review, targets };
 	}
 	await pageLibrary.discover();
@@ -91,7 +97,8 @@ export const actions: Actions = {
 			const review = await appReview(id);
 			if (!review) throw new Error('Review expired. Check the repository again.');
 			const bindings: AppBinding[] = [];
-			for (const need of review.manifest.needs) {
+			const needs = !review.change || review.change.requiresBindings ? review.manifest.needs : [];
+			for (const need of needs) {
 				const target = field(form, `${need.key}_target`);
 				if (!target) continue;
 				const [containerId, networkId, extra] = target.split(':');
@@ -100,9 +107,35 @@ export const actions: Actions = {
 				const port = Number(field(form, `${need.key}_port`));
 				bindings.push({ need: need.key, containerId, networkId, port });
 			}
-			await installWebApp(id, bindings);
+			if (review.change) id = await applyAppChange(id, bindings);
+			else await installWebApp(id, bindings);
 		} catch (cause) {
 			return failure(cause, 'Could not install the app.');
+		}
+		redirect(303, `${url.pathname}?app=${id}`);
+	},
+	update: async ({ request, url }) => {
+		let review: string;
+		try {
+			const form = await request.formData();
+			({ id: review } = await prepareAppChange(
+				field(form, 'id'),
+				field(form, 'ref'),
+				form.get('rollback') === '1'
+			));
+		} catch (cause) {
+			return failure(cause, 'Could not review the change.');
+		}
+		redirect(303, `${url.pathname}?review=${review}`);
+	},
+	share: async ({ request, url }) => {
+		let id: string;
+		try {
+			const form = await request.formData();
+			id = field(form, 'id');
+			await shareWebApp(id, field(form, 'remote').trim(), field(form, 'tag').trim());
+		} catch (cause) {
+			return failure(cause, 'Could not share the revision.');
 		}
 		redirect(303, `${url.pathname}?app=${id}`);
 	},

@@ -1,9 +1,9 @@
 /** Exercise the compiled dashboard and runner on disposable local state, not a live install. */
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { request } from 'node:http';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
@@ -55,6 +55,65 @@ async function ready(base, child) {
 		await sleep(100);
 	}
 	throw new Error('Dashboard did not become ready.');
+}
+
+/** Create prior revisions only in this smoke app's private test repository. */
+async function seedVersions(path) {
+	const repo = join(path, 'repo.git');
+	const draft = join(path, 'draft');
+	const git = (...args) =>
+		execFileSync(
+			'git',
+			[
+				'--git-dir',
+				repo,
+				'--work-tree',
+				draft,
+				'-c',
+				'core.hooksPath=/dev/null',
+				'-c',
+				'user.name=Artifact Smoke',
+				'-c',
+				'user.email=smoke@localhost',
+				...args
+			],
+			{
+				encoding: 'utf8',
+				env: { PATH: process.env.PATH, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' }
+			}
+		).trim();
+	const route = join(draft, 'src/routes/+page.svelte');
+	await writeFile(route, '<h1>Previous smoke revision</h1>');
+	git('add', '--', 'src/routes/+page.svelte');
+	git('commit', '--no-gpg-sign', '-m', 'Fixture previous valid revision');
+	const good = git('rev-parse', 'HEAD');
+	await writeFile(route, '<main>{#if invalid}');
+	git('add', '--', 'src/routes/+page.svelte');
+	git('commit', '--no-gpg-sign', '-m', 'Fixture invalid revision');
+	const bad = git('rev-parse', 'HEAD');
+	const metadata = join(path, 'webapp.json');
+	const app = JSON.parse(await readFile(metadata, 'utf8'));
+	await writeFile(metadata, JSON.stringify({ ...app, versions: [bad, good] }));
+	return { bad, good };
+}
+
+/** Use the current app frame's one-time ticket below the actual dashboard origin. */
+async function openRunningPage(base, app, cookie) {
+	const frame = await fetch(`${base}/api/artifacts/${app}/frame`, { headers: { cookie } });
+	assert.equal(frame.status, 200);
+	const handoff = new URL(/<iframe src="([^"]+)"/.exec(await frame.text())[1]);
+	assert.notEqual(handoff.origin, base);
+	assert.match(handoff.hostname, /\.localhost$/);
+	assert.equal((await localApp(new URL('/', handoff))).status, 403);
+	const bootstrap = await localApp(handoff, { 'sec-fetch-dest': 'iframe' });
+	assert.equal(bootstrap.status, 200);
+	const appCookie = bootstrap.headers['set-cookie'][0].split(';')[0];
+	const running = await localApp(new URL('/', handoff), {
+		cookie: appCookie,
+		'sec-fetch-site': 'same-origin'
+	});
+	assert.equal(running.status, 200);
+	return { page: running.body, origin: handoff.origin };
 }
 
 /** Exercise real form actions, the one-use handoff, and Page rendering. */
@@ -125,23 +184,41 @@ async function main() {
 			redirect: 'manual'
 		});
 		assert.equal(started.status, 303, (await started.text()).slice(0, 400));
-		const frame = await fetch(`${base}/api/artifacts/${app}/frame`, { headers: { cookie } });
-		assert.equal(frame.status, 200);
-		const handoff = new URL(/<iframe src="([^"]+)"/.exec(await frame.text())[1]);
-		assert.notEqual(handoff.origin, base);
-		assert.match(handoff.hostname, /\.localhost$/);
-		assert.equal((await localApp(new URL('/', handoff))).status, 403);
-		const bootstrap = await localApp(handoff, { 'sec-fetch-dest': 'iframe' });
-		assert.equal(bootstrap.status, 200);
-		const appCookie = bootstrap.headers['set-cookie'][0].split(';')[0];
-		const running = await localApp(new URL('/', handoff), {
-			cookie: appCookie,
-			'sec-fetch-site': 'same-origin'
-		});
-		assert.equal(running.status, 200);
-		assert.match(running.body, /Your app is running/);
+		const initial = await openRunningPage(base, app, cookie);
+		assert.match(initial.page, /Your app is running/);
+		const revisions = await seedVersions(join(temp, 'artifacts', app));
+		for (const [ref, valid] of [
+			[revisions.bad, false],
+			[revisions.good, true]
+		]) {
+			const check = await fetch(`${base}${path}?/update&app=${app}`, {
+				method: 'POST',
+				headers: { accept: 'text/html', origin: base, cookie },
+				body: new URLSearchParams({ id: app, ref, rollback: '1' }),
+				redirect: 'manual'
+			});
+			assert.equal(check.status, 303);
+			const reviewUrl = new URL(check.headers.get('location'), base);
+			const review = reviewUrl.searchParams.get('review');
+			assert.ok(review);
+			assert.match(
+				await (await fetch(reviewUrl, { headers: { cookie } })).text(),
+				/Apply rollback/
+			);
+			const applied = await fetch(`${base}${path}?/install&review=${review}`, {
+				method: 'POST',
+				headers: { accept: 'text/html', origin: base, cookie },
+				body: new URLSearchParams({ id: review }),
+				redirect: 'manual'
+			});
+			assert.equal(applied.status, valid ? 303 : 400);
+			const playback = await openRunningPage(base, app, cookie);
+			assert.match(playback.page, valid ? /Previous smoke revision/ : /Your app is running/);
+			if (valid) assert.notEqual(playback.origin, initial.origin);
+			else assert.equal(playback.origin, initial.origin);
+		}
 		console.log(
-			'Artifacts smoke: imported a Page, created a web app, built it, and served it on an authenticated isolated origin.'
+			'Artifacts smoke: imported a Page, served a template app, kept a running app after a bad build, and rolled back to a reviewed revision.'
 		);
 	} catch (cause) {
 		console.error(logs.slice(-6000));

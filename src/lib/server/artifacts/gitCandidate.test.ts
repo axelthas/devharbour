@@ -3,7 +3,7 @@ import { mkdtemp, rm, symlink, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { artifactRemote, reviewAppCommit } from './gitCandidate';
+import { artifactRemote, newestAppTag, reviewAppCommit } from './gitCandidate';
 
 const template = { packageJson: Buffer.from('{"name":"sample"}'), packageLock: Buffer.from('{}') };
 let directory: string;
@@ -89,5 +89,23 @@ describe('web app Git review', () => {
 		await expect(reviewAppCommit(join(directory, '.git'), commit(), template)).rejects.toThrow(
 			'reserved path'
 		);
+	});
+});
+
+describe('DevHarbour release tags', () => {
+	const line = (ref: string) => `${'a'.repeat(40)}\t${ref}`;
+	it('compares exact vN tags numerically and ignores peeled and malformed refs', () => {
+		const refs = [
+			'refs/tags/v9',
+			'refs/tags/v10',
+			'refs/tags/v20^{}',
+			'refs/tags/v2.0',
+			'refs/tags/v02'
+		]
+			.map(line)
+			.join('\n');
+		expect(newestAppTag(refs, 'v2')).toBe('refs/tags/v10');
+		expect(newestAppTag(refs, 'refs/tags/v10')).toBeUndefined();
+		expect(newestAppTag(refs, 'refs/heads/main')).toBeUndefined();
 	});
 });

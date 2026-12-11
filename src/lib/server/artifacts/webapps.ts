@@ -6,8 +6,8 @@ import { promisify } from 'node:util';
 import docker from '../docker.js';
 import { closeArtifactBridge, openArtifactBridge } from './bridge.js';
 import { planBindings, type AppBinding, type ServiceEndpoint } from './bindings.js';
-import { artifactRemote, reviewAppCommit } from './gitCandidate.js';
-import type { AppManifest } from './manifest.js';
+import { artifactRemote, newestAppTag, reviewAppCommit } from './gitCandidate.js';
+import { needsUpdateReview, type AppManifest } from './manifest.js';
 import {
 	buildApp,
 	DEFAULT_RUNNER_IMAGE,
@@ -38,9 +38,12 @@ interface Review {
 	manifest: AppManifest;
 	created: number;
 	source?: AppSource;
+	change?: { appId: string; from: string; requiresBindings: boolean; rollback: boolean };
 }
 interface WebApp extends Review {
 	bindings: AppBinding[];
+	versions?: string[];
+	share?: { remote: string; tag: string };
 	running?: { id: string; build: AppBuild };
 }
 
@@ -169,9 +172,8 @@ async function stage(name: string, source?: AppSource): Promise<Review> {
 	}
 }
 
-/** Stage a user-selected Git revision. This does not install, build or start it. */
-export async function prepareAppImport(url: string, ref: string) {
-	const remote = artifactRemote(url);
+/** Reject ref expressions and unsafe argument or ref syntax. */
+function requireRef(ref: string) {
 	if (
 		!REF.test(ref) ||
 		ref.includes('..') ||
@@ -182,6 +184,12 @@ export async function prepareAppImport(url: string, ref: string) {
 	) {
 		throw new Error('Use a branch, tag or exact commit.');
 	}
+}
+
+/** Stage a user-selected Git revision. This does not install, build or start it. */
+export async function prepareAppImport(url: string, ref: string) {
+	const remote = artifactRemote(url);
+	requireRef(ref);
 	return stage(basename(new URL(remote).pathname).replace(/\.git$/, ''), { remote, ref });
 }
 
@@ -233,7 +241,7 @@ async function endpoints(
 export async function installWebApp(id: string, bindings: AppBinding[]) {
 	return exclusive(id, async () => {
 		const review = await appReview(id);
-		if (!review) throw new Error('Review expired. Check the repository again.');
+		if (!review || review.change) throw new Error('Review expired. Check the repository again.');
 		planBindings(review.manifest, bindings, await endpoints(review.manifest, bindings));
 		const app: WebApp = { ...review, bindings };
 		const source = pathOf(id, true);
@@ -279,30 +287,34 @@ async function ownedRunner(app: WebApp) {
 	return { container, running: info.State.Running };
 }
 
+/** Verify and build the exact approved revision, without touching its running version. */
+async function buildSelected(app: WebApp) {
+	const path = pathOf(app.id);
+	const review = await reviewAppCommit(join(path, 'repo.git'), app.commit, await template());
+	const plan = planBindings(
+		review.manifest,
+		app.bindings,
+		await endpoints(review.manifest, app.bindings)
+	);
+	if (plan.secretNames.length)
+		throw new Error('Secret-backed service bindings are not available yet.');
+	const archive = await git(path, '--git-dir=repo.git', 'archive', '--format=tar', review.commit);
+	return { build: await buildApp(docker, app.id, archive, runnerImage), plan };
+}
+
 /** Start the exact approved commit and record its container and build for later stop and reopen. */
 export async function startWebApp(id: string) {
 	return exclusive(id, async () => {
-		const app = await findWebApp(id);
-		if (!app) throw new Error('Web app not found.');
+		const app = await requireWebApp(id);
 		const current = await ownedRunner(app);
 		if (current?.running) return app;
 		if (app.running) await stop(app);
-		const path = pathOf(id);
-		const review = await reviewAppCommit(join(path, 'repo.git'), app.commit, await template());
-		const plan = planBindings(
-			review.manifest,
-			app.bindings,
-			await endpoints(review.manifest, app.bindings)
-		);
-		if (plan.secretNames.length)
-			throw new Error('Secret-backed service bindings are not available yet.');
-		const archive = await git(path, '--git-dir=repo.git', 'archive', '--format=tar', review.commit);
-		const build = await buildApp(docker, id, archive, runnerImage);
+		const { build, plan } = await buildSelected(app);
 		try {
 			const runner = await startPublishedApp(docker, build, id.slice(0, 20), plan);
 			try {
 				const next = { ...app, running: { id: runner.id, build } };
-				await state(path, 'webapp.json', next);
+				await state(pathOf(id), 'webapp.json', next);
 				return next;
 			} catch (cause) {
 				await runner.remove({ force: true });
@@ -312,6 +324,203 @@ export async function startWebApp(id: string) {
 			await removeAppBuild(docker, build).catch(() => {});
 			throw cause;
 		}
+	});
+}
+
+/** Require an existing installed app. */
+async function requireWebApp(id: string) {
+	const app = await findWebApp(id);
+	if (!app) throw new Error('Web app not found.');
+	return app;
+}
+
+/** Fetch or select a candidate without changing the running app or its current commit. */
+export async function prepareAppChange(id: string, ref: string, rollback = false) {
+	return exclusive(id, async () => {
+		const app = await requireWebApp(id);
+		const path = pathOf(id);
+		let source = app.source;
+		let commit = ref;
+		if (rollback) {
+			if (!app.versions?.includes(ref)) throw new Error('Choose a previous app version.');
+		} else {
+			if (!source) throw new Error('This app has no Git update source.');
+			let next = ref.trim();
+			if (!next && /^(?:refs\/tags\/)?v[1-9][0-9]{0,8}$/.test(source.ref)) {
+				const tags = await git(
+					path,
+					'--git-dir=repo.git',
+					'ls-remote',
+					'--tags',
+					'--refs',
+					'--',
+					source.remote
+				).catch(() => {
+					throw new Error('Could not read release tags from the Git remote.');
+				});
+				next = newestAppTag(tags.toString('utf8'), source.ref) ?? '';
+				if (!next) throw new Error('No newer DevHarbour version tags were found.');
+			}
+			if (!next && /^[a-f0-9]{40}$/.test(source.ref))
+				throw new Error('This app is pinned. Enter another tag, branch or commit.');
+			next ||= source.ref;
+			requireRef(next);
+			await git(
+				path,
+				'--git-dir=repo.git',
+				'fetch',
+				'--no-tags',
+				'--depth=1',
+				'--',
+				source.remote,
+				next
+			).catch(() => {
+				throw new Error('Could not fetch the Git revision. Check the ref and Git credentials.');
+			});
+			commit = (
+				await git(path, '--git-dir=repo.git', 'rev-parse', '--verify', 'FETCH_HEAD^{commit}')
+			)
+				.toString('utf8')
+				.trim();
+			source = { ...source, ref: next };
+		}
+		if (commit === app.commit) throw new Error('This revision is already installed.');
+		const checked = await reviewAppCommit(join(path, 'repo.git'), commit, await template());
+		const reviewId = randomBytes(32).toString('hex');
+		await git(
+			path,
+			'--git-dir=repo.git',
+			'update-ref',
+			`refs/devharbour/versions/${commit}`,
+			commit
+		);
+		const review: Review = {
+			id: reviewId,
+			name: app.name,
+			created: Date.now(),
+			source,
+			...checked,
+			change: {
+				appId: id,
+				from: app.commit,
+				requiresBindings: needsUpdateReview(app.manifest, checked.manifest),
+				rollback
+			}
+		};
+		await mkdir(pathOf(reviewId, true), { recursive: true, mode: 0o700 });
+		await state(pathOf(reviewId, true), 'review.json', review);
+		return review;
+	});
+}
+
+/** Build a reviewed replacement before switching. Keep the previous runner until the switch succeeds. */
+async function switchRevision(current: WebApp, next: WebApp) {
+	const { build, plan } = await buildSelected(next);
+	const path = pathOf(current.id);
+	const slug = current.id.slice(0, 20);
+	const stableName = `devharbour-app-${slug}`;
+	let previous: Awaited<ReturnType<typeof ownedRunner>>;
+	let replacement: Awaited<ReturnType<typeof startPublishedApp>> | undefined;
+	let renamed = false;
+	try {
+		previous = await ownedRunner(current);
+		if (previous) {
+			await previous.container.rename({ name: `${stableName}-previous-${randomUUID()}` });
+			renamed = true;
+		}
+		if (previous?.running) {
+			replacement = await startPublishedApp(docker, build, slug, plan);
+		}
+		await state(path, 'webapp.json', {
+			...next,
+			running: replacement ? { id: replacement.id, build } : undefined
+		});
+	} catch (cause) {
+		await replacement?.remove({ force: true }).catch(() => {});
+		if (renamed)
+			await previous?.container.rename({ name: stableName }).catch(() => {
+				console.error('[artifacts] Could not restore the previous runner name.');
+			});
+		await removeAppBuild(docker, build).catch(() => {});
+		throw cause;
+	}
+	if (current.running) {
+		await closeArtifactBridge(current.running.id);
+		await previous?.container.remove({ force: true }).catch(() => {
+			console.error('[artifacts] Could not remove the superseded runner.');
+		});
+		await removeAppBuild(docker, current.running.build).catch(() => {});
+	}
+	if (!replacement) await removeAppBuild(docker, build).catch(() => {});
+}
+
+/** Apply only the exact candidate and binding requirements that are still current. */
+export async function applyAppChange(reviewId: string, bindings: AppBinding[]) {
+	const initial = await appReview(reviewId);
+	if (!initial?.change) throw new Error('Review expired. Check the revision again.');
+	const { appId } = initial.change;
+	return exclusive(appId, async () => {
+		const review = await appReview(reviewId);
+		const current = await requireWebApp(appId);
+		if (!review?.change || review.change.from !== current.commit)
+			throw new Error('The app changed. Review the revision again.');
+		const checked = await reviewAppCommit(
+			join(pathOf(appId), 'repo.git'),
+			review.commit,
+			await template()
+		);
+		const mustRebind = needsUpdateReview(current.manifest, checked.manifest);
+		if (mustRebind !== review.change.requiresBindings)
+			throw new Error('The binding review changed. Review the revision again.');
+		const next: WebApp = {
+			...current,
+			...checked,
+			source: review.source,
+			bindings: mustRebind ? bindings : current.bindings,
+			versions: [...new Set([current.commit, ...(current.versions ?? [])])].filter(
+				(value) => value !== review.commit
+			)
+		};
+		await git(
+			pathOf(appId),
+			'--git-dir=repo.git',
+			'update-ref',
+			`refs/devharbour/versions/${current.commit}`,
+			current.commit
+		);
+		await switchRevision(current, next);
+		await rm(pathOf(reviewId, true), { recursive: true, force: true }).catch(() => {});
+		return appId;
+	});
+}
+
+/** Push one immutable tag to the operator-supplied remote. Never push local state or force a tag. */
+export async function shareWebApp(id: string, remoteValue: string, tag: string) {
+	const remote = artifactRemote(remoteValue);
+	if (!/^v[1-9][0-9]{0,8}$/.test(tag)) throw new Error('Use a version tag such as v1 or v2.');
+	return exclusive(id, async () => {
+		const app = await requireWebApp(id);
+		const path = pathOf(id);
+		await reviewAppCommit(join(path, 'repo.git'), app.commit, await template());
+		const ref = `refs/tags/${tag}`;
+		const local = (
+			await git(path, '--git-dir=repo.git', 'rev-parse', '--verify', ref).catch(() =>
+				Buffer.alloc(0)
+			)
+		)
+			.toString('utf8')
+			.trim();
+		if (local && local !== app.commit)
+			throw new Error('This tag already names a different revision.');
+		await git(path, '--git-dir=repo.git', 'push', '--', remote, `${app.commit}:${ref}`).catch(
+			() => {
+				throw new Error(
+					'Could not push the tag. Check the Git credentials and whether the tag already exists.'
+				);
+			}
+		);
+		await git(path, '--git-dir=repo.git', 'update-ref', ref, app.commit);
+		await state(path, 'webapp.json', { ...app, share: { remote, tag } });
 	});
 }
 
@@ -367,8 +576,28 @@ export async function listWebApps() {
 }
 
 /** Keep source and manifest review information, but never runtime internals. */
-export function appSummary({ id, name, commit, created, running, manifest, source }: WebApp) {
-	return { id, name, commit, created, manifest, source, started: Boolean(running) };
+export function appSummary({
+	id,
+	name,
+	commit,
+	created,
+	running,
+	manifest,
+	source,
+	versions,
+	share
+}: WebApp) {
+	return {
+		id,
+		name,
+		commit,
+		created,
+		manifest,
+		source,
+		versions: versions ?? [],
+		share,
+		started: Boolean(running)
+	};
 }
 
 /** Offer only running sibling services and their Docker network membership. */
