@@ -8,6 +8,7 @@ work log or a list of implementation steps.
 
 - [DevHarbour product specification](initial_specification.md)
 - [Desktop app shell and Brain pane](feature_app_shell/feature_specification_app_shell.md)
+- [Artifacts library and web app runners](feature_artifacts/feature_specification_artifacts.md) (proposed)
 - [Local workspaces, terminals, and bootstrap](feature_bootstrap/feature_specification_bootstrap.md)
 - [Brain shell access over MCP](feature_brain_access/feature_specification_brain_access.md)
 - [Compose sandboxes](feature_compose_sandbox/feature_specification_compose_sandbox.md)
