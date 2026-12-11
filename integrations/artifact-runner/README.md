@@ -10,3 +10,14 @@ Build the image for development:
 ```sh
 docker build -t devharbour/app-runner:template-v1 integrations/artifact-runner
 ```
+
+A development instance looks for `devharbour/app-runner:template-v1` by default. Set
+`DEVHARBOUR_APP_RUNNER_IMAGE` to use a different locally built tag. A repository checkout
+also needs `DEVHARBOUR_APP_TEMPLATE` set to the absolute path to `template/`; the
+DevHarbour Dockerfile already includes it.
+
+After building both dashboard outputs, run the disposable local production smoke:
+
+```sh
+node scripts/tests/artifact-webapp-smoke.mjs
+```

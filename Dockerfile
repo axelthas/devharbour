@@ -112,6 +112,7 @@ ENV OPENCHAMBER_DIST_DIR=/opt/openchamber-dist
 COPY plugins/tern-dev-bootstrap.sh /opt/dashboard/plugins/tern-dev-bootstrap.sh
 COPY scripts/ai-state.sh /opt/dashboard-ai/state.sh
 COPY scripts/opencode.sh /opt/dashboard-tools/bin/opencode
+COPY integrations/artifact-runner/template /opt/devharbour/artifact-template
 COPY docker-entrypoint.sh /app/docker-entrypoint.sh
 RUN chmod +x /app/docker-entrypoint.sh /opt/dashboard/plugins/tern-dev-bootstrap.sh \
        /opt/dashboard-ai/state.sh /opt/dashboard-tools/bin/opencode \

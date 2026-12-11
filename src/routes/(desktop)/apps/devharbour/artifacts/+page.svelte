@@ -1,16 +1,39 @@
 <script lang="ts">
 	import { resolve } from '$app/paths';
-	import { ArrowLeft, FileCode2, Layers, Search } from 'lucide-svelte';
+	import { enhance } from '$app/forms';
+	import { ArrowLeft, FileCode2, Globe, Layers, Search } from 'lucide-svelte';
 	import { withArtifactCsp } from '$lib/agentArtifactPreview';
 	import type { PageProps } from './$types';
 
-	let { data }: PageProps = $props();
+	let { data, form }: PageProps = $props();
+	let pending = $state(false);
+	const button =
+		'rounded-lg border border-[#81a1c1]/50 px-3 py-2 text-sm font-medium hover:bg-[#88c0d0]/15 disabled:opacity-50';
+	const input = 'min-w-0 rounded-lg border border-[#81a1c1]/50 bg-transparent px-3 py-2 text-sm';
 	let query = $state('');
 	const visible = $derived(
 		data.pages.filter(({ name, session }) =>
 			`${name} ${session ?? ''}`.toLowerCase().includes(query.trim().toLowerCase())
 		)
 	);
+
+	const visibleApps = $derived(
+		data.apps.filter(({ name, source }) =>
+			`${name} ${source?.remote ?? ''}`.toLowerCase().includes(query.trim().toLowerCase())
+		)
+	);
+
+	/** Prevent sending a second action while this one is pending. */
+	const submit: Parameters<typeof enhance>[1] = () => {
+		pending = true;
+		return async ({ update }) => {
+			try {
+				await update({ reset: false });
+			} finally {
+				pending = false;
+			}
+		};
+	};
 
 	/** Build a link to a Page or one version of it. */
 	function queryFor(id: string, version?: string) {
@@ -19,7 +42,124 @@
 </script>
 
 <!-- eslint-disable svelte/no-navigation-without-resolve -- query links append search parameters to resolved paths -->
-{#if data.detail}
+{#if form?.message}
+	<p role="alert" class="border-b border-[#bf616a]/35 bg-[#bf616a]/10 px-4 py-3 text-sm">
+		{form.message}
+	</p>
+{/if}
+{#if data.app}
+	{@const app = data.app}
+	<section class="flex h-full min-h-0 flex-col" aria-label="Web app">
+		<header class="flex flex-wrap items-center gap-3 border-b border-[#81a1c1]/30 p-3">
+			<a
+				href={resolve('/apps/devharbour/artifacts')}
+				class="flex items-center gap-1 rounded px-2 py-1 hover:bg-[#88c0d0]/15"
+				><ArrowLeft size={16} /> Library</a
+			>
+			<Globe size={18} />
+			<h2 class="min-w-0 flex-1 truncate font-semibold">{app.name}</h2>
+			<span class="font-mono text-xs opacity-75" title={app.commit}>{app.commit.slice(0, 8)}</span>
+			<form
+				method="POST"
+				action={`?/${app.started ? 'stop' : 'start'}&app=${app.id}`}
+				use:enhance={submit}
+			>
+				<input type="hidden" name="id" value={app.id} />
+				<button class={button} disabled={pending}
+					>{pending ? 'Working…' : app.started ? 'Stop' : 'Start'}</button
+				>
+			</form>
+		</header>
+		{#if app.started}
+			<iframe
+				class="min-h-0 w-full flex-1 border-0 bg-white"
+				title={app.name}
+				src={resolve('/api/artifacts/[id]/frame', { id: app.id })}
+			></iframe>
+		{:else}
+			<div class="grid flex-1 place-content-center justify-items-center gap-3 p-8 text-center">
+				<Globe size={26} />
+				<p class="font-medium">Web app stopped</p>
+				<p class="text-sm opacity-75">
+					Start builds the selected revision offline and opens it on its own origin.
+				</p>
+			</div>
+		{/if}
+	</section>
+{:else if data.review}
+	{@const item = data.review}
+	<section class="h-full overflow-auto p-6" aria-label="Review Git install">
+		<div class="mx-auto max-w-3xl space-y-4">
+			<a
+				href={resolve('/apps/devharbour/artifacts')}
+				class="inline-flex items-center gap-1 text-sm underline"><ArrowLeft size={16} /> Library</a
+			>
+			<h2 class="text-2xl font-semibold">Install {item.name}</h2>
+			<p class="text-sm break-all opacity-80">{item.source?.remote} · {item.source?.ref}</p>
+			<p class="font-mono text-xs" title={item.commit}>
+				Reviewed revision: {item.commit.slice(0, 12)}
+			</p>
+			{#if item.manifest.needs.length}
+				<p class="rounded-lg border border-[#d08770]/50 p-3 text-sm">
+					A runner can reach other peers on the selected network, not just the service you choose.
+					Use test networks and read-only credentials where possible.
+				</p>
+			{/if}
+			<form
+				method="POST"
+				action={`?/install&review=${item.id}`}
+				use:enhance={submit}
+				class="space-y-4"
+			>
+				<input type="hidden" name="id" value={item.id} />
+				{#each item.manifest.needs as need (need.key)}
+					<fieldset class="space-y-3 rounded-lg border border-[#81a1c1]/45 px-4 pb-4">
+						<legend class="px-1 font-semibold"
+							>{need.key} · {need.protocol} · {need.access}{need.optional
+								? ' · Optional'
+								: ' · Required'}</legend
+						>
+						{#if need.matchHint}<p class="text-sm opacity-75">
+								Suggested service: {need.matchHint}
+							</p>{/if}
+						{#if need.secret}<p class="text-sm font-medium">Requests secret: {need.secret}</p>{/if}
+						<div class="flex flex-wrap gap-3">
+							<label class="grid gap-1 text-sm"
+								>Service and network
+								<select class={input} name={`${need.key}_target`} required={!need.optional}>
+									<option value="">{need.optional ? 'Leave unbound' : 'Choose service'}</option>
+									{#each data.targets as target (target.id)}
+										{#each target.networks as network (network.id)}
+											<option value={`${target.id}:${network.id}`}
+												>{target.name} · {network.name}</option
+											>
+										{/each}
+									{/each}
+								</select>
+							</label>
+							<label class="grid gap-1 text-sm"
+								>Internal port<input
+									class={input}
+									name={`${need.key}_port`}
+									inputmode="numeric"
+									type="number"
+									min="1"
+									max="65535"
+									required={!need.optional}
+								/></label
+							>
+						</div>
+					</fieldset>
+				{:else}
+					<p class="text-sm opacity-75">This app does not request any sibling services.</p>
+				{/each}
+				<button class={button} disabled={pending}
+					>{pending ? 'Installing…' : 'Install stopped'}</button
+				>
+			</form>
+		</div>
+	</section>
+{:else if data.detail}
 	{@const detail = data.detail}
 	<section class="flex h-full flex-col" aria-label="Page preview">
 		<header class="flex flex-wrap items-center gap-3 border-b border-[#81a1c1]/30 p-3">
@@ -66,20 +206,80 @@
 			<div class="mb-6 flex flex-wrap items-end justify-between gap-4">
 				<div>
 					<h2 class="text-2xl font-semibold">Library</h2>
-					<p class="mt-1 text-sm opacity-75">Pages saved across Agent sessions.</p>
+					<p class="mt-1 text-sm opacity-75">Web apps and Pages saved across Agent sessions.</p>
 				</div>
 				<label class="flex items-center gap-2 rounded-lg border border-[#81a1c1]/50 px-3 py-2">
 					<Search size={16} /><input
 						type="search"
 						class="bg-transparent text-sm outline-none"
-						placeholder="Search Pages"
-						aria-label="Search Pages"
+						placeholder="Search artifacts"
+						aria-label="Search artifacts"
 						bind:value={query}
 					/>
 				</label>
 			</div>
-			{#if visible.length}
+			<div class="mb-6 flex flex-wrap gap-4 rounded-xl border border-[#81a1c1]/40 p-4">
+				<details class="flex-1">
+					<summary class="cursor-pointer text-sm font-medium">New web app</summary>
+					<form
+						method="POST"
+						action="?/create"
+						use:enhance={submit}
+						class="mt-3 flex flex-wrap items-end gap-2"
+					>
+						<label class="grid gap-1 text-sm"
+							>App name<input class={input} name="name" maxlength="80" required /></label
+						>
+						<button class={button} disabled={pending}>Create from template</button>
+					</form>
+				</details>
+				<details class="flex-1">
+					<summary class="cursor-pointer text-sm font-medium">Install from Git</summary>
+					<form
+						method="POST"
+						action="?/prepare"
+						use:enhance={submit}
+						class="mt-3 flex flex-wrap items-end gap-2"
+					>
+						<label class="grid gap-1 text-sm"
+							>Repository URL<input
+								class={input}
+								name="remote"
+								placeholder="https://gitlab.example/team/app.git"
+								required
+							/></label
+						>
+						<label class="grid gap-1 text-sm"
+							>Tag, branch or commit<input
+								class={input}
+								name="ref"
+								placeholder="v1"
+								required
+							/></label
+						>
+						<button class={button} disabled={pending}>{pending ? 'Checking…' : 'Review'}</button>
+					</form>
+				</details>
+			</div>
+			{#if visible.length || visibleApps.length}
 				<ul class="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
+					{#each visibleApps as app (app.id)}
+						<li>
+							<a
+								class="block rounded-xl border border-[#81a1c1]/40 p-4 hover:border-[#81a1c1] hover:bg-[#88c0d0]/10"
+								href={`${resolve('/apps/devharbour/artifacts')}?app=${app.id}`}
+								data-sveltekit-preload-data="off"
+							>
+								<div class="flex items-center gap-2 text-xs font-medium">
+									<Globe size={16} /> Web app
+								</div>
+								<h3 class="mt-3 truncate font-semibold">{app.name}</h3>
+								<p class="mt-1 font-mono text-xs opacity-75">
+									{app.commit.slice(0, 8)} · {app.started ? 'Started' : 'Stopped'}
+								</p>
+							</a>
+						</li>
+					{/each}
 					{#each visible as item (item.id)}
 						<li>
 							<a
@@ -103,7 +303,7 @@
 					class="grid justify-items-center gap-3 rounded-xl border border-dashed border-[#81a1c1]/50 p-12 text-center"
 				>
 					<Layers size={24} />
-					<p>{query ? 'No Pages match your search.' : 'No Pages yet.'}</p>
+					<p>{query ? 'No artifacts match your search.' : 'No artifacts yet.'}</p>
 					{#if !query}<a class="text-sm underline" href={resolve('/apps/devharbour/agent')}
 							>Open Agent to create a Page</a
 						>{/if}

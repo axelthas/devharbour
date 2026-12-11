@@ -1,0 +1,395 @@
+import { execFile } from 'node:child_process';
+import { randomBytes, randomUUID } from 'node:crypto';
+import { cp, mkdir, readFile, readdir, rename, rm, writeFile } from 'node:fs/promises';
+import { basename, join } from 'node:path';
+import { promisify } from 'node:util';
+import docker from '../docker.js';
+import { closeArtifactBridge, openArtifactBridge } from './bridge.js';
+import { planBindings, type AppBinding, type ServiceEndpoint } from './bindings.js';
+import { artifactRemote, reviewAppCommit } from './gitCandidate.js';
+import type { AppManifest } from './manifest.js';
+import {
+	buildApp,
+	DEFAULT_RUNNER_IMAGE,
+	removeAppBuild,
+	startPublishedApp,
+	type AppBuild
+} from './runner.js';
+
+const exec = promisify(execFile);
+const ID = /^[a-f0-9]{64}$/;
+const REF = /^(?:refs\/(?:heads|tags)\/)?[a-zA-Z0-9][a-zA-Z0-9._/-]{0,199}$/;
+const MAX_ARCHIVE = 16 * 1024 * 1024;
+const root = process.env.DASHBOARD_ARTIFACT_ROOT ?? '/dashboard-ai/artifacts';
+const templateDir = process.env.DEVHARBOUR_APP_TEMPLATE ?? '/opt/devharbour/artifact-template';
+const runnerImage = process.env.DEVHARBOUR_APP_RUNNER_IMAGE ?? DEFAULT_RUNNER_IMAGE;
+const reviewMs = 15 * 60_000;
+const shared = globalThis as typeof globalThis & { __devharbourArtifactMutations?: Set<string> };
+const busy = (shared.__devharbourArtifactMutations ??= new Set());
+
+interface AppSource {
+	remote: string;
+	ref: string;
+}
+interface Review {
+	id: string;
+	name: string;
+	commit: string;
+	manifest: AppManifest;
+	created: number;
+	source?: AppSource;
+}
+interface WebApp extends Review {
+	bindings: AppBinding[];
+	running?: { id: string; build: AppBuild };
+}
+
+/** Validate the opaque identifier before resolving a stored path. */
+function pathOf(id: string, staged = false) {
+	if (!ID.test(id)) throw new Error('Invalid web app ID.');
+	return join(staged ? join(root, '.reviews') : root, id);
+}
+
+/** Let only one lifecycle operation mutate an app at a time within this instance. */
+async function exclusive<T>(id: string, action: () => Promise<T>): Promise<T> {
+	if (busy.has(id)) throw new Error('Another action is running for this app.');
+	busy.add(id);
+	try {
+		return await action();
+	} finally {
+		busy.delete(id);
+	}
+}
+
+/** Do not let repository-controlled config, hooks, transports or submodules run on the dashboard. */
+async function git(cwd: string, ...args: string[]) {
+	const { stdout } = await exec(
+		'git',
+		[
+			'-c',
+			'core.hooksPath=/dev/null',
+			'-c',
+			'protocol.file.allow=never',
+			'-c',
+			'http.followRedirects=false',
+			...args
+		],
+		{
+			cwd,
+			encoding: 'buffer',
+			maxBuffer: MAX_ARCHIVE,
+			timeout: 45_000,
+			env: {
+				PATH: process.env.PATH,
+				HOME: process.env.HOME,
+				SSH_AUTH_SOCK: process.env.SSH_AUTH_SOCK,
+				GIT_CONFIG_GLOBAL: '/dev/null',
+				GIT_CONFIG_NOSYSTEM: '1',
+				GIT_TERMINAL_PROMPT: '0',
+				GIT_SSH_COMMAND: 'ssh -o BatchMode=yes -o StrictHostKeyChecking=yes',
+				GIT_ALLOW_PROTOCOL: 'https:ssh',
+				GIT_AUTHOR_NAME: 'DevHarbour',
+				GIT_AUTHOR_EMAIL: 'devharbour@localhost',
+				GIT_COMMITTER_NAME: 'DevHarbour',
+				GIT_COMMITTER_EMAIL: 'devharbour@localhost'
+			}
+		}
+	);
+	return stdout;
+}
+
+/** Load the exact package files distributed with this DevHarbour release. */
+async function template() {
+	const [packageJson, packageLock] = await Promise.all([
+		readFile(join(templateDir, 'package.json')),
+		readFile(join(templateDir, 'package-lock.json'))
+	]);
+	return { packageJson, packageLock };
+}
+
+/** Write a private state file atomically. Its contents never travel with Git. */
+async function state(path: string, name: string, value: Review | WebApp) {
+	const tmp = join(path, `.write-${randomUUID()}`);
+	await writeFile(tmp, JSON.stringify(value), { flag: 'wx', mode: 0o600 });
+	await rename(tmp, join(path, name));
+}
+
+/** Allocate a stopped app or create a staged repository, without checking out remote code. */
+async function stage(name: string, source?: AppSource): Promise<Review> {
+	const id = randomBytes(32).toString('hex');
+	const path = pathOf(id, true);
+	await mkdir(path, { recursive: true, mode: 0o700 });
+	try {
+		let commit: string;
+		if (source) {
+			await git(path, 'init', '--bare', '--template=', '--object-format=sha1', 'repo.git');
+			await git(
+				path,
+				'--git-dir=repo.git',
+				'fetch',
+				'--no-tags',
+				'--depth=1',
+				'--',
+				source.remote,
+				source.ref
+			).catch(() => {
+				throw new Error('Could not fetch that ref. Check the URL, ref and Git credentials.');
+			});
+			commit = (
+				await git(path, '--git-dir=repo.git', 'rev-parse', '--verify', 'FETCH_HEAD^{commit}')
+			)
+				.toString('utf8')
+				.trim();
+		} else {
+			await cp(templateDir, join(path, 'draft'), { recursive: true, errorOnExist: true });
+			const draft = join(path, 'draft');
+			await git(
+				draft,
+				'init',
+				'--template=',
+				'--initial-branch=main',
+				'--object-format=sha1',
+				'--separate-git-dir=../repo.git'
+			);
+			await git(draft, 'add', '-A');
+			await git(draft, 'commit', '--no-gpg-sign', '-m', 'Create DevHarbour web app');
+			commit = (await git(draft, 'rev-parse', 'HEAD')).toString('utf8').trim();
+			// Use explicit work-tree arguments when editing; do not keep a stale linked path across rename.
+			await rm(join(draft, '.git'));
+			await git(path, '--git-dir=repo.git', 'config', 'core.bare', 'true');
+		}
+		const checked = await reviewAppCommit(join(path, 'repo.git'), commit, await template());
+		await git(path, '--git-dir=repo.git', 'update-ref', 'refs/devharbour/selected', checked.commit);
+		const review = { id, name, created: Date.now(), source, ...checked };
+		await state(path, 'review.json', review);
+		return review;
+	} catch (cause) {
+		await rm(path, { force: true, recursive: true });
+		throw cause;
+	}
+}
+
+/** Stage a user-selected Git revision. This does not install, build or start it. */
+export async function prepareAppImport(url: string, ref: string) {
+	const remote = artifactRemote(url);
+	if (
+		!REF.test(ref) ||
+		ref.includes('..') ||
+		ref.includes('//') ||
+		ref.split('/').some((part) => part.startsWith('.') || part.endsWith('.lock')) ||
+		ref.endsWith('/') ||
+		ref.endsWith('.')
+	) {
+		throw new Error('Use a branch, tag or exact commit.');
+	}
+	return stage(basename(new URL(remote).pathname).replace(/\.git$/, ''), { remote, ref });
+}
+
+/** Read only the reviewed Git revision and only within the operator's review window. */
+export async function appReview(id: string): Promise<Review | undefined> {
+	const review = await readFile(join(pathOf(id, true), 'review.json'), 'utf8')
+		.then((data) => JSON.parse(data) as Review)
+		.catch(() => undefined);
+	if (review && review.created + reviewMs > Date.now()) return review;
+}
+
+/** Validate service IDs, network IDs and internal ports against Docker at review and again at start. */
+async function endpoints(
+	manifest: AppManifest,
+	bindings: AppBinding[]
+): Promise<ServiceEndpoint[]> {
+	return Promise.all(
+		bindings.map(async (binding) => {
+			const need = manifest.needs.find(({ key }) => key === binding.need);
+			if (!need || !ID.test(binding.containerId) || !ID.test(binding.networkId))
+				throw new Error('Invalid service or network.');
+			const container = await docker
+				.getContainer(binding.containerId)
+				.inspect()
+				.catch(() => null);
+			const observed = Object.values(container?.NetworkSettings.Networks ?? {}).find(
+				({ NetworkID }) => NetworkID === binding.networkId
+			);
+			if (
+				!container?.State.Running ||
+				container.Id !== binding.containerId ||
+				!observed ||
+				container.Config.Labels?.['devharbour.artifact.role']
+			) {
+				throw new Error(`Recheck the service binding for ${need.key}.`);
+			}
+			return {
+				containerId: container.Id,
+				networkId: observed.NetworkID,
+				address: observed.IPAddress || observed.GlobalIPv6Address,
+				port: binding.port,
+				protocol: need.protocol
+			};
+		})
+	);
+}
+
+/** Save a reviewed app stopped. Service bindings never enter the app Git repository. */
+export async function installWebApp(id: string, bindings: AppBinding[]) {
+	return exclusive(id, async () => {
+		const review = await appReview(id);
+		if (!review) throw new Error('Review expired. Check the repository again.');
+		planBindings(review.manifest, bindings, await endpoints(review.manifest, bindings));
+		const app: WebApp = { ...review, bindings };
+		const source = pathOf(id, true);
+		await state(source, 'webapp.json', app);
+		await rename(source, pathOf(id));
+		return app;
+	});
+}
+
+/** Create a web app from the fixed template. It does not start until the operator asks. */
+export async function createWebApp(name: string) {
+	const label = name.trim();
+	if (!label || label.length > 80) throw new Error('Use an app name of 1 to 80 characters.');
+	return installWebApp((await stage(label)).id, []);
+}
+
+/** Read stored app metadata without Git or Docker work. */
+export async function findWebApp(id: string): Promise<WebApp | undefined> {
+	return readFile(join(pathOf(id), 'webapp.json'), 'utf8')
+		.then((data) => JSON.parse(data) as WebApp)
+		.catch((cause: NodeJS.ErrnoException) => {
+			if (cause.code !== 'ENOENT') throw cause;
+			return undefined;
+		});
+}
+
+/** Return the current runner only if it still belongs to this app and this build. */
+async function ownedRunner(app: WebApp) {
+	const recorded = app.running;
+	if (!recorded || !ID.test(recorded.id)) return;
+	const container = docker.getContainer(recorded.id);
+	const info = await container.inspect().catch((cause) => {
+		if (cause.statusCode !== 404) throw cause;
+	});
+	if (!info) return;
+	if (
+		info.Config.Labels?.['devharbour.artifact.id'] !== app.id ||
+		info.Config.Labels['devharbour.artifact.role'] !== 'published' ||
+		info.Config.Labels['devharbour.artifact.build'] !== recorded.build.output
+	) {
+		throw new Error('The runner does not belong to this app.');
+	}
+	return { container, running: info.State.Running };
+}
+
+/** Start the exact approved commit and record its container and build for later stop and reopen. */
+export async function startWebApp(id: string) {
+	return exclusive(id, async () => {
+		const app = await findWebApp(id);
+		if (!app) throw new Error('Web app not found.');
+		const current = await ownedRunner(app);
+		if (current?.running) return app;
+		if (app.running) await stop(app);
+		const path = pathOf(id);
+		const review = await reviewAppCommit(join(path, 'repo.git'), app.commit, await template());
+		const plan = planBindings(
+			review.manifest,
+			app.bindings,
+			await endpoints(review.manifest, app.bindings)
+		);
+		if (plan.secretNames.length)
+			throw new Error('Secret-backed service bindings are not available yet.');
+		const archive = await git(path, '--git-dir=repo.git', 'archive', '--format=tar', review.commit);
+		const build = await buildApp(docker, id, archive, runnerImage);
+		try {
+			const runner = await startPublishedApp(docker, build, id.slice(0, 20), plan);
+			try {
+				const next = { ...app, running: { id: runner.id, build } };
+				await state(path, 'webapp.json', next);
+				return next;
+			} catch (cause) {
+				await runner.remove({ force: true });
+				throw cause;
+			}
+		} catch (cause) {
+			await removeAppBuild(docker, build).catch(() => {});
+			throw cause;
+		}
+	});
+}
+
+/** Stop exactly the recorded runner and keep the Git repository and bindings. */
+async function stop(app: WebApp) {
+	const recorded = app.running;
+	if (!recorded) return;
+	const owned = await ownedRunner(app);
+	await closeArtifactBridge(recorded.id);
+	await owned?.container.remove({ force: true });
+	await state(pathOf(app.id), 'webapp.json', { ...app, running: undefined });
+	await removeAppBuild(docker, recorded.build).catch((cause) => {
+		if (cause.statusCode !== 404)
+			console.error('[artifacts] Could not remove an app build volume.');
+	});
+}
+
+/** Stop the installed version; there is no change to any source container. */
+export async function stopWebApp(id: string) {
+	return exclusive(id, async () => {
+		const app = await findWebApp(id);
+		if (!app) throw new Error('Web app not found.');
+		await stop(app);
+	});
+}
+
+/** Return a runner ID for isolated framing only once live ownership is verified. */
+export async function openWebApp(id: string) {
+	const app = await findWebApp(id);
+	if (!app || busy.has(id)) return;
+	const owned = await ownedRunner(app);
+	if (!owned?.running || busy.has(id)) return;
+	await openArtifactBridge(owned.container.id);
+	if (!busy.has(id)) return owned.container.id;
+	await closeArtifactBridge(owned.container.id);
+}
+
+/** Return serializable row data without Docker IDs, credentials or build paths. */
+export async function listWebApps() {
+	const files = await readdir(root, { withFileTypes: true }).catch(
+		(cause: NodeJS.ErrnoException) => {
+			if (cause.code === 'ENOENT') return [];
+			throw cause;
+		}
+	);
+	const rows = [];
+	for (const entry of files) {
+		if (!entry.isDirectory() || !ID.test(entry.name)) continue;
+		const app = await findWebApp(entry.name);
+		if (app) rows.push(appSummary(app));
+	}
+	return rows.sort((a, b) => b.created - a.created || a.name.localeCompare(b.name));
+}
+
+/** Keep source and manifest review information, but never runtime internals. */
+export function appSummary({ id, name, commit, created, running, manifest, source }: WebApp) {
+	return { id, name, commit, created, manifest, source, started: Boolean(running) };
+}
+
+/** Offer only running sibling services and their Docker network membership. */
+export async function appServiceTargets() {
+	const containers = await docker.listContainers();
+	return containers.flatMap((item) => {
+		if (item.Labels?.['devharbour.artifact.role'] || !ID.test(item.Id)) return [];
+		const networks = Object.entries(item.NetworkSettings?.Networks ?? {}).flatMap(
+			([name, details]) =>
+				ID.test(details.NetworkID) && !['host', 'none'].includes(name)
+					? [{ id: details.NetworkID, name }]
+					: []
+		);
+		return networks.length
+			? [
+					{
+						id: item.Id,
+						name: (item.Names[0] ?? item.Id.slice(0, 12)).replace(/^\//, ''),
+						networks
+					}
+				]
+			: [];
+	});
+}

@@ -1,18 +1,138 @@
-import { error } from '@sveltejs/kit';
+import { error, fail, redirect } from '@sveltejs/kit';
 import { pageLibrary } from '$lib/server/artifacts/pages';
-import type { PageServerLoad } from './$types';
+import {
+	appReview,
+	appServiceTargets,
+	appSummary,
+	createWebApp,
+	findWebApp,
+	installWebApp,
+	listWebApps,
+	prepareAppImport,
+	startWebApp,
+	stopWebApp
+} from '$lib/server/artifacts/webapps';
+import type { AppBinding } from '$lib/server/artifacts/bindings';
+import type { Actions, PageServerLoad } from './$types';
 
-/** Return either the library list or one immutable Page revision. */
+const ID = /^[a-f0-9]{64}$/;
+
+/** Return the library list or a review, app or immutable Page detail. */
 export const load: PageServerLoad = async ({ url, setHeaders }) => {
 	setHeaders({ 'cache-control': 'no-store' });
-	const id = url.searchParams.get('page');
-	if (id) {
-		const preview = await pageLibrary.preview(id, url.searchParams.get('version') ?? undefined);
+	const pageId = url.searchParams.get('page');
+	const appId = url.searchParams.get('app');
+	const reviewId = url.searchParams.get('review');
+	if (pageId) {
+		const preview = await pageLibrary.preview(pageId, url.searchParams.get('version') ?? undefined);
 		if (!preview) error(404, 'Page or version not found.');
-		const entry = (await pageLibrary.list()).find((page) => page.id === id);
+		const entry = (await pageLibrary.list()).find((page) => page.id === pageId);
 		if (!entry) error(404, 'Page not found.');
-		return { detail: { ...entry, ...preview }, pages: [] };
+		return {
+			detail: { ...entry, ...preview },
+			pages: [],
+			apps: [],
+			app: null,
+			review: null,
+			targets: []
+		};
+	}
+	if (appId) {
+		const app = ID.test(appId) ? await findWebApp(appId) : undefined;
+		if (!app) error(404, 'Web app not found.');
+		return { detail: null, pages: [], apps: [], app: appSummary(app), review: null, targets: [] };
+	}
+	if (reviewId) {
+		const review = ID.test(reviewId) ? await appReview(reviewId) : undefined;
+		if (!review) error(404, 'Review expired. Check the repository again.');
+		const targets = review.manifest.needs.length ? await appServiceTargets() : [];
+		return { detail: null, pages: [], apps: [], app: null, review, targets };
 	}
 	await pageLibrary.discover();
-	return { detail: null, pages: await pageLibrary.list() };
+	const [pages, apps] = await Promise.all([pageLibrary.list(), listWebApps()]);
+	return { detail: null, pages, apps, app: null, review: null, targets: [] };
+};
+
+/** Read a required text field from the dashboard form. */
+function field(form: FormData, name: string) {
+	const value = form.get(name);
+	if (typeof value !== 'string') throw new Error('Complete the required fields.');
+	return value;
+}
+
+/** Return expected operator errors without leaking Docker or Git internals. */
+function failure(cause: unknown, fallback: string) {
+	const message = cause instanceof Error && cause.constructor === Error ? cause.message : fallback;
+	// IO and child-process errors carry implementation details in their messages.
+	return fail(400, {
+		message:
+			cause && typeof cause === 'object' && ('code' in cause || 'statusCode' in cause)
+				? fallback
+				: message
+	});
+}
+
+export const actions: Actions = {
+	prepare: async ({ request, url }) => {
+		let id: string;
+		try {
+			const form = await request.formData();
+			({ id } = await prepareAppImport(field(form, 'remote').trim(), field(form, 'ref').trim()));
+		} catch (cause) {
+			return failure(cause, 'Could not review the repository.');
+		}
+		redirect(303, `${url.pathname}?review=${id}`);
+	},
+	install: async ({ request, url }) => {
+		let id: string;
+		try {
+			const form = await request.formData();
+			id = field(form, 'id');
+			const review = await appReview(id);
+			if (!review) throw new Error('Review expired. Check the repository again.');
+			const bindings: AppBinding[] = [];
+			for (const need of review.manifest.needs) {
+				const target = field(form, `${need.key}_target`);
+				if (!target) continue;
+				const [containerId, networkId, extra] = target.split(':');
+				if (!ID.test(containerId) || !ID.test(networkId ?? '') || extra !== undefined)
+					throw new Error('Choose a valid service.');
+				const port = Number(field(form, `${need.key}_port`));
+				bindings.push({ need: need.key, containerId, networkId, port });
+			}
+			await installWebApp(id, bindings);
+		} catch (cause) {
+			return failure(cause, 'Could not install the app.');
+		}
+		redirect(303, `${url.pathname}?app=${id}`);
+	},
+	create: async ({ request, url }) => {
+		let id: string;
+		try {
+			({ id } = await createWebApp(field(await request.formData(), 'name')));
+		} catch (cause) {
+			return failure(cause, 'Could not create the web app.');
+		}
+		redirect(303, `${url.pathname}?app=${id}`);
+	},
+	start: async ({ request, url }) => {
+		let id: string;
+		try {
+			id = field(await request.formData(), 'id');
+			await startWebApp(id);
+		} catch (cause) {
+			return failure(cause, 'Could not start the web app.');
+		}
+		redirect(303, `${url.pathname}?app=${id}`);
+	},
+	stop: async ({ request, url }) => {
+		let id: string;
+		try {
+			id = field(await request.formData(), 'id');
+			await stopWebApp(id);
+		} catch (cause) {
+			return failure(cause, 'Could not stop the web app.');
+		}
+		redirect(303, `${url.pathname}?app=${id}`);
+	}
 };

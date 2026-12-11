@@ -4,9 +4,13 @@ Builds on [Desktop app shell and Brain pane](../feature_app_shell/feature_specif
 [Brain shell access over MCP](../feature_brain_access/feature_specification_brain_access.md)
 and [Managed Settings and recreation](../feature_settings/feature_specification_settings.md).
 
-**Proposed** in [#96](https://github.com/axelthas/devharbour/issues/96). The current implementation validates the web app manifest and provides the central Page library.
-Web app runners and Git install are not yet wired. The Agent Page editor continues to use the
-behavior described in [Artifacts](../feature_app_shell/feature_specification_app_shell.md#artifacts).
+**In progress** in [#96](https://github.com/axelthas/devharbour/issues/96).
+The library captures Pages and their versions. Web apps can be created from the template or
+staged from Git, reviewed, started and stopped. The local origin smoke uses a disposable
+production server. The Tailscale frame uses the existing service-origin allocator and still
+needs a live tailnet test. The draft runner, Agent tools, secrets, and Git sharing and updates
+are target behavior, not yet available. The Agent Page editor still follows
+[Artifacts](../feature_app_shell/feature_specification_app_shell.md#artifacts).
 
 ## Purpose and scope
 
@@ -111,8 +115,8 @@ DevHarbour has exactly two artifact kinds. Each kind has a fixed contract.
   does not restrict access to individual peers on a shared network. The binding review
   must show this reach; use dedicated networks and service credentials where isolation
   is required.
-- The app listens on a Unix socket in a volume shared with DevHarbour. DevHarbour proxies
-  HTTP and WebSocket requests to that socket.
+- The app listens on a Unix socket private to the runner. DevHarbour proxies HTTP and
+  WebSockets through a fixed Docker exec relay, as it does for the Editor.
 
 ### Needs and bindings
 
