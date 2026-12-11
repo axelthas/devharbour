@@ -1,12 +1,18 @@
 <script lang="ts">
 	import { resolve } from '$app/paths';
 	import { enhance } from '$app/forms';
+	import { page } from '$app/state';
+	import BrainAccessDialog from '$lib/components/BrainAccessDialog.svelte';
+	import { useBrainAccess } from '$lib/brainAccess.svelte';
 	import { ArrowLeft, FileCode2, Globe, Layers, Search } from 'lucide-svelte';
 	import { withArtifactCsp } from '$lib/agentArtifactPreview';
 	import type { PageProps } from './$types';
 
 	let { data, form }: PageProps = $props();
 	let pending = $state(false);
+	const access = useBrainAccess();
+	let grantOpen = $state(false);
+	const draft = $derived(page.url.searchParams.get('draft') === '1');
 	const button =
 		'rounded-lg border border-[#81a1c1]/50 px-3 py-2 text-sm font-medium hover:bg-[#88c0d0]/15 disabled:opacity-50';
 	const input = 'min-w-0 rounded-lg border border-[#81a1c1]/50 bg-transparent px-3 py-2 text-sm';
@@ -70,6 +76,60 @@
 				>
 			</form>
 		</header>
+		<nav
+			class="flex flex-wrap items-center gap-3 border-b border-[#81a1c1]/30 px-4 py-2"
+			aria-label="App preview"
+		>
+			<a
+				class="rounded px-2 py-1 text-sm hover:bg-[#88c0d0]/15"
+				aria-current={!draft ? 'page' : undefined}
+				href={`${resolve('/apps/devharbour/artifacts')}?app=${app.id}`}>Published</a
+			>
+			<a
+				class="rounded px-2 py-1 text-sm hover:bg-[#88c0d0]/15"
+				aria-current={draft ? 'page' : undefined}
+				href={`${resolve('/apps/devharbour/artifacts')}?app=${app.id}&draft=1`}>Draft</a
+			>
+			{#if draft}
+				<form
+					method="POST"
+					action={`?/${app.draft?.active ? 'pause' : 'edit'}&app=${app.id}&draft=1`}
+					use:enhance={submit}
+				>
+					<input type="hidden" name="id" value={app.id} />
+					<button class={button} disabled={pending}
+						>{app.draft?.active ? 'Pause draft' : 'Start draft'}</button
+					>
+				</form>
+				{#if app.draft?.id && access}
+					<button type="button" class={button} onclick={() => (grantOpen = true)}
+						>Review Agent access</button
+					>
+					{#if grantOpen}<BrainAccessDialog
+							{access}
+							container={{ id: app.draft.id, projectName: app.draft.name }}
+							grant={access.grantFor(app.draft.id)}
+							onClose={() => (grantOpen = false)}
+						/>{/if}
+				{/if}
+				{#if app.draft?.active}
+					<form method="POST" action={`?/save&app=${app.id}&draft=1`} use:enhance={submit}>
+						<input type="hidden" name="id" value={app.id} /><button
+							class={button}
+							disabled={pending}>Save draft</button
+						>
+					</form>
+				{/if}
+				{#if app.draft?.saved && app.draft.saved !== app.commit}
+					<form method="POST" action={`?/publish&app=${app.id}&draft=1`} use:enhance={submit}>
+						<input type="hidden" name="id" value={app.id} /><button
+							class={button}
+							disabled={pending}>Review publish</button
+						>
+					</form>
+				{/if}
+			{/if}
+		</nav>
 		<details class="shrink-0 border-b border-[#81a1c1]/30 px-4 py-2">
 			<summary class="cursor-pointer text-sm font-medium">Git and versions</summary>
 			<div class="flex flex-wrap gap-5 py-3">
@@ -143,7 +203,29 @@
 					Shared at <code>{app.share.remote}</code>, tag <code>{app.share.tag}</code>.
 				</p>{/if}
 		</details>
-		{#if app.started}
+		{#if draft}
+			{#if app.draft?.active}
+				<div class="border-b border-[#81a1c1]/30 px-4 py-2 text-xs">
+					Networkless draft · target <code>{app.draft.name}</code> · edit in <code>/app</code>{app
+						.draft.saved
+						? ` · saved ${app.draft.saved.slice(0, 8)}`
+						: ''}
+				</div>
+				<iframe
+					class="min-h-0 w-full flex-1 border-0 bg-white"
+					title={`Draft: ${app.name}`}
+					src={`${resolve('/api/artifacts/[id]/frame', { id: app.id })}?draft=1`}
+				></iframe>
+			{:else}
+				<div class="grid flex-1 place-content-center justify-items-center gap-3 p-8 text-center">
+					<Globe size={26} />
+					<p class="font-medium">Draft paused</p>
+					<p class="text-sm opacity-75">
+						Start a separate networkless preview. The published version will not change.
+					</p>
+				</div>
+			{/if}
+		{:else if app.started}
 			<iframe
 				class="min-h-0 w-full flex-1 border-0 bg-white"
 				title={app.name}
@@ -168,7 +250,13 @@
 				class="inline-flex items-center gap-1 text-sm underline"><ArrowLeft size={16} /> Library</a
 			>
 			<h2 class="text-2xl font-semibold">
-				{item.change ? (item.change.rollback ? 'Roll back' : 'Update') : 'Install'}
+				{item.change
+					? item.change.publish
+						? 'Publish'
+						: item.change.rollback
+							? 'Roll back'
+							: 'Update'
+					: 'Install'}
 				{item.name}
 			</h2>
 			<p class="text-sm break-all opacity-80">{item.source?.remote} · {item.source?.ref}</p>

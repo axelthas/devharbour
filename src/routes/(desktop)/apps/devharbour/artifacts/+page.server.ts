@@ -6,6 +6,10 @@ import {
 	appServiceTargets,
 	appSummary,
 	createWebApp,
+	editWebApp,
+	pauseWebAppEdit,
+	reviewWebAppDraft,
+	saveWebAppDraft,
 	findWebApp,
 	installWebApp,
 	listWebApps,
@@ -147,6 +151,45 @@ export const actions: Actions = {
 			return failure(cause, 'Could not create the web app.');
 		}
 		redirect(303, `${url.pathname}?app=${id}`);
+	},
+	edit: async ({ request, url }) => {
+		let id: string;
+		try {
+			id = field(await request.formData(), 'id');
+			await editWebApp(id);
+		} catch (cause) {
+			return failure(cause, 'Could not open the draft.');
+		}
+		redirect(303, `${url.pathname}?app=${id}&draft=1`);
+	},
+	pause: async ({ request, url }) => {
+		let id: string;
+		try {
+			id = field(await request.formData(), 'id');
+			await pauseWebAppEdit(id);
+		} catch (cause) {
+			return failure(cause, 'Could not pause the draft.');
+		}
+		redirect(303, `${url.pathname}?app=${id}&draft=1`);
+	},
+	save: async ({ request, url }) => {
+		let id: string;
+		try {
+			id = field(await request.formData(), 'id');
+			await saveWebAppDraft(id);
+		} catch (cause) {
+			return failure(cause, 'Could not save the draft.');
+		}
+		redirect(303, `${url.pathname}?app=${id}&draft=1`);
+	},
+	publish: async ({ request, url }) => {
+		let review: string;
+		try {
+			({ id: review } = await reviewWebAppDraft(field(await request.formData(), 'id')));
+		} catch (cause) {
+			return failure(cause, 'Could not review the saved draft.');
+		}
+		redirect(303, `${url.pathname}?review=${review}`);
 	},
 	start: async ({ request, url }) => {
 		let id: string;

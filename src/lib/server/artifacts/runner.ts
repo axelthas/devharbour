@@ -31,6 +31,16 @@ export interface AppBuild {
 	output: string;
 }
 
+export interface DraftBuild {
+	container: string;
+	workspace: string;
+}
+
+const DRAFT_COMMAND = [
+	'test -d /app/node_modules || cp -R /opt/devharbour/template/node_modules /app/node_modules',
+	'exec node /opt/devharbour/draft.mjs'
+].join(' && ');
+
 /** Common container settings. Nothing from DevHarbour's process environment is inherited. */
 function isolatedHost(networkMode: string): Docker.HostConfig {
 	return {
@@ -197,24 +207,144 @@ export async function startPublishedApp(
 	});
 	try {
 		await container.start();
-		for (let attempt = 0; attempt < 25; attempt++) {
-			const inspected = await container.inspect();
-			if (!inspected.State.Running) throw new Error('App exited before opening its socket.');
-			const actual = Object.values(inspected.NetworkSettings.Networks)
-				.map(({ NetworkID }) => NetworkID)
-				.sort();
-			if (networks.length && actual.join(',') !== [...binding.networkIds].sort().join(',')) {
-				throw new Error('Docker did not apply the approved app networks.');
-			}
-			const probe = await execCapture(container.id, ['node', '-e', ALIVE], {
-				timeoutMs: 1000
-			}).catch(() => null);
-			if (probe?.code === 0) return container;
-			await sleep(200);
-		}
-		throw new Error('App did not open its Unix socket.');
+		await ready(container, binding.networkIds);
+		return container;
 	} catch (cause) {
 		await container.remove({ force: true }).catch(() => {});
 		throw cause;
 	}
+}
+
+/** Verify the runner has only the expected network reach and is listening on its private socket. */
+async function ready(container: Docker.Container, expectedNetworks: readonly string[]) {
+	for (let attempt = 0; attempt < 25; attempt++) {
+		const info = await container.inspect();
+		if (!info.State.Running) throw new Error('App exited before opening its socket.');
+		const networks = info.NetworkSettings.Networks;
+		const actual = Object.values(networks)
+			.map(({ NetworkID }) => NetworkID)
+			.sort();
+		if (
+			expectedNetworks.length
+				? actual.join(',') !== [...expectedNetworks].sort().join(',')
+				: Object.keys(networks).some((key) => key !== 'none')
+		) {
+			throw new Error('Docker did not apply the approved app networks.');
+		}
+		const probe = await execCapture(container.id, ['node', '-e', ALIVE], { timeoutMs: 1000 }).catch(
+			() => null
+		);
+		if (probe?.code === 0) return;
+		await sleep(200);
+	}
+	throw new Error('App did not open its Unix socket.');
+}
+
+/** Verify the workspace volume before using it as this app's sole writable mount. */
+async function draftVolume(docker: Docker, artifact: string, workspace: string) {
+	const volume = docker.getVolume(workspace);
+	const info = await volume.inspect();
+	if (
+		info.Labels?.[ARTIFACT_LABEL] !== artifact ||
+		info.Labels?.[ROLE_LABEL] !== 'draft-workspace'
+	) {
+		throw new Error('Draft workspace ownership changed.');
+	}
+	return volume;
+}
+
+/** Create a networkless, non-root Vite runner, with no published port. */
+export async function startDraftApp(
+	docker: Docker,
+	artifact: string,
+	slug: string,
+	source: Buffer | undefined,
+	image: string,
+	workspace?: string,
+	draftHost?: string
+): Promise<DraftBuild> {
+	requireId(artifact);
+	if (!SLUG.test(slug) || Boolean(source) === Boolean(workspace))
+		throw new Error('Invalid draft workspace.');
+	const pinned = await docker
+		.getImage(image)
+		.inspect()
+		.catch(() => {
+			throw new Error('The DevHarbour app runner image is not installed.');
+		});
+	if (!/^sha256:[a-f0-9]{64}$/.test(pinned.Id)) throw new Error('Could not pin the runner image.');
+	const name = workspace ?? `devharbour-artifact-draft-${randomUUID()}`;
+	if (workspace) await draftVolume(docker, artifact, workspace);
+	else await appVolume(docker, name, artifact, 'draft-workspace');
+	let container: Docker.Container | undefined;
+	try {
+		container = await docker.createContainer({
+			name: `devharbour-app-${slug}-draft`,
+			Image: pinned.Id,
+			User: 'node',
+			WorkingDir: '/app',
+			Entrypoint: ['/bin/sh', '-ec'],
+			Cmd: [DRAFT_COMMAND],
+			Env: [
+				'HOME=/tmp',
+				`SOCKET_PATH=${APP_SOCKET}`,
+				...(draftHost ? [`DEVHARBOUR_DRAFT_HOST=${draftHost}`] : [])
+			],
+			Labels: {
+				...BASE_LABELS,
+				[ARTIFACT_LABEL]: artifact,
+				[ROLE_LABEL]: 'draft',
+				[BUILD_LABEL]: name
+			},
+			HostConfig: { ...isolatedHost('none'), Mounts: [mount(name, '/app', false)] }
+		});
+		if (source) await container.putArchive(source, { path: '/app', copyUIDGID: '1' });
+		await container.start();
+		await ready(container, []);
+		return { container: container.id, workspace: name };
+	} catch (cause) {
+		await container?.remove({ force: true }).catch(() => {});
+		if (!workspace)
+			await docker
+				.getVolume(name)
+				.remove()
+				.catch(() => {});
+		throw cause;
+	}
+}
+
+/** Return only the temporary container that owns this app's draft workspace. */
+export async function inspectDraftApp(docker: Docker, artifact: string, draft: DraftBuild) {
+	requireId(artifact);
+	requireId(draft.container);
+	const container = docker.getContainer(draft.container);
+	const info = await container.inspect().catch((cause) => {
+		if (cause.statusCode !== 404) throw cause;
+	});
+	if (!info) return;
+	if (
+		info.Config.Labels?.[ARTIFACT_LABEL] !== artifact ||
+		info.Config.Labels[ROLE_LABEL] !== 'draft' ||
+		info.Config.Labels[BUILD_LABEL] !== draft.workspace
+	) {
+		throw new Error('The draft runner does not belong to this app.');
+	}
+	return {
+		container,
+		running: info.State.Running,
+		startedAt: info.State.StartedAt,
+		commands: info.ExecIDs?.length ?? 0
+	};
+}
+
+/** Stop only a verified draft container and retain its mutable workspace for the next edit. */
+export async function stopDraftApp(docker: Docker, artifact: string, draft: DraftBuild) {
+	const info = await inspectDraftApp(docker, artifact, draft);
+	await info?.container.remove({ force: true });
+}
+
+/** Remove a discarded draft workspace only after verifying its ownership. */
+export async function removeDraftWorkspace(docker: Docker, artifact: string, workspace: string) {
+	const volume = await draftVolume(docker, artifact, workspace);
+	await volume.remove();
 }

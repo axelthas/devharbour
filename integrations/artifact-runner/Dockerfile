@@ -7,6 +7,7 @@ FROM node:24-bookworm-slim
 COPY --from=dependencies /package-cache /opt/devharbour/npm-cache
 COPY --from=dependencies /template/node_modules /opt/devharbour/template/node_modules
 COPY template /opt/devharbour/template
+COPY draft.mjs snapshot.mjs source-policy.mjs /opt/devharbour/
 RUN install -d -o node -g node /app /source /output
 WORKDIR /app
 ENV NPM_CONFIG_OFFLINE=true

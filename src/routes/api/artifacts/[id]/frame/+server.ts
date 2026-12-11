@@ -9,7 +9,9 @@ import type { RequestHandler } from './$types';
 /** Provide only an authenticated frame for a live runner of this installed app. */
 export const GET: RequestHandler = async ({ url, params, request }) => {
 	if (!/^[a-f0-9]{64}$/.test(params.id)) error(404, 'Web app not found.');
-	const runner = await openWebApp(params.id).catch(() => undefined);
+	const runner = await openWebApp(params.id, url.searchParams.get('draft') === '1').catch(
+		() => undefined
+	);
 	if (!runner) error(409, 'The web app is not running. Stop it and start it again.');
 	const local = localServiceDock();
 	try {

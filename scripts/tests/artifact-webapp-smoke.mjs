@@ -98,8 +98,10 @@ async function seedVersions(path) {
 }
 
 /** Use the current app frame's one-time ticket below the actual dashboard origin. */
-async function openRunningPage(base, app, cookie) {
-	const frame = await fetch(`${base}/api/artifacts/${app}/frame`, { headers: { cookie } });
+async function openRunningPage(base, app, cookie, draft = false) {
+	const frame = await fetch(`${base}/api/artifacts/${app}/frame${draft ? '?draft=1' : ''}`, {
+		headers: { cookie }
+	});
 	assert.equal(frame.status, 200);
 	const handoff = new URL(/<iframe src="([^"]+)"/.exec(await frame.text())[1]);
 	assert.notEqual(handoff.origin, base);
@@ -217,8 +219,45 @@ async function main() {
 			if (valid) assert.notEqual(playback.origin, initial.origin);
 			else assert.equal(playback.origin, initial.origin);
 		}
+		const post = (url, fields) =>
+			fetch(`${base}${path}?/${url}`, {
+				method: 'POST',
+				headers: { accept: 'text/html', origin: base, cookie },
+				body: new URLSearchParams(fields),
+				redirect: 'manual'
+			});
+		const edited = await post(`edit&app=${app}&draft=1`, { id: app });
+		assert.equal(edited.status, 303);
+		const draft = await openRunningPage(base, app, cookie, true);
+		assert.match(draft.page, /Previous smoke revision/);
+		const published = await openRunningPage(base, app, cookie);
+		assert.notEqual(draft.origin, published.origin);
+		const info = JSON.parse(await readFile(join(temp, 'artifacts', app, 'webapp.json'), 'utf8'));
+		assert.match(info.draft.container, /^[a-f0-9]{64}$/);
+		execFileSync('docker', [
+			'exec',
+			'--user',
+			'node',
+			info.draft.container,
+			'node',
+			'-e',
+			`require('node:fs').writeFileSync('/app/src/routes/+page.svelte', '<h1>Published from the draft</h1>');`
+		]);
+		const saved = await post(`save&app=${app}&draft=1`, { id: app });
+		assert.equal(saved.status, 303, (await saved.text()).slice(0, 500));
+		assert.match((await openRunningPage(base, app, cookie)).page, /Previous smoke revision/);
+		const propose = await post(`publish&app=${app}&draft=1`, { id: app });
+		assert.equal(propose.status, 303);
+		const publishReview = new URL(propose.headers.get('location'), base).searchParams.get('review');
+		const applied = await post(`install&review=${publishReview}`, { id: publishReview });
+		assert.equal(applied.status, 303);
+		assert.match((await openRunningPage(base, app, cookie)).page, /Published from the draft/);
+		assert.equal(
+			(await fetch(`${base}/api/artifacts/${app}/frame?draft=1`, { headers: { cookie } })).status,
+			409
+		);
 		console.log(
-			'Artifacts smoke: imported a Page, served a template app, kept a running app after a bad build, and rolled back to a reviewed revision.'
+			'Artifacts smoke: imported a Page, served a template app, kept a running app after a bad build, rolled back, and saved and published a separate draft.'
 		);
 	} catch (cause) {
 		console.error(logs.slice(-6000));
@@ -226,6 +265,19 @@ async function main() {
 	} finally {
 		try {
 			if (app && cookie) {
+				const metadata = await readFile(join(temp, 'artifacts', app, 'webapp.json'), 'utf8')
+					.then(JSON.parse)
+					.catch(() => undefined);
+				if (metadata?.draft) {
+					await fetch(`${base}${path}?/pause&app=${app}&draft=1`, {
+						method: 'POST',
+						headers: { accept: 'text/html', origin: base, cookie },
+						body: new URLSearchParams({ id: app }),
+						redirect: 'manual'
+					});
+					assert.match(metadata.draft.workspace, /^devharbour-artifact-draft-[a-f0-9-]+$/);
+					execFileSync('docker', ['volume', 'rm', metadata.draft.workspace]);
+				}
 				const stopped = await fetch(`${base}${path}?/stop&app=${app}`, {
 					method: 'POST',
 					headers: { accept: 'text/html', origin: base, cookie },

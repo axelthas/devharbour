@@ -1,10 +1,11 @@
 import { execFile } from 'node:child_process';
 import { randomBytes, randomUUID } from 'node:crypto';
-import { cp, mkdir, readFile, readdir, rename, rm, writeFile } from 'node:fs/promises';
+import { cp, mkdir, mkdtemp, readFile, readdir, rename, rm, writeFile } from 'node:fs/promises';
 import { basename, join } from 'node:path';
 import { promisify } from 'node:util';
 import docker from '../docker.js';
-import { closeArtifactBridge, openArtifactBridge } from './bridge.js';
+import { saveDraftTree } from './draftSnapshot.js';
+import { artifactBridgeActivity, closeArtifactBridge, openArtifactBridge } from './bridge.js';
 import { planBindings, type AppBinding, type ServiceEndpoint } from './bindings.js';
 import { artifactRemote, newestAppTag, reviewAppCommit } from './gitCandidate.js';
 import { needsUpdateReview, type AppManifest } from './manifest.js';
@@ -13,6 +14,10 @@ import {
 	DEFAULT_RUNNER_IMAGE,
 	removeAppBuild,
 	startPublishedApp,
+	startDraftApp,
+	inspectDraftApp,
+	stopDraftApp,
+	type DraftBuild,
 	type AppBuild
 } from './runner.js';
 
@@ -24,8 +29,10 @@ const root = process.env.DASHBOARD_ARTIFACT_ROOT ?? '/dashboard-ai/artifacts';
 const templateDir = process.env.DEVHARBOUR_APP_TEMPLATE ?? '/opt/devharbour/artifact-template';
 const runnerImage = process.env.DEVHARBOUR_APP_RUNNER_IMAGE ?? DEFAULT_RUNNER_IMAGE;
 const reviewMs = 15 * 60_000;
+const draftIdleMs = 30 * 60_000;
 const shared = globalThis as typeof globalThis & { __devharbourArtifactMutations?: Set<string> };
 const busy = (shared.__devharbourArtifactMutations ??= new Set());
+const draftActivity = new Map<string, number>();
 
 interface AppSource {
 	remote: string;
@@ -38,11 +45,18 @@ interface Review {
 	manifest: AppManifest;
 	created: number;
 	source?: AppSource;
-	change?: { appId: string; from: string; requiresBindings: boolean; rollback: boolean };
+	change?: {
+		appId: string;
+		from: string;
+		requiresBindings: boolean;
+		rollback: boolean;
+		publish?: boolean;
+	};
 }
 interface WebApp extends Review {
 	bindings: AppBinding[];
 	versions?: string[];
+	draft?: DraftBuild & { active: boolean; saved?: string; base: string };
 	share?: { remote: string; tag: string };
 	running?: { id: string; build: AppBuild };
 }
@@ -341,6 +355,8 @@ export async function prepareAppChange(id: string, ref: string, rollback = false
 		const path = pathOf(id);
 		let source = app.source;
 		let commit = ref;
+		if (app.draft && (app.draft.active || app.draft.saved !== app.commit))
+			throw new Error('Finish the local draft before changing Git revisions.');
 		if (rollback) {
 			if (!app.versions?.includes(ref)) throw new Error('Choose a previous app version.');
 		} else {
@@ -413,6 +429,160 @@ export async function prepareAppChange(id: string, ref: string, rollback = false
 	});
 }
 
+/** Start an isolated draft preview from the approved revision or its existing draft volume. */
+export async function editWebApp(id: string) {
+	monitorDrafts();
+	return exclusive(id, async () => {
+		const app = await requireWebApp(id);
+		const path = pathOf(id);
+		const old = app.draft;
+		const inspected = old ? await inspectDraftApp(docker, id, old) : undefined;
+		if (old && inspected?.running) return;
+		if (old) await stopDraftApp(docker, id, old);
+		if (old && old.base !== app.commit && old.saved !== app.commit)
+			throw new Error(
+				'This draft is based on another version. Publish or restore the original version before editing.'
+			);
+		const source = old
+			? undefined
+			: await git(path, '--git-dir=repo.git', 'archive', '--format=tar', app.commit);
+		const draftHost = process.env.ORIGIN ? new URL(process.env.ORIGIN).hostname : undefined;
+		const launched = await startDraftApp(
+			docker,
+			id,
+			id.slice(0, 20),
+			source,
+			runnerImage,
+			old?.workspace,
+			draftHost
+		);
+		try {
+			await state(path, 'webapp.json', {
+				...app,
+				draft: { ...launched, active: true, saved: old?.saved, base: old?.base ?? app.commit }
+			});
+		} catch (cause) {
+			await stopDraftApp(docker, id, launched).catch(() => {});
+			throw cause;
+		}
+	});
+}
+
+/** Stop the draft but leave its editable volume. This does not stop the published runner. */
+export async function pauseWebAppEdit(id: string) {
+	return exclusive(id, async () => pauseDraft(await requireWebApp(id)));
+}
+
+/** Stop a draft after its caller has locked the corresponding app. */
+async function pauseDraft(app: WebApp) {
+	if (!app.draft) return;
+	await closeArtifactBridge(app.draft.container);
+	await stopDraftApp(docker, app.id, app.draft);
+	draftActivity.delete(app.draft.container);
+	await state(pathOf(app.id), 'webapp.json', { ...app, draft: { ...app.draft, active: false } });
+}
+
+/** Reconcile temporary runners when this dashboard uses the library. */
+function monitorDrafts() {
+	if (shared.__devharbourDraftSweep) return;
+	shared.__devharbourDraftSweep = setInterval(() => void sweepDrafts().catch(() => {}), 60_000);
+	shared.__devharbourDraftSweep.unref();
+}
+
+/** Keep a preview stream or a live Agent exec active; remove only the matching idle draft. */
+async function sweepDrafts(now = Date.now()) {
+	for (const app of await listWebApps()) {
+		if (!app.draft?.active || busy.has(app.id)) continue;
+		await exclusive(app.id, async () => {
+			const current = await requireWebApp(app.id);
+			const draft = current.draft;
+			if (!draft?.active) return;
+			const inspected = await inspectDraftApp(docker, app.id, draft);
+			if (!inspected?.running) return pauseDraft(current);
+			const preview = artifactBridgeActivity(draft.container);
+			if (preview?.busy || inspected.commands) draftActivity.set(draft.container, now);
+			const lastActivity = Math.max(
+				Date.parse(inspected.startedAt),
+				preview?.last ?? 0,
+				draftActivity.get(draft.container) ?? 0
+			);
+			if (now - lastActivity >= draftIdleMs) await pauseDraft(current);
+		}).catch(() => {});
+	}
+}
+
+/** Capture verified files, then save an immutable draft commit without changing the published revision. */
+export async function saveWebAppDraft(id: string) {
+	return exclusive(id, async () => {
+		const app = await requireWebApp(id);
+		const draft = app.draft;
+		const own = draft && (await inspectDraftApp(docker, id, draft));
+		if (!draft || !own?.running) throw new Error('Open the draft before saving.');
+		const path = pathOf(id);
+		const scratch = await mkdtemp(join(path, '.snapshot-'));
+		try {
+			await saveDraftTree(own.container.id, scratch);
+			const args = ['--git-dir=repo.git', `--work-tree=${scratch}`];
+			await git(path, ...args, 'read-tree', '--empty');
+			await git(path, ...args, 'add', '--force', '--all', '--', '.');
+			const tree = (await git(path, ...args, 'write-tree')).toString('utf8').trim();
+			const parent = draft.saved ?? app.commit;
+			const oldTree = (await git(path, ...args, 'rev-parse', `${parent}^{tree}`))
+				.toString('utf8')
+				.trim();
+			if (tree === oldTree) return;
+			const commit = (
+				await git(path, ...args, 'commit-tree', tree, '-p', parent, '-m', 'Save app draft')
+			)
+				.toString('utf8')
+				.trim();
+			await reviewAppCommit(join(path, 'repo.git'), commit, await template());
+			await git(
+				path,
+				'--git-dir=repo.git',
+				'update-ref',
+				`refs/devharbour/versions/${commit}`,
+				commit
+			);
+			await state(path, 'webapp.json', { ...app, draft: { ...draft, saved: commit } });
+		} finally {
+			await rm(scratch, { recursive: true, force: true });
+		}
+	});
+}
+
+/** Pin the latest saved draft for a separate operator review before publishing. */
+export async function reviewWebAppDraft(id: string) {
+	return exclusive(id, async () => {
+		const app = await requireWebApp(id);
+		if (!app.draft?.saved || app.draft.saved === app.commit)
+			throw new Error('Save an edited draft before publishing.');
+		const checked = await reviewAppCommit(
+			join(pathOf(id), 'repo.git'),
+			app.draft.saved,
+			await template()
+		);
+		const reviewId = randomBytes(32).toString('hex');
+		const review: Review = {
+			id: reviewId,
+			name: app.name,
+			created: Date.now(),
+			source: app.source,
+			...checked,
+			change: {
+				appId: id,
+				from: app.commit,
+				requiresBindings: needsUpdateReview(app.manifest, checked.manifest),
+				rollback: false,
+				publish: true
+			}
+		};
+		await mkdir(pathOf(reviewId, true), { recursive: true, mode: 0o700 });
+		await state(pathOf(reviewId, true), 'review.json', review);
+		return review;
+	});
+}
+
 /** Build a reviewed replacement before switching. Keep the previous runner until the switch succeeds. */
 async function switchRevision(current: WebApp, next: WebApp) {
 	const { build, plan } = await buildSelected(next);
@@ -469,6 +639,14 @@ export async function applyAppChange(reviewId: string, bindings: AppBinding[]) {
 			review.commit,
 			await template()
 		);
+		if (review.change.publish && current.draft?.saved !== review.commit)
+			throw new Error('The saved draft changed. Review it again.');
+		if (
+			!review.change.publish &&
+			current.draft &&
+			(current.draft.active || current.draft.saved !== current.commit)
+		)
+			throw new Error('Finish the local draft before changing Git revisions.');
 		const mustRebind = needsUpdateReview(current.manifest, checked.manifest);
 		if (mustRebind !== review.change.requiresBindings)
 			throw new Error('The binding review changed. Review the revision again.');
@@ -489,6 +667,21 @@ export async function applyAppChange(reviewId: string, bindings: AppBinding[]) {
 			current.commit
 		);
 		await switchRevision(current, next);
+		if (review.change.publish && next.draft) {
+			const draft = next.draft;
+			const published = await requireWebApp(appId);
+			await closeArtifactBridge(draft.container);
+			await stopDraftApp(docker, appId, draft)
+				.then(() =>
+					state(pathOf(appId), 'webapp.json', {
+						...published,
+						draft: { ...draft, active: false, base: review.commit }
+					})
+				)
+				.catch(() => {
+					console.error('[artifacts] Published the new version, but could not pause the draft.');
+				});
+		}
 		await rm(pathOf(reviewId, true), { recursive: true, force: true }).catch(() => {});
 		return appId;
 	});
@@ -548,11 +741,13 @@ export async function stopWebApp(id: string) {
 }
 
 /** Return a runner ID for isolated framing only once live ownership is verified. */
-export async function openWebApp(id: string) {
+export async function openWebApp(id: string, draft = false) {
 	const app = await findWebApp(id);
 	if (!app || busy.has(id)) return;
-	const owned = await ownedRunner(app);
-	if (!owned?.running || busy.has(id)) return;
+	const owned = draft
+		? app.draft?.active && (await inspectDraftApp(docker, id, app.draft))
+		: await ownedRunner(app);
+	if (!owned || !owned.running || busy.has(id)) return;
 	await openArtifactBridge(owned.container.id);
 	if (!busy.has(id)) return owned.container.id;
 	await closeArtifactBridge(owned.container.id);
@@ -560,6 +755,7 @@ export async function openWebApp(id: string) {
 
 /** Return serializable row data without Docker IDs, credentials or build paths. */
 export async function listWebApps() {
+	monitorDrafts();
 	const files = await readdir(root, { withFileTypes: true }).catch(
 		(cause: NodeJS.ErrnoException) => {
 			if (cause.code === 'ENOENT') return [];
@@ -585,7 +781,8 @@ export function appSummary({
 	manifest,
 	source,
 	versions,
-	share
+	share,
+	draft
 }: WebApp) {
 	return {
 		id,
@@ -596,6 +793,14 @@ export function appSummary({
 		source,
 		versions: versions ?? [],
 		share,
+		draft: draft
+			? {
+					id: draft.active ? draft.container.slice(0, 12) : undefined,
+					name: `devharbour-app-${id.slice(0, 20)}-draft`,
+					saved: draft.saved,
+					active: draft.active
+				}
+			: undefined,
 		started: Boolean(running)
 	};
 }

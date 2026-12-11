@@ -17,6 +17,7 @@ interface Bridge {
 	server: Server;
 	port: number;
 	connections: Set<Duplex>;
+	lastUsed: () => number;
 }
 
 const shared = globalThis as typeof globalThis & {
@@ -45,11 +46,13 @@ async function transport(id: string): Promise<Duplex> {
 async function listen(id: string): Promise<Bridge> {
 	const key = randomBytes(32);
 	const connections = new Set<Duplex>();
+	let last = Date.now();
 	const server = createServer({ requestTimeout: 30_000 }, (incoming, response) => {
 		if (!authorized(incoming, key)) {
 			response.writeHead(403, { connection: 'close' }).end();
 			return;
 		}
+		last = Date.now();
 		const headers = { ...incoming.headers, connection: 'close' };
 		delete headers[KEY_HEADER as keyof typeof headers];
 		const outgoing = request(
@@ -92,6 +95,7 @@ async function listen(id: string): Promise<Bridge> {
 			socket.end('HTTP/1.1 403 Forbidden\r\nConnection: close\r\nContent-Length: 0\r\n\r\n');
 			return;
 		}
+		last = Date.now();
 		socket.pause();
 		void transport(id).then(
 			(stream) => {
@@ -120,7 +124,13 @@ async function listen(id: string): Promise<Bridge> {
 		server.once('error', reject);
 		server.listen(0, '127.0.0.1', resolve);
 	});
-	return { key, server, port: (server.address() as AddressInfo).port, connections };
+	return {
+		key,
+		server,
+		port: (server.address() as AddressInfo).port,
+		connections,
+		lastUsed: () => last
+	};
 }
 
 /** Open one loopback bridge for a previously verified runner ID. */
@@ -175,4 +185,10 @@ export function inspectArtifactBridge(id: string) {
 export function artifactUpstreamHeaders(id: string): Record<string, string> | undefined {
 	const bridge = active.get(id);
 	return bridge ? { [KEY_HEADER]: bridge.key.toString('hex') } : undefined;
+}
+
+/** Return preview activity for the draft idle policy without exposing the bridge credential. */
+export function artifactBridgeActivity(id: string) {
+	const bridge = active.get(id);
+	return bridge ? { busy: bridge.connections.size > 0, last: bridge.lastUsed() } : undefined;
 }

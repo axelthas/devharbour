@@ -10,7 +10,9 @@ staged from Git, reviewed, started and stopped. The local origin smoke uses a di
 production server. The Tailscale frame uses the existing service-origin allocator and still
 needs a live tailnet test. Git sharing pushes one selected revision as an immutable tag.
 Updates and rollback use an explicit review and build the candidate before switching.
-The draft runner, Agent tools and secrets are target behavior, not yet available. The Agent Page editor still follows
+Edits use a temporary networkless draft runner. The operator can grant Agent access, save
+a draft commit and review it for publication. Dedicated artifact MCP tools, secret files and
+draft service bindings are target behavior, not yet available. The Agent Page editor still follows
 [Artifacts](../feature_app_shell/feature_specification_app_shell.md#artifacts).
 
 ## Purpose and scope

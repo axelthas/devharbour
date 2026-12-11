@@ -1,6 +1,6 @@
 import { execFileSync } from 'node:child_process';
 import { randomBytes, randomUUID } from 'node:crypto';
-import { cp, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { cp, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type Docker from 'dockerode';
@@ -15,8 +15,17 @@ import {
 	inspectArtifactBridge,
 	openArtifactBridge
 } from './bridge';
+import { saveDraftTree } from './draftSnapshot';
 import { parseAppManifest } from './manifest';
-import { buildApp, removeAppBuild, startPublishedApp, type AppBuild } from './runner';
+import {
+	buildApp,
+	removeAppBuild,
+	startPublishedApp,
+	startDraftApp,
+	stopDraftApp,
+	removeDraftWorkspace,
+	type AppBuild
+} from './runner';
 
 const image = process.env.DEVHARBOUR_ARTIFACT_TEST_IMAGE;
 let project: string | undefined;
@@ -36,6 +45,51 @@ afterEach(async () => {
 });
 
 describe.skipIf(!image)('isolated artifact runner (Docker)', () => {
+	it('runs a writable networkless draft and keeps its private edits when paused', async () => {
+		const app = randomBytes(32).toString('hex');
+		const slug = `test-${app.slice(0, 12)}`;
+		project = await mkdtemp(join(tmpdir(), 'devharbour-artifact-draft-'));
+		const source = execFileSync('git', [
+			'archive',
+			'--format=tar',
+			'HEAD:integrations/artifact-runner/template'
+		]);
+		let draft = await startDraftApp(docker, app, slug, source, image!);
+		try {
+			const info = await docker.getContainer(draft.container).inspect();
+			expect(Object.keys(info.NetworkSettings.Networks)).toEqual(['none']);
+			expect(info.Config.User).toBe('node');
+			expect(info.Mounts.map(({ Destination }) => Destination)).toEqual(['/app']);
+			const before = await execCapture(draft.container, [
+				'node',
+				'-e',
+				`require('node:http').get({ socketPath: '/tmp/devharbour-app.sock', path: '/', headers: { host: 'localhost' } }, response => response.pipe(process.stdout));`
+			]);
+			expect(before.stdout).toContain('Your app is running');
+			const update = await execCapture(draft.container, [
+				'node',
+				'-e',
+				`require('node:fs').writeFileSync('/app/src/routes/+page.svelte','<h1>Changed draft</h1>');`
+			]);
+			expect(update).toMatchObject({ code: 0 });
+			await saveDraftTree(draft.container, project);
+			expect(await readFile(join(project, 'src/routes/+page.svelte'), 'utf8')).toBe(
+				'<h1>Changed draft</h1>'
+			);
+			await stopDraftApp(docker, app, draft);
+			draft = await startDraftApp(docker, app, slug, undefined, image!, draft.workspace);
+			const after = await execCapture(draft.container, [
+				'node',
+				'-e',
+				`process.stdout.write(require('node:fs').readFileSync('/app/src/routes/+page.svelte'));`
+			]);
+			expect(after.stdout).toBe('<h1>Changed draft</h1>');
+		} finally {
+			await stopDraftApp(docker, app, draft).catch(() => {});
+			await removeDraftWorkspace(docker, app, draft.workspace);
+		}
+	}, 180_000);
+
 	it('builds offline and serves real sibling data over a private Unix socket', async () => {
 		const name = `artifact-smoke-${randomUUID()}`;
 		const artifact = randomBytes(32).toString('hex');
