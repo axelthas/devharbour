@@ -19,6 +19,12 @@ import {
 	tailscaleSettings
 } from './lib/server/tailscaleServiceRuntime.js';
 import { startLocalServiceDock } from './lib/server/localServiceDock.js';
+import {
+	ARTIFACT_SERVICE_PORT,
+	artifactUpstreamHeaders,
+	closeArtifactBridges,
+	inspectArtifactBridge
+} from './lib/server/artifacts/bridge.js';
 import { publishFrameAncestors } from './lib/server/frameAncestors.js';
 import { dashboardRoute, startDashboardServe } from './lib/server/tailscaleDashboard.js';
 import { installShutdown } from './lib/server/shutdown.js';
@@ -66,6 +72,12 @@ const localDock = localDockEnabled
 			PORT,
 			async (id, port) => {
 				// An editor session is a DevHarbour-owned HTTP bridge on loopback.
+				const artifact = inspectArtifactBridge(id);
+				if (artifact) {
+					if (port !== ARTIFACT_SERVICE_PORT) throw new Error('Port is not enabled.');
+					const binding = artifact.NetworkSettings.Ports[`${ARTIFACT_SERVICE_PORT}/tcp`];
+					return { id: artifact.Id, protocol: 'http' as const, port: Number(binding[0].HostPort) };
+				}
 				const editor = inspectEditor(id);
 				if (editor) {
 					const binding = editor.NetworkSettings.Ports[`${EDITOR_SERVICE_PORT}/tcp`];
@@ -90,7 +102,7 @@ const localDock = localDockEnabled
 				};
 			},
 			{
-				upstreamHeaders: (id) => (inspectEditor(id) ? editorUpstreamHeaders(id) : undefined),
+				upstreamHeaders: (id) => artifactUpstreamHeaders(id) ?? editorUpstreamHeaders(id),
 				// code-server webviews load their content through a service worker.
 				workerScripts: editorWorkerScripts
 			}
@@ -110,16 +122,17 @@ const tailscaleRuntime =
 				client: tailscaleClient,
 				allocate: allocateServePort,
 				inspect: (id) => {
-					const local = inspectEditor(id) ?? inspectAi(id);
+					const local = inspectArtifactBridge(id) ?? inspectEditor(id) ?? inspectAi(id);
 					return local ? Promise.resolve(local) : docker.getContainer(id).inspect();
 				},
 				authenticated: isCookieHeaderAuthenticated,
 				ports: resolveServicePorts(),
 				// An editor session is a DevHarbour-owned HTTP bridge on loopback.
-				upstreamHeaders: editorUpstreamHeaders,
+				upstreamHeaders: (id) => artifactUpstreamHeaders(id) ?? editorUpstreamHeaders(id),
 				// code-server webviews load their content through a service worker.
 				workerScripts: editorWorkerScripts,
 				resolveProtocol: async (info, port, policy) =>
+					(inspectArtifactBridge(info.Id) && port === ARTIFACT_SERVICE_PORT) ||
 					inspectEditor(info.Id)
 						? 'http'
 						: serviceProtocol(
@@ -174,6 +187,7 @@ let dashboardServe: Awaited<ReturnType<typeof startDashboardServe>> | null = nul
 async function closeResources() {
 	// Editors keep running in their containers and stop when their idle time ends.
 	closeEditorBridges();
+	void closeArtifactBridges();
 	if (brainServer) {
 		brainServer.closeAllConnections();
 		await new Promise<void>((resolve) => brainServer.close(() => resolve()));

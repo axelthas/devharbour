@@ -1,0 +1,113 @@
+import { execFileSync } from 'node:child_process';
+import { randomBytes, randomUUID } from 'node:crypto';
+import { cp, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import type Docker from 'dockerode';
+import { afterEach, describe, expect, it } from 'vitest';
+import docker from '../docker';
+import { execCapture } from '../editor/exec';
+import { planBindings } from './bindings';
+import {
+	ARTIFACT_SERVICE_PORT,
+	artifactUpstreamHeaders,
+	closeArtifactBridge,
+	inspectArtifactBridge,
+	openArtifactBridge
+} from './bridge';
+import { parseAppManifest } from './manifest';
+import { buildApp, removeAppBuild, startPublishedApp, type AppBuild } from './runner';
+
+const image = process.env.DEVHARBOUR_ARTIFACT_TEST_IMAGE;
+let project: string | undefined;
+let network: Docker.Network | undefined;
+let sibling: Docker.Container | undefined;
+let runner: Docker.Container | undefined;
+let build: AppBuild | undefined;
+
+/** Clean up only the isolated resources created by this test. */
+afterEach(async () => {
+	if (runner) await closeArtifactBridge(runner.id);
+	await runner?.remove({ force: true });
+	if (build) await removeAppBuild(docker, build);
+	await sibling?.remove({ force: true });
+	await network?.remove();
+	if (project) await rm(project, { recursive: true, force: true });
+});
+
+describe.skipIf(!image)('isolated artifact runner (Docker)', () => {
+	it('builds offline and serves real sibling data over a private Unix socket', async () => {
+		const name = `artifact-smoke-${randomUUID()}`;
+		const artifact = randomBytes(32).toString('hex');
+		project = await mkdtemp(join(tmpdir(), 'devharbour-runner-'));
+		await cp('integrations/artifact-runner/template', project, { recursive: true });
+		const route = join(project, 'src/routes/data');
+		await mkdir(route);
+		await writeFile(
+			join(route, '+server.ts'),
+			`export async function GET({ request }: { request: Request }) {
+			const response = await fetch(process.env.DEVHARBOUR_NEED_STATUS_URL!);
+			return new Response(await response.text(), { headers: { 'x-received-key': request.headers.has('x-devharbour-artifact-key') ? 'yes' : 'no' } });
+		}`
+		);
+		const source = execFileSync('tar', ['-cf', '-', '-C', project, '.']);
+		build = await buildApp(docker, artifact, source, image).catch((cause) => {
+			if (cause instanceof Error && cause.cause) console.error(cause.cause);
+			throw cause;
+		});
+		network = await docker.createNetwork({ Name: name, Driver: 'bridge', Internal: true });
+		sibling = await docker.createContainer({
+			Image: image,
+			Cmd: [
+				'node',
+				'-e',
+				`require('node:http').createServer((_, r) => r.end('sibling service')).listen(8080, '0.0.0.0')`
+			],
+			HostConfig: { NetworkMode: name }
+		});
+		await sibling.start();
+		const { Id: networkId } = await network.inspect();
+		const inspection = await sibling.inspect();
+		const { Id: containerId } = inspection;
+		const manifest = parseAppManifest(
+			'{"kind":"webapp","templateVersion":1,"needs":[{"key":"status","protocol":"http","access":"read"}]}'
+		);
+		const plan = planBindings(
+			manifest,
+			[{ need: 'status', networkId, containerId, port: 8080 }],
+			[
+				{
+					networkId,
+					containerId,
+					port: 8080,
+					protocol: 'http',
+					address: inspection.NetworkSettings.Networks[name].IPAddress
+				}
+			]
+		);
+		runner = await startPublishedApp(docker, build, name.slice(0, 39), plan);
+		const info = await runner.inspect();
+		expect(info.Config.User).toBe('node');
+		expect(info.HostConfig.ReadonlyRootfs).toBe(true);
+		expect(Object.values(info.NetworkSettings.Ports ?? {}).filter(Boolean)).toEqual([]);
+		expect(Object.keys(info.NetworkSettings.Networks)).toEqual([name]);
+		expect(info.Mounts.map(({ Destination }) => Destination)).toEqual(['/output']);
+		const result = await execCapture(runner.id, [
+			'node',
+			'-e',
+			`require('node:http').get({ socketPath: '/tmp/devharbour-app.sock', path: '/data' }, response => response.pipe(process.stdout));`
+		]);
+		expect(result).toMatchObject({ code: 0, stdout: 'sibling service' });
+		await openArtifactBridge(runner.id);
+		const hostPort = inspectArtifactBridge(runner.id)?.NetworkSettings.Ports[
+			`${ARTIFACT_SERVICE_PORT}/tcp`
+		][0].HostPort;
+		const address = `http://127.0.0.1:${hostPort}/data`;
+		const denied = await fetch(address);
+		expect(denied.status).toBe(403);
+		const served = await fetch(address, { headers: artifactUpstreamHeaders(runner.id) });
+		expect(served.status).toBe(200);
+		expect(served.headers.get('x-received-key')).toBe('no');
+		expect(await served.text()).toBe('sibling service');
+	}, 180_000);
+});
