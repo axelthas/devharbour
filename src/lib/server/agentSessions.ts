@@ -218,7 +218,7 @@ async function artifactRoot(scratch: string): Promise<string> {
 }
 
 /** List HTML files up to two folders deep under artifacts/, newest first. Symlinks are skipped. */
-export async function listArtifacts(scratch: string): Promise<ArtifactInfo[]> {
+export async function listArtifacts(scratch: string, limit = 50): Promise<ArtifactInfo[]> {
 	const { readdir, lstat } = await import('node:fs/promises');
 	if (!(await artifactRoot(scratch).catch(() => undefined))) return [];
 	const found: ArtifactInfo[] = [];
@@ -237,7 +237,7 @@ export async function listArtifacts(scratch: string): Promise<ArtifactInfo[]> {
 		}
 	}
 	await walk('artifacts', 0);
-	return found.sort((a, b) => b.updated - a.updated).slice(0, 50);
+	return found.sort((a, b) => b.updated - a.updated).slice(0, limit);
 }
 
 /** Read one artifact as text. The path must stay inside artifacts/ after resolving symlinks. */

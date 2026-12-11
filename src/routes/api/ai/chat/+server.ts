@@ -5,6 +5,8 @@
  */
 import { error, json } from '@sveltejs/kit';
 import { mkdir } from 'node:fs/promises';
+import { basename } from 'node:path';
+import { pageLibrary } from '$lib/server/artifacts/pages';
 import {
 	AGENT_ROOT,
 	agentMetadata,
@@ -322,7 +324,14 @@ export const GET: RequestHandler = async ({ url, request }) => {
 	if (action === 'artifacts' || action === 'artifact') {
 		const directory = (info.location as { directory?: string } | undefined)?.directory ?? '';
 		const scratch = await scratchOf(directory).catch(() => error(404, 'Session folder not found.'));
-		if (action === 'artifacts') return json({ data: await listArtifacts(scratch) }, NO_STORE);
+		if (action === 'artifacts') {
+			const data = await listArtifacts(scratch);
+			if (data.length)
+				await pageLibrary.capture(basename(scratch), info.id).catch((cause) => {
+					console.error('[artifacts] Could not save Agent Pages', (cause as Error).name);
+				});
+			return json({ data }, NO_STORE);
+		}
 		const html = await readArtifact(scratch, url.searchParams.get('path')).catch(() =>
 			error(404, 'Artifact not found.')
 		);

@@ -4,9 +4,9 @@ Builds on [Desktop app shell and Brain pane](../feature_app_shell/feature_specif
 [Brain shell access over MCP](../feature_brain_access/feature_specification_brain_access.md)
 and [Managed Settings and recreation](../feature_settings/feature_specification_settings.md).
 
-**Proposed** in [#96](https://github.com/axelthas/devharbour/issues/96). The first implementation slice validates the web app manifest and detects changes that require
-Git update review. It does not change the current artifact behavior described in
-[Artifacts](../feature_app_shell/feature_specification_app_shell.md#artifacts).
+**Proposed** in [#96](https://github.com/axelthas/devharbour/issues/96). The current implementation validates the web app manifest and provides the central Page library.
+Web app runners and Git install are not yet wired. The Agent Page editor continues to use the
+behavior described in [Artifacts](../feature_app_shell/feature_specification_app_shell.md#artifacts).
 
 ## Purpose and scope
 
@@ -64,6 +64,10 @@ DevHarbour has exactly two artifact kinds. Each kind has a fixed contract.
   AI volume. The library is the source of truth. An Agent session links to artifacts; it
   does not own them.
 - Every save is a commit. A published web app version is a tag (`v<N>`).
+- The Page compatibility bridge captures distinct HTML versions observed by the Agent while
+  it refreshes the session artifact list. The library imports legacy and offline-session
+  Pages on open without rewriting their source files. It cannot recover files overwritten
+  before capture. The preview shows the last 100 captured versions.
 - The operator can open or run an earlier version. Running an earlier version does not
   remove later commits.
 - Restart, rebuild and update of DevHarbour must keep the library.

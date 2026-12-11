@@ -1,0 +1,232 @@
+import { execFile } from 'node:child_process';
+import { createHash, randomUUID } from 'node:crypto';
+import { constants } from 'node:fs';
+import { mkdir, open, readdir, readFile, realpath, rename, writeFile } from 'node:fs/promises';
+import { dirname, join } from 'node:path';
+import { promisify } from 'node:util';
+import { AGENT_ROOT, listArtifacts, MAX_ARTIFACT } from '../agentSessions';
+
+const ARTIFACT_ROOT = process.env.DASHBOARD_ARTIFACT_ROOT ?? join(dirname(AGENT_ROOT), 'artifacts');
+const ID = /^[a-f0-9]{64}$/;
+const VERSION = /^[a-f0-9]{40}$/;
+const SCRATCH = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
+const run = promisify(execFile);
+
+interface PageSource {
+	id: string;
+	kind: 'page';
+	name: string;
+	source: string;
+	path: string;
+	session?: string;
+}
+
+interface PageVersion {
+	commit: string;
+	date: string;
+}
+
+/** Run Git only against repositories owned by the library. Do not use operator Git config or hooks. */
+async function git(directory: string, ...args: string[]): Promise<string> {
+	const result = await run('git', ['-c', 'core.hooksPath=/dev/null', ...args], {
+		cwd: directory,
+		encoding: 'utf8',
+		maxBuffer: MAX_ARTIFACT + 65536,
+		timeout: 15_000,
+		env: {
+			PATH: process.env.PATH,
+			GIT_CONFIG_NOSYSTEM: '1',
+			GIT_CONFIG_GLOBAL: '/dev/null',
+			GIT_AUTHOR_NAME: 'DevHarbour',
+			GIT_AUTHOR_EMAIL: 'devharbour@localhost',
+			GIT_COMMITTER_NAME: 'DevHarbour',
+			GIT_COMMITTER_EMAIL: 'devharbour@localhost'
+		}
+	});
+	return result.stdout;
+}
+
+/** Read a regular bounded file from a canonical path without following final symlinks. */
+async function readSource(file: string): Promise<string | undefined> {
+	try {
+		if ((await realpath(file)) !== file) return;
+		const handle = await open(
+			file,
+			constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK
+		);
+		try {
+			const stat = await handle.stat();
+			if (!stat.isFile() || stat.size > MAX_ARTIFACT) return;
+			const data = Buffer.alloc(stat.size + 1);
+			let offset = 0;
+			while (offset < data.length) {
+				const { bytesRead } = await handle.read(data, offset, data.length - offset, offset);
+				if (!bytesRead) break;
+				offset += bytesRead;
+			}
+			const final = await handle.stat();
+			if (offset !== stat.size || stat.mtimeMs !== final.mtimeMs || stat.ctimeMs !== final.ctimeMs)
+				return;
+			return data.subarray(0, offset).toString('utf8');
+		} finally {
+			await handle.close();
+		}
+	} catch (cause) {
+		if (['ENOENT', 'ENOTDIR', 'ELOOP'].includes((cause as NodeJS.ErrnoException).code ?? ''))
+			return;
+		throw cause;
+	}
+}
+
+/** Own the central snapshots while leaving the session copy available to older Agents. */
+export function createPageLibrary(root = ARTIFACT_ROOT, sessions = AGENT_ROOT) {
+	const queues = new Map<string, Promise<void>>();
+
+	/** Find only real artifact directories; never follow a redirected entry. */
+	async function directory(id: string): Promise<string | undefined> {
+		if (!ID.test(id)) return;
+		const path = join(root, id);
+		if ((await realpath(path).catch(() => '')) === path) return path;
+	}
+
+	/** Return metadata for a library Page. */
+	async function metadata(path: string): Promise<PageSource> {
+		return JSON.parse(await readFile(join(path, 'page.json'), 'utf8')) as PageSource;
+	}
+
+	/** Serialize saves for a Page. Other Pages can save independently. */
+	async function save(source: PageSource, file: string) {
+		const previous = queues.get(source.id) ?? Promise.resolve();
+		const next = previous
+			.catch(() => {})
+			.then(async () => {
+				const html = await readSource(file);
+				if (html === undefined) return;
+				const path = join(root, source.id);
+				await mkdir(path, { recursive: true, mode: 0o700 });
+				if (!(await directory(source.id))) throw new Error('Invalid artifact directory.');
+				const old = await metadata(path).catch((cause: NodeJS.ErrnoException) => {
+					if (cause.code !== 'ENOENT') throw cause;
+				});
+				if (!old || (source.session && old.session !== source.session)) {
+					const tmp = join(path, `.page-${randomUUID()}`);
+					await writeFile(tmp, JSON.stringify(source), { mode: 0o600, flag: 'wx' });
+					await rename(tmp, join(path, 'page.json'));
+				}
+				await git(
+					path,
+					'init',
+					'--quiet',
+					'--initial-branch=main',
+					'--object-format=sha1',
+					'--template='
+				);
+				const current = await git(path, 'show', 'HEAD:index.html').catch(() => undefined);
+				if (current === html) return;
+				await writeFile(join(path, 'index.html'), html, { mode: 0o600 });
+				await git(path, 'add', '--', 'index.html');
+				await git(
+					path,
+					'commit',
+					'--quiet',
+					'--no-gpg-sign',
+					'-m',
+					'Save Page',
+					'--',
+					'index.html'
+				);
+			});
+		queues.set(source.id, next);
+		try {
+			await next;
+		} finally {
+			if (queues.get(source.id) === next) queues.delete(source.id);
+		}
+	}
+
+	/** Capture every currently visible Page in one genuine Agent scratch folder. */
+	async function capture(source: string, session?: string) {
+		if (!SCRATCH.test(source)) return;
+		const scratch = join(sessions, source);
+		if ((await realpath(scratch).catch(() => '')) !== scratch) return;
+		for (const entry of await listArtifacts(scratch, Infinity)) {
+			const id = createHash('sha256').update(`${source}/${entry.path}`).digest('hex');
+			await save(
+				{ id, kind: 'page', name: entry.name, source, path: entry.path, session },
+				join(scratch, entry.path)
+			);
+		}
+	}
+
+	/** Import old and offline-session Pages without depending on OpenCode availability. */
+	async function discover() {
+		const entries = await readdir(sessions, { withFileTypes: true }).catch(
+			(cause: NodeJS.ErrnoException) => {
+				if (cause.code === 'ENOENT') return [];
+				throw cause;
+			}
+		);
+		for (const entry of entries) {
+			if (entry.isDirectory()) await capture(entry.name);
+		}
+	}
+
+	/** List published Page snapshots, including those whose scratch folder no longer exists. */
+	async function list() {
+		const entries = await readdir(root, { withFileTypes: true }).catch(
+			(cause: NodeJS.ErrnoException) => {
+				if (cause.code === 'ENOENT') return [];
+				throw cause;
+			}
+		);
+		const pages = [];
+		for (const entry of entries) {
+			if (!entry.isDirectory()) continue;
+			const path = await directory(entry.name);
+			if (!path) continue;
+			const source = await metadata(path).catch((cause: NodeJS.ErrnoException) => {
+				if (cause.code !== 'ENOENT') throw cause;
+			});
+			if (!source) continue;
+			const history = await git(path, 'log', '--format=%H %cI', '-1', 'HEAD').catch(() => '');
+			if (!history) continue;
+			const [commit, updated] = history.trim().split(' ');
+			pages.push({
+				id: entry.name,
+				name: source.name,
+				kind: source.kind,
+				session: source.session,
+				commit,
+				updated
+			});
+		}
+		return pages.sort((a, b) => b.updated.localeCompare(a.updated) || a.name.localeCompare(b.name));
+	}
+
+	/** Read only a version reachable from this Page's history. */
+	async function preview(id: string, version?: string) {
+		if (version !== undefined && !VERSION.test(version)) return;
+		const path = await directory(id);
+		if (!path) return;
+		const source = await metadata(path).catch((cause: NodeJS.ErrnoException) => {
+			if (cause.code !== 'ENOENT') throw cause;
+		});
+		if (!source) return;
+		const raw = await git(path, 'log', '-n', '100', '--format=%H %cI', 'HEAD').catch(() => '');
+		const versions: PageVersion[] = raw
+			.trim()
+			.split('\n')
+			.filter(Boolean)
+			.map((line) => {
+				const [commit, date] = line.split(' ');
+				return { commit, date };
+			});
+		const selected = version ?? versions[0]?.commit;
+		if (!selected || !versions.some(({ commit }) => commit === selected)) return;
+		return { html: await git(path, 'show', `${selected}:index.html`), selected, versions };
+	}
+
+	return { capture, discover, list, preview };
+}
+
+export const pageLibrary = createPageLibrary();
