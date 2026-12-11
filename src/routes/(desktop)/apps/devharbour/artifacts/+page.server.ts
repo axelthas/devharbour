@@ -1,5 +1,6 @@
 import { error, fail, redirect } from '@sveltejs/kit';
 import { pageLibrary } from '$lib/server/artifacts/pages';
+import { saveArtifactSecret } from '$lib/server/artifacts/secrets';
 import {
 	applyAppChange,
 	appReview,
@@ -83,6 +84,15 @@ function failure(cause: unknown, fallback: string) {
 }
 
 export const actions: Actions = {
+	secret: async ({ request, url }) => {
+		try {
+			const form = await request.formData();
+			await saveArtifactSecret(field(form, 'name').trim(), field(form, 'secret'));
+		} catch (cause) {
+			return failure(cause, 'Could not save the app secret.');
+		}
+		redirect(303, `${url.pathname}?secretSaved=1`);
+	},
 	prepare: async ({ request, url }) => {
 		let id: string;
 		try {

@@ -5,6 +5,7 @@ import { basename, join } from 'node:path';
 import { promisify } from 'node:util';
 import docker from '../docker.js';
 import { saveDraftTree } from './draftSnapshot.js';
+import { artifactSecrets } from './secrets.js';
 import { artifactBridgeActivity, closeArtifactBridge, openArtifactBridge } from './bridge.js';
 import { planBindings, type AppBinding, type ServiceEndpoint } from './bindings.js';
 import { artifactRemote, newestAppTag, reviewAppCommit } from './gitCandidate.js';
@@ -30,7 +31,10 @@ const templateDir = process.env.DEVHARBOUR_APP_TEMPLATE ?? '/opt/devharbour/arti
 const runnerImage = process.env.DEVHARBOUR_APP_RUNNER_IMAGE ?? DEFAULT_RUNNER_IMAGE;
 const reviewMs = 15 * 60_000;
 const draftIdleMs = 30 * 60_000;
-const shared = globalThis as typeof globalThis & { __devharbourArtifactMutations?: Set<string> };
+const shared = globalThis as typeof globalThis & {
+	__devharbourArtifactMutations?: Set<string>;
+	__devharbourDraftSweep?: ReturnType<typeof setInterval>;
+};
 const busy = (shared.__devharbourArtifactMutations ??= new Set());
 const draftActivity = new Map<string, number>();
 
@@ -310,10 +314,9 @@ async function buildSelected(app: WebApp) {
 		app.bindings,
 		await endpoints(review.manifest, app.bindings)
 	);
-	if (plan.secretNames.length)
-		throw new Error('Secret-backed service bindings are not available yet.');
+	const secrets = await artifactSecrets(plan.secretNames);
 	const archive = await git(path, '--git-dir=repo.git', 'archive', '--format=tar', review.commit);
-	return { build: await buildApp(docker, app.id, archive, runnerImage), plan };
+	return { build: await buildApp(docker, app.id, archive, runnerImage), plan, secrets };
 }
 
 /** Start the exact approved commit and record its container and build for later stop and reopen. */
@@ -323,9 +326,9 @@ export async function startWebApp(id: string) {
 		const current = await ownedRunner(app);
 		if (current?.running) return app;
 		if (app.running) await stop(app);
-		const { build, plan } = await buildSelected(app);
+		const { build, plan, secrets } = await buildSelected(app);
 		try {
-			const runner = await startPublishedApp(docker, build, id.slice(0, 20), plan);
+			const runner = await startPublishedApp(docker, build, id.slice(0, 20), plan, secrets);
 			try {
 				const next = { ...app, running: { id: runner.id, build } };
 				await state(pathOf(id), 'webapp.json', next);
@@ -585,7 +588,7 @@ export async function reviewWebAppDraft(id: string) {
 
 /** Build a reviewed replacement before switching. Keep the previous runner until the switch succeeds. */
 async function switchRevision(current: WebApp, next: WebApp) {
-	const { build, plan } = await buildSelected(next);
+	const { build, plan, secrets } = await buildSelected(next);
 	const path = pathOf(current.id);
 	const slug = current.id.slice(0, 20);
 	const stableName = `devharbour-app-${slug}`;
@@ -599,7 +602,7 @@ async function switchRevision(current: WebApp, next: WebApp) {
 			renamed = true;
 		}
 		if (previous?.running) {
-			replacement = await startPublishedApp(docker, build, slug, plan);
+			replacement = await startPublishedApp(docker, build, slug, plan, secrets);
 		}
 		await state(path, 'webapp.json', {
 			...next,

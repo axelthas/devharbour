@@ -2,6 +2,8 @@ import { randomUUID } from 'node:crypto';
 import type Docker from 'dockerode';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { execCapture } from '../editor/exec.js';
+import { privateFilesTar } from '../editor/runtime.js';
+import { APP_SECRET_DIR } from './secrets.js';
 import type { planBindings } from './bindings.js';
 
 export const RUNNER_TEMPLATE_VERSION = 1;
@@ -29,6 +31,7 @@ export interface AppBuild {
 	artifact: string;
 	image: string;
 	output: string;
+	secrets?: string;
 }
 
 export interface DraftBuild {
@@ -139,26 +142,66 @@ export async function buildApp(
 	}
 }
 
-/** Remove only a build volume whose ownership still matches the artifact. */
-export async function removeAppBuild(docker: Docker, build: AppBuild) {
-	const volume = docker.getVolume(build.output);
-	const info = await volume.inspect();
-	if (info.Labels?.[ARTIFACT_LABEL] !== build.artifact || info.Labels?.[ROLE_LABEL] !== 'output') {
+/** Remove an artifact volume only when Docker still reports the expected owner and purpose. */
+async function removeOwnedVolume(docker: Docker, artifact: string, name: string, role: string) {
+	const volume = docker.getVolume(name);
+	const info = await volume.inspect().catch((cause) => {
+		if (cause.statusCode !== 404) throw cause;
+	});
+	if (!info) return;
+	if (info.Labels?.[ARTIFACT_LABEL] !== artifact || info.Labels?.[ROLE_LABEL] !== role) {
 		throw new Error('Build volume ownership changed.');
 	}
 	await volume.remove();
 }
 
-/** Start an app from a completed build. Start without secrets until secret-file support is wired. */
+/** Remove the build output and any private secret copy after the published runner stops. */
+export async function removeAppBuild(docker: Docker, build: AppBuild) {
+	await Promise.all([
+		removeOwnedVolume(docker, build.artifact, build.output, 'output'),
+		...(build.secrets ? [removeOwnedVolume(docker, build.artifact, build.secrets, 'secrets')] : [])
+	]);
+}
+
+/** Fill a private named volume through a stopped helper. No secret bytes are stored in Docker config. */
+async function mountSecrets(docker: Docker, build: AppBuild, secrets: ReadonlyMap<string, Buffer>) {
+	if (!secrets.size) return;
+	const name = `devharbour-artifact-secrets-${randomUUID()}`;
+	await appVolume(docker, name, build.artifact, 'secrets');
+	let stage: Docker.Container | undefined;
+	try {
+		stage = await docker.createContainer({
+			Image: build.image,
+			User: 'node',
+			Cmd: ['false'],
+			Labels: { ...BASE_LABELS, [ARTIFACT_LABEL]: build.artifact, [ROLE_LABEL]: 'secrets-stage' },
+			HostConfig: { ...isolatedHost('none'), Mounts: [mount(name, APP_SECRET_DIR, false)] }
+		});
+		await stage.putArchive(privateFilesTar(secrets, 1000, 1000), { path: APP_SECRET_DIR });
+		await stage.remove();
+		build.secrets = name;
+	} catch (cause) {
+		await stage?.remove({ force: true }).catch(() => {});
+		await removeOwnedVolume(docker, build.artifact, name, 'secrets').catch(() => {});
+		throw cause;
+	}
+}
+
+/** Start an app from a completed build with only its reviewed runtime bindings and secret files. */
 export async function startPublishedApp(
 	docker: Docker,
 	build: AppBuild,
 	slug: string,
-	binding: ReturnType<typeof planBindings>
+	binding: ReturnType<typeof planBindings>,
+	secrets: ReadonlyMap<string, Buffer> = new Map()
 ) {
 	requireId(build.artifact);
 	if (!SLUG.test(slug)) throw new Error('Invalid app name.');
-	if (binding.secretNames.length) throw new Error('App runner secret files are not yet available.');
+	if (
+		binding.secretNames.length !== secrets.size ||
+		binding.secretNames.some((name) => !secrets.has(name))
+	)
+		throw new Error('The approved app secrets do not match its bindings.');
 	const volume = await docker.getVolume(build.output).inspect();
 	if (
 		volume.Labels?.[ARTIFACT_LABEL] !== build.artifact ||
@@ -176,6 +219,7 @@ export async function startPublishedApp(
 			return network;
 		})
 	);
+	await mountSecrets(docker, build, secrets);
 	const container = await docker.createContainer({
 		name: `devharbour-app-${slug}`,
 		Image: build.image,
@@ -195,7 +239,10 @@ export async function startPublishedApp(
 		},
 		HostConfig: {
 			...isolatedHost(networks[0]?.Name ?? 'none'),
-			Mounts: [mount(build.output, '/output', true)]
+			Mounts: [
+				mount(build.output, '/output', true),
+				...(build.secrets ? [mount(build.secrets, APP_SECRET_DIR, true)] : [])
+			]
 		},
 		NetworkingConfig: networks.length
 			? {

@@ -101,7 +101,8 @@ describe.skipIf(!image)('isolated artifact runner (Docker)', () => {
 			join(route, '+server.ts'),
 			`export async function GET({ request }: { request: Request }) {
 			const response = await fetch(process.env.DEVHARBOUR_NEED_STATUS_URL!);
-			return new Response(await response.text(), { headers: { 'x-received-key': request.headers.has('x-devharbour-artifact-key') ? 'yes' : 'no' } });
+			const value = await (await import('node:fs/promises')).readFile('/run/devharbour-secrets/verification_key', 'utf8');
+			return new Response(await response.text(), { headers: { 'x-received-key': request.headers.has('x-devharbour-artifact-key') ? 'yes' : 'no', 'x-secret-loaded': value === 'disposable-smoke-value' ? 'yes' : 'no' } });
 		}`
 		);
 		const source = execFileSync('tar', ['-cf', '-', '-C', project, '.']);
@@ -124,7 +125,7 @@ describe.skipIf(!image)('isolated artifact runner (Docker)', () => {
 		const inspection = await sibling.inspect();
 		const { Id: containerId } = inspection;
 		const manifest = parseAppManifest(
-			'{"kind":"webapp","templateVersion":1,"needs":[{"key":"status","protocol":"http","access":"read"}]}'
+			'{"kind":"webapp","templateVersion":1,"needs":[{"key":"status","protocol":"http","access":"read","secret":"verification_key"}]}'
 		);
 		const plan = planBindings(
 			manifest,
@@ -139,13 +140,26 @@ describe.skipIf(!image)('isolated artifact runner (Docker)', () => {
 				}
 			]
 		);
-		runner = await startPublishedApp(docker, build, name.slice(0, 39), plan);
+		runner = await startPublishedApp(
+			docker,
+			build,
+			name.slice(0, 39),
+			plan,
+			new Map([['verification_key', Buffer.from('disposable-smoke-value')]])
+		);
 		const info = await runner.inspect();
 		expect(info.Config.User).toBe('node');
 		expect(info.HostConfig.ReadonlyRootfs).toBe(true);
 		expect(Object.values(info.NetworkSettings.Ports ?? {}).filter(Boolean)).toEqual([]);
 		expect(Object.keys(info.NetworkSettings.Networks)).toEqual([name]);
-		expect(info.Mounts.map(({ Destination }) => Destination)).toEqual(['/output']);
+		expect(info.Mounts.map(({ Destination }) => Destination).sort()).toEqual([
+			'/output',
+			'/run/devharbour-secrets'
+		]);
+		expect(
+			info.Mounts.find(({ Destination }) => Destination === '/run/devharbour-secrets')?.RW
+		).toBe(false);
+		expect(info.Config.Env.join(' ')).not.toContain('disposable-smoke-value');
 		const result = await execCapture(runner.id, [
 			'node',
 			'-e',
@@ -162,6 +176,7 @@ describe.skipIf(!image)('isolated artifact runner (Docker)', () => {
 		const served = await fetch(address, { headers: artifactUpstreamHeaders(runner.id) });
 		expect(served.status).toBe(200);
 		expect(served.headers.get('x-received-key')).toBe('no');
+		expect(served.headers.get('x-secret-loaded')).toBe('yes');
 		expect(await served.text()).toBe('sibling service');
 	}, 180_000);
 });

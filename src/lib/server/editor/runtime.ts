@@ -209,3 +209,17 @@ export function singleFileTar(
 		Buffer.alloc(1024)
 	]);
 }
+
+/** Build an in-memory tar containing only prevalidated regular files at the destination root. */
+export function privateFilesTar(files: ReadonlyMap<string, Buffer>, owner: number, group: number) {
+	const blocks: Buffer[] = [];
+	for (const [name, content] of files) {
+		if (!/^[a-z][a-z0-9_]{0,63}$/.test(name)) throw new Error('Invalid private file name.');
+		blocks.push(
+			tarHeader(name, false, 0o400, owner, group, content.length),
+			content,
+			Buffer.alloc((512 - (content.length % 512)) % 512)
+		);
+	}
+	return Buffer.concat([...blocks, Buffer.alloc(1024)]);
+}

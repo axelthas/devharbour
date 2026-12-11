@@ -11,8 +11,8 @@ production server. The Tailscale frame uses the existing service-origin allocato
 needs a live tailnet test. Git sharing pushes one selected revision as an immutable tag.
 Updates and rollback use an explicit review and build the candidate before switching.
 Edits use a temporary networkless draft runner. The operator can grant Agent access, save
-a draft commit and review it for publication. Dedicated artifact MCP tools, secret files and
-draft service bindings are target behavior, not yet available. The Agent Page editor still follows
+a draft commit and review it for publication. Published runners receive approved secret files through the library’s App secrets panel.
+Dedicated artifact MCP tools and draft service bindings are not yet available. The Agent Page editor still follows
 [Artifacts](../feature_app_shell/feature_specification_app_shell.md#artifacts).
 
 ## Purpose and scope
@@ -135,7 +135,9 @@ DevHarbour has exactly two artifact kinds. Each kind has a fixed contract.
 - A binding connects one need to one service on this install. Bindings, secret values and
   runner state are stored in DevHarbour and must never be committed or pushed.
 - The app reads the address of each need from `DEVHARBOUR_NEED_<KEY>_URL`. DevHarbour
-  mounts each secret as a file in the runner. Secrets come from Settings.
+  mounts each approved secret as a read-only file at `/run/devharbour-secrets/<name>`
+  in the published runner. Configure named values under **App secrets** in the library.
+  Builds and draft runners receive no secret values.
 - The Connections map shows the needs and the services of this install by Docker network.
   The operator selects a need, then a service with the same protocol. A service with
   another protocol cannot be selected.

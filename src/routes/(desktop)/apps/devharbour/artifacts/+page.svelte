@@ -435,6 +435,44 @@
 					</form>
 				</details>
 			</div>
+			<details class="mb-6 rounded-xl border border-[#81a1c1]/40 p-4">
+				<summary class="cursor-pointer text-sm font-medium">App secrets</summary>
+				<p class="mt-2 text-sm opacity-75">
+					Values stay on this DevHarbour. A name is available only to a published app that requests
+					it through an approved binding. Restart a running app after rotating its secret.
+				</p>
+				<form
+					method="POST"
+					action="?/secret"
+					use:enhance
+					class="mt-3 flex flex-wrap items-end gap-2"
+					autocomplete="off"
+				>
+					<label class="grid gap-1 text-sm"
+						>Secret name<input
+							class={input}
+							name="name"
+							placeholder="flight_data_reader"
+							maxlength="64"
+							required
+						/></label
+					>
+					<label class="grid gap-1 text-sm"
+						>Secret value<input
+							class={input}
+							name="secret"
+							type="password"
+							autocomplete="new-password"
+							required
+						/></label
+					>
+					<button class={button}>Save secret</button>
+				</form>
+			</details>
+			{#if page.url.searchParams.get('secretSaved') === '1'}<p class="mb-4 text-sm" role="status">
+					App secret saved. No running app was changed.
+				</p>{/if}
+
 			{#if visible.length || visibleApps.length}
 				<ul class="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
 					{#each visibleApps as app (app.id)}
