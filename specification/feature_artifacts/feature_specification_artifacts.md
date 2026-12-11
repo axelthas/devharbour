@@ -4,8 +4,8 @@ Builds on [Desktop app shell and Brain pane](../feature_app_shell/feature_specif
 [Brain shell access over MCP](../feature_brain_access/feature_specification_brain_access.md)
 and [Managed Settings and recreation](../feature_settings/feature_specification_settings.md).
 
-**Proposed** in [#96](https://github.com/axelthas/devharbour/issues/96). Nothing in this
-specification is implemented yet. The current artifact behavior is in
+**Proposed** in [#96](https://github.com/axelthas/devharbour/issues/96). The first implementation slice validates the web app manifest and detects changes that require
+Git update review. It does not change the current artifact behavior described in
 [Artifacts](../feature_app_shell/feature_specification_app_shell.md#artifacts).
 
 ## Purpose and scope
@@ -13,7 +13,7 @@ specification is implemented yet. The current artifact behavior is in
 Developers and QA engineers ask the DevHarbour Agent for a tool and use it at once against
 the services that run in their sandboxes and devcontainers. The Artifacts app is the one
 place for everything that the Agent makes. A web app artifact runs in the main area, in its
-own runner container, and reaches only the services that the operator binds to it. Web apps
+own runner container, and uses services that the operator binds to it. Web apps
 travel between DevHarbour installs through Git.
 
 The [interactive mockup](https://app.clickup.com/9012329445/artifact/8cjuez5-135372?version=2)
@@ -70,17 +70,20 @@ DevHarbour has exactly two artifact kinds. Each kind has a fixed contract.
 
 ### Web app states
 
-| State    | Meaning                                                                            |
-| -------- | ---------------------------------------------------------------------------------- |
-| Draft    | The runner serves the working tree with the Vite dev server while the Agent works. |
-| Starting | DevHarbour creates the runner, connects networks, installs, builds and waits.      |
-| Running  | The runner serves the build of one tagged version.                                 |
-| Stopped  | No runner exists. The artifact, its versions and its bindings remain.              |
-| Failed   | A start step failed. DevHarbour shows the step, its output and **Try again**.      |
+| State    | Meaning                                                                          |
+| -------- | -------------------------------------------------------------------------------- |
+| Draft    | A separate draft runner serves the working tree with Vite while the Agent works. |
+| Starting | DevHarbour creates the runner, connects networks, installs, builds and waits.    |
+| Running  | The runner serves the build of one tagged version.                               |
+| Stopped  | No runner exists. The artifact, its versions and its bindings remain.            |
+| Failed   | A start step failed. DevHarbour shows the step, its output and **Try again**.    |
 
 - **Start** shows the real start steps: create the runner, connect networks, install from
   the lockfile with the offline cache, build the version, and wait for the app socket.
-- **Publish** tags the current draft, builds it and restarts the runner on that tag.
+- **Publish** builds the current draft in isolation before replacing the published runner.
+  It creates a tag for the new version and switches the published runner only after the
+  build passes. If the replacement cannot start, restore the previous published version.
+  Remove the draft runner after a successful switch.
 - **Stop** removes the runner container.
 - **Restart** recreates the runner on the same version and bindings.
 
@@ -88,13 +91,22 @@ DevHarbour has exactly two artifact kinds. Each kind has a fixed contract.
 
 - DevHarbour must run each running web app in its own container, named
   `devharbour-app-<slug>` and labeled with the artifact ID.
+- An app being edited can also have one temporary runner, `devharbour-app-<slug>-draft`.
+  It uses the same runner image and serves Vite on a distinct origin. It never replaces
+  or rewrites the published build while the Agent edits files. The draft stops after
+  30 minutes with no active preview connection or Agent activity. Its working tree remains.
+- Preview uses the reviewed local bindings. The operator must explicitly approve use of
+  those bindings in the draft runner too. Prefer test services for draft writes.
 - Runners use the image `devharbour/app-runner`, versioned with DevHarbour. The image
   contains Node 24, the template package cache and the service clients of the template
   (HTTP, WebSocket, NATS, AMQP 1.0, PostgreSQL and gRPC).
 - A runner must not have the Docker socket, DevHarbour credentials, the dashboard session,
   the OpenCode credential or a published port. It runs as a non-root user.
 - A runner joins only the Docker networks of its bound services. It joins no other
-  network. A network that gives internet egress gives it to the runner also.
+  network. A network that gives internet egress gives it to the runner also. Membership
+  does not restrict access to individual peers on a shared network. The binding review
+  must show this reach; use dedicated networks and service credentials where isolation
+  is required.
 - The app listens on a Unix socket in a volume shared with DevHarbour. DevHarbour proxies
   HTTP and WebSocket requests to that socket.
 
@@ -103,6 +115,12 @@ DevHarbour has exactly two artifact kinds. Each kind has a fixed contract.
 - `devharbour.app.json` in the repository declares the needs of a web app. A need has a
   key, a protocol, an access declaration (`read` or `read-write`), a match hint, and an
   optional secret name. A need can be optional.
+- The first manifest contract has `kind: "webapp"`, `templateVersion: 1` and a `needs`
+  array (empty if the app needs no service). Each entry uses `key`, `protocol`, `access`,
+  and optional `matchHint`, `secret` and `optional` fields. Keys and secret names start
+  with a lowercase letter and contain up to 64 lowercase letters, digits or underscores.
+  Need keys are unique. Unknown fields are rejected. Supported protocol names are `http`,
+  `websocket`, `nats`, `amqp` (AMQP 1.0), `postgresql` and `grpc`.
 - A binding connects one need to one service on this install. Bindings, secret values and
   runner state are stored in DevHarbour and must never be committed or pushed.
 - The app reads the address of each need from `DEVHARBOUR_NEED_<KEY>_URL`. DevHarbour
@@ -127,6 +145,7 @@ DevHarbour has exactly two artifact kinds. Each kind has a fixed contract.
   on this node, from the existing service port range. Every request needs a dashboard
   session, as for container service origins.
 - A web app must never share an origin with the dashboard or with another web app.
+  Its draft and published runners also use separate origins.
 
 ### Share through Git
 
@@ -149,12 +168,28 @@ DevHarbour has exactly two artifact kinds. Each kind has a fixed contract.
 5. **Install** adds the artifact to the library in the Stopped state. It does not start
    the runner.
 
-An installed web app changes only when the operator selects another ref.
+### Update an installed web app
+
+- Store the original remote and ref, and the exact installed commit. **Check for updates**
+  fetches newer release tags or the tip of the tracked branch. A commit-pinned app stays
+  pinned until the operator selects a new ref. A check never runs the fetched code.
+- Show the candidate Git revision before the operator applies it. If the manifest has
+  changed, repeat the binding and access review. An unchanged manifest needs no new
+  binding review. Build the exact revision that the operator reviewed.
+- Build the candidate separately and retain the previous version for rollback. A failed
+  build keeps the current version. Rollback reuses approved bindings only if they still
+  satisfy the selected version and have not been revoked.
+- If local changes exist, stop before updating. The operator can replace the local version
+  after review or keep it as a fork. Merging local changes is out of scope.
 
 ## Interfaces and constraints
 
 - **Agent tools.** DevHarbour MCP adds tools to create, list, read, save and publish
-  artifacts. The schema of the create tool names the kind. The agent context in
+  artifacts, and query their status and logs. The schema of the create tool names the
+  kind. Web app editing uses the existing operator-reviewed MCP shell grant for the draft
+  runner, with the draft working tree mounted read-write at `/app`. The grant does not
+  cover the published runner or allow the Agent to approve its own bindings. The Agent
+  can run checks in the draft runner. The agent context in
   [`agentSessions.ts`](../../src/lib/server/agentSessions.ts) must describe both
   contracts. The current session rules for `artifacts/*` stay valid for pages.
 - **Library API.** The dashboard serves the library, versions, bindings, runner control,
@@ -176,7 +211,8 @@ An installed web app changes only when the operator selects another ref.
 
 - Other artifact kinds or web app stacks.
 - A catalog or marketplace of shared apps. Sharing is a Git repository URL.
-- Automatic update of installed apps.
+- Automatic update and merge of installed apps.
+- Runner resource limits and capacity policy for this iteration.
 - Per-user permissions for artifacts.
 - Running a web app inside a devcontainer or the DevHarbour container.
 - Protocol-level enforcement of read-only access.
@@ -196,4 +232,9 @@ An installed web app changes only when the operator selects another ref.
   and start it. Confirm that no binding or secret is in the repository.
 - Install a repository with an invalid manifest, an unsupported template version or a
   missing package. Each check fails with its reason and installs nothing.
+- Edit the draft with an approved MCP grant. The published version stays unchanged and
+  available on its original origin. Confirm a failed publish keeps that version.
+- Check for an update that changes an access declaration. Applying it requires a new review.
+  Check an update with the same manifest. It still requires an explicit apply. Confirm
+  rollback keeps version history and does not restore revoked permissions.
 - Stop a web app. The runner is removed; the artifact, versions and bindings remain.
