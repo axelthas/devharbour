@@ -1,7 +1,7 @@
 import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { promisify } from 'node:util';
-import { parseAppManifest } from './manifest';
+import { parseAppManifest } from './manifest.js';
 
 const run = promisify(execFile);
 const COMMIT = /^[0-9a-f]{40}$/;

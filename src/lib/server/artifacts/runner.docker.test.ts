@@ -2,6 +2,11 @@ import { execFileSync } from 'node:child_process';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { cp, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
+import { once } from 'node:events';
+import { createServer } from 'node:net';
+import { get, type IncomingMessage } from 'node:http';
+import { startTailscaleServices } from '../tailscaleServiceRuntime';
+import type { ServeConfig } from '../tailscaleServe';
 import { join } from 'node:path';
 import type Docker from 'dockerode';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -178,5 +183,67 @@ describe.skipIf(!image)('isolated artifact runner (Docker)', () => {
 		expect(served.headers.get('x-received-key')).toBe('no');
 		expect(served.headers.get('x-secret-loaded')).toBe('yes');
 		expect(await served.text()).toBe('sibling service');
+
+		// Use the real gateway with only the tailscaled Serve control plane mocked.
+		const reservation = createServer().listen(0, '127.0.0.1');
+		await once(reservation, 'listening');
+		const addressInfo = reservation.address();
+		if (!addressInfo || typeof addressInfo === 'string') throw new Error('No test port.');
+		const listenPort = addressInfo.port;
+		await new Promise<void>((done) => reservation.close(() => done()));
+		let config: ServeConfig = {};
+		const runningId = runner.id;
+		const tailscale = await startTailscaleServices({
+			settings: {
+				socket: '/unused',
+				origin: 'https://fixture.test.ts.net',
+				hostname: 'fixture.test.ts.net',
+				first: 8400,
+				last: 8499,
+				listenPort,
+				stateFile: join(project!, 'serve-test.json')
+			},
+			client: {
+				get: async () => ({ config: structuredClone(config), etag: 'test' }),
+				update: async (merge) => (config = (await merge(structuredClone(config))) ?? config)
+			},
+			allocate: (_config, first) => first,
+			inspect: async (id) => {
+				const bridge = inspectArtifactBridge(id);
+				if (!bridge) throw new Error('Unknown runner.');
+				return bridge;
+			},
+			authenticated: (cookie) => cookie === 'devcontainer-dashboard-session=smoke',
+			ports: {},
+			resolveProtocol: async (candidate, port) =>
+				candidate.Id === runningId && port === ARTIFACT_SERVICE_PORT ? 'http' : undefined,
+			upstreamHeaders: artifactUpstreamHeaders
+		});
+		try {
+			const origin = await tailscale.ensure(runningId, ARTIFACT_SERVICE_PORT);
+			expect(origin).toBe('https://fixture.test.ts.net:8400');
+			const target = `http://127.0.0.1:${listenPort}/data`;
+			const host = new URL(origin).host;
+			const send = (cookie?: string) =>
+				new Promise<IncomingMessage>((resolve, reject) => {
+					const req = get(
+						target,
+						{ headers: { host, 'sec-fetch-site': 'same-origin', ...(cookie ? { cookie } : {}) } },
+						resolve
+					);
+					req.on('error', reject);
+				});
+			const unauthorized = await send();
+			unauthorized.resume();
+			expect(unauthorized.statusCode).toBe(403);
+			const allowed = await send('devcontainer-dashboard-session=smoke');
+			let text = '';
+			for await (const chunk of allowed) text += chunk;
+			expect(allowed.statusCode, text).toBe(200);
+			expect(allowed.headers['x-received-key']).toBe('no');
+			expect(text).toBe('sibling service');
+		} finally {
+			await tailscale.close();
+		}
 	}, 180_000);
 });

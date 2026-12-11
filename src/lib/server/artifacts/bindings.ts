@@ -1,5 +1,5 @@
 import { isIP } from 'node:net';
-import type { AppManifest, AppNeed } from './manifest';
+import type { AppManifest, AppNeed } from './manifest.js';
 
 /** Operator-approved selection. Keep this outside the artifact repository. */
 export interface AppBinding {

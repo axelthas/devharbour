@@ -21,3 +21,7 @@ After building both dashboard outputs, run the disposable local production smoke
 ```sh
 node scripts/tests/artifact-webapp-smoke.mjs
 ```
+
+Managed branch builds produce a matching local runner automatically. Release images refer
+to the companion image by digest. The release companion must be readable by the Docker
+daemon. No live Tailnet settings are changed by the Docker integration test.

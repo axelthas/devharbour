@@ -55,6 +55,7 @@ interface Review {
 		requiresBindings: boolean;
 		rollback: boolean;
 		publish?: boolean;
+		rebind?: boolean;
 	};
 }
 interface WebApp extends Review {
@@ -586,6 +587,30 @@ export async function reviewWebAppDraft(id: string) {
 	});
 }
 
+/** Review a new mapping without changing the selected code or live service access. */
+export async function reviewAppConnections(id: string) {
+	return exclusive(id, async () => {
+		const app = await requireWebApp(id);
+		const checked = await reviewAppCommit(
+			join(pathOf(id), 'repo.git'),
+			app.commit,
+			await template()
+		);
+		const reviewId = randomBytes(32).toString('hex');
+		const review: Review = {
+			id: reviewId,
+			name: app.name,
+			created: Date.now(),
+			source: app.source,
+			...checked,
+			change: { appId: id, from: app.commit, requiresBindings: true, rollback: false, rebind: true }
+		};
+		await mkdir(pathOf(reviewId, true), { recursive: true, mode: 0o700 });
+		await state(pathOf(reviewId, true), 'review.json', review);
+		return review;
+	});
+}
+
 /** Build a reviewed replacement before switching. Keep the previous runner until the switch succeeds. */
 async function switchRevision(current: WebApp, next: WebApp) {
 	const { build, plan, secrets } = await buildSelected(next);
@@ -646,11 +671,13 @@ export async function applyAppChange(reviewId: string, bindings: AppBinding[]) {
 			throw new Error('The saved draft changed. Review it again.');
 		if (
 			!review.change.publish &&
+			!review.change.rebind &&
 			current.draft &&
 			(current.draft.active || current.draft.saved !== current.commit)
 		)
 			throw new Error('Finish the local draft before changing Git revisions.');
-		const mustRebind = needsUpdateReview(current.manifest, checked.manifest);
+		const mustRebind =
+			Boolean(review.change.rebind) || needsUpdateReview(current.manifest, checked.manifest);
 		if (mustRebind !== review.change.requiresBindings)
 			throw new Error('The binding review changed. Review the revision again.');
 		const next: WebApp = {

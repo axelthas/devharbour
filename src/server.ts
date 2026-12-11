@@ -38,6 +38,7 @@ import {
 } from './lib/server/editor/sessions.js';
 import { createBrainServer } from './lib/server/brain/gateway.js';
 import { startLocalAiMcp } from './lib/server/brain/local.js';
+import { handleLocalArtifactMcp } from './lib/server/artifacts/agentTools.js';
 import { stopAllExecutions } from './lib/server/brain/executions.js';
 import {
 	prepareBrain,
@@ -211,7 +212,7 @@ async function closeResources() {
 }
 try {
 	if (process.env.AI_ENABLED === '1') {
-		localAiMcp = await startLocalAiMcp(!brain);
+		localAiMcp = await startLocalAiMcp(!brain, handleLocalArtifactMcp);
 		ai = startAi(localAiMcp);
 	}
 	if (brain && brainServer) {

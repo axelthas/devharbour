@@ -10,6 +10,7 @@ import {
 	editWebApp,
 	pauseWebAppEdit,
 	reviewWebAppDraft,
+	reviewAppConnections,
 	saveWebAppDraft,
 	findWebApp,
 	installWebApp,
@@ -127,6 +128,15 @@ export const actions: Actions = {
 			return failure(cause, 'Could not install the app.');
 		}
 		redirect(303, `${url.pathname}?app=${id}`);
+	},
+	connections: async ({ request, url }) => {
+		let review: string;
+		try {
+			({ id: review } = await reviewAppConnections(field(await request.formData(), 'id')));
+		} catch (cause) {
+			return failure(cause, 'Could not review connections.');
+		}
+		redirect(303, `${url.pathname}?review=${review}`);
 	},
 	update: async ({ request, url }) => {
 		let review: string;

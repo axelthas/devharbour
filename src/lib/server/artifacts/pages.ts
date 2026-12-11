@@ -4,7 +4,7 @@ import { constants } from 'node:fs';
 import { mkdir, open, readdir, readFile, realpath, rename, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { promisify } from 'node:util';
-import { AGENT_ROOT, listArtifacts, MAX_ARTIFACT } from '../agentSessions';
+import { AGENT_ROOT, listArtifacts, MAX_ARTIFACT } from '../agentSessions.js';
 
 const ARTIFACT_ROOT = process.env.DASHBOARD_ARTIFACT_ROOT ?? join(dirname(AGENT_ROOT), 'artifacts');
 const ID = /^[a-f0-9]{64}$/;
@@ -95,12 +95,12 @@ export function createPageLibrary(root = ARTIFACT_ROOT, sessions = AGENT_ROOT) {
 	}
 
 	/** Serialize saves for a Page. Other Pages can save independently. */
-	async function save(source: PageSource, file: string) {
+	async function save(source: PageSource, content: () => Promise<string | undefined>) {
 		const previous = queues.get(source.id) ?? Promise.resolve();
 		const next = previous
 			.catch(() => {})
 			.then(async () => {
-				const html = await readSource(file);
+				const html = await content();
 				if (html === undefined) return;
 				const path = join(root, source.id);
 				await mkdir(path, { recursive: true, mode: 0o700 });
@@ -151,11 +151,24 @@ export function createPageLibrary(root = ARTIFACT_ROOT, sessions = AGENT_ROOT) {
 		if ((await realpath(scratch).catch(() => '')) !== scratch) return;
 		for (const entry of await listArtifacts(scratch, Infinity)) {
 			const id = createHash('sha256').update(`${source}/${entry.path}`).digest('hex');
-			await save(
-				{ id, kind: 'page', name: entry.name, source, path: entry.path, session },
-				join(scratch, entry.path)
+			await save({ id, kind: 'page', name: entry.name, source, path: entry.path, session }, () =>
+				readSource(join(scratch, entry.path))
 			);
 		}
+	}
+
+	/** Create a central Page without allowing an Agent to pick a filesystem path. */
+	async function create(name: string, html: string, session?: string) {
+		const label = name.trim();
+		if (!label || label.length > 80 || Buffer.byteLength(html) > MAX_ARTIFACT)
+			throw new Error('Invalid Page name or content.');
+		const source = randomUUID();
+		const id = createHash('sha256').update(source).digest('hex');
+		await save(
+			{ id, kind: 'page', name: label, path: 'index.html', source, session },
+			async () => html
+		);
+		return { id, name: label, kind: 'page' };
 	}
 
 	/** Import old and offline-session Pages without depending on OpenCode availability. */
@@ -226,7 +239,7 @@ export function createPageLibrary(root = ARTIFACT_ROOT, sessions = AGENT_ROOT) {
 		return { html: await git(path, 'show', `${selected}:index.html`), selected, versions };
 	}
 
-	return { capture, discover, list, preview };
+	return { capture, create, discover, list, preview };
 }
 
 export const pageLibrary = createPageLibrary();

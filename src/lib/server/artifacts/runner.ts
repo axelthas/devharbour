@@ -74,6 +74,37 @@ function mount(name: string, target: string, readOnly: boolean): Docker.MountSet
 	return { Type: 'volume', Source: name, Target: target, ReadOnly: readOnly };
 }
 
+/** Reuse a local runner. A release may pull only its configured trusted registry digest. */
+async function runnerImage(docker: Docker, image: string) {
+	const existing = await docker
+		.getImage(image)
+		.inspect()
+		.catch((cause) => {
+			if (cause.statusCode !== 404) throw cause;
+		});
+	if (existing) return existing;
+	if (!/^ghcr\.io\/axelthas\/devharbour-app-runner@sha256:[a-f0-9]{64}$/.test(image)) {
+		throw new Error('The DevHarbour app runner image is not installed.');
+	}
+	try {
+		const stream = await docker.pull(image);
+		await new Promise<void>((resolve, reject) => {
+			const timeout = setTimeout(() => {
+				(stream as NodeJS.ReadableStream & { destroy: () => void }).destroy();
+				reject(new Error('The app runner pull timed out.'));
+			}, 120_000);
+			docker.modem.followProgress(stream, (error: Error | null) => {
+				clearTimeout(timeout);
+				if (error) reject(error);
+				else resolve();
+			});
+		});
+		return await docker.getImage(image).inspect();
+	} catch {
+		throw new Error('Could not fetch the release’s matching app runner image.');
+	}
+}
+
 /** Run the fixed build command with no networking. The source archive must be from a reviewed commit. */
 export async function buildApp(
 	docker: Docker,
@@ -82,12 +113,7 @@ export async function buildApp(
 	image = DEFAULT_RUNNER_IMAGE
 ): Promise<AppBuild> {
 	requireId(artifact);
-	const pinned = await docker
-		.getImage(image)
-		.inspect()
-		.catch(() => {
-			throw new Error('The DevHarbour app runner image is not installed.');
-		});
+	const pinned = await runnerImage(docker, image);
 	if (!/^sha256:[a-f0-9]{64}$/.test(pinned.Id)) throw new Error('Could not pin the runner image.');
 	const build = randomUUID();
 	const sourceName = `devharbour-artifact-source-${build}`;
@@ -123,7 +149,7 @@ export async function buildApp(
 				.logs({ stdout: true, stderr: true, tail: 24 })
 				.catch(() => Buffer.alloc(0));
 			const cause = Buffer.isBuffer(logs) ? logs.toString('utf8') : '';
-			throw new Error('App build failed.', { cause });
+			throw Object.assign(new Error('App build failed.'), { cause });
 		}
 		ready = true;
 		return { artifact, output, image: pinned.Id };
@@ -313,12 +339,7 @@ export async function startDraftApp(
 	requireId(artifact);
 	if (!SLUG.test(slug) || Boolean(source) === Boolean(workspace))
 		throw new Error('Invalid draft workspace.');
-	const pinned = await docker
-		.getImage(image)
-		.inspect()
-		.catch(() => {
-			throw new Error('The DevHarbour app runner image is not installed.');
-		});
+	const pinned = await runnerImage(docker, image);
 	if (!/^sha256:[a-f0-9]{64}$/.test(pinned.Id)) throw new Error('Could not pin the runner image.');
 	const name = workspace ?? `devharbour-artifact-draft-${randomUUID()}`;
 	if (workspace) await draftVolume(docker, artifact, workspace);

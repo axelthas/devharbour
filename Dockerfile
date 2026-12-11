@@ -26,6 +26,8 @@ COPY . .
 RUN npm run build && npm run build:server
 
 FROM ubuntu:noble
+ARG DEVHARBOUR_APP_RUNNER_IMAGE=devharbour/app-runner:template-v1
+ENV DEVHARBOUR_APP_RUNNER_IMAGE=$DEVHARBOUR_APP_RUNNER_IMAGE
 ENV DEBIAN_FRONTEND=noninteractive
 RUN set -eu; \
     if id ubuntu >/dev/null 2>&1; then userdel -r ubuntu; fi; \

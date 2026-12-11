@@ -75,6 +75,13 @@
 					>{pending ? 'Working…' : app.started ? 'Stop' : 'Start'}</button
 				>
 			</form>
+			{#if app.manifest.needs.length}
+				<form method="POST" action={`?/connections&app=${app.id}`} use:enhance={submit}>
+					<input type="hidden" name="id" value={app.id} /><button class={button} disabled={pending}
+						>Connections</button
+					>
+				</form>
+			{/if}
 		</header>
 		<nav
 			class="flex flex-wrap items-center gap-3 border-b border-[#81a1c1]/30 px-4 py-2"
@@ -251,11 +258,13 @@
 			>
 			<h2 class="text-2xl font-semibold">
 				{item.change
-					? item.change.publish
-						? 'Publish'
-						: item.change.rollback
-							? 'Roll back'
-							: 'Update'
+					? item.change.rebind
+						? 'Change connections for'
+						: item.change.publish
+							? 'Publish'
+							: item.change.rollback
+								? 'Roll back'
+								: 'Update'
 					: 'Install'}
 				{item.name}
 			</h2>
@@ -325,9 +334,13 @@
 					>{pending
 						? 'Working…'
 						: item.change
-							? item.change.rollback
-								? 'Apply rollback'
-								: 'Apply update'
+							? item.change.rebind
+								? 'Apply bindings and restart if running'
+								: item.change.publish
+									? 'Publish saved draft'
+									: item.change.rollback
+										? 'Apply rollback'
+										: 'Apply update'
 							: 'Install stopped'}</button
 				>
 			</form>
