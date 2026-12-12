@@ -1,9 +1,9 @@
 import { fetchAiChat } from '../aiRuntime.js';
 import { isAgentSession } from '../agentSessions.js';
 import { BrainAccessError, createGrant, liveGrant } from '../brain/access.js';
-import { requiresAcceptance } from '../brain/exposure.js';
+import { analyzeExposure, requiresAcceptance } from '../brain/exposure.js';
 import { brainDocker, brainState } from '../brain/state.js';
-import { inspectBrainTarget } from '../brain/targets.js';
+import type { BrainGrantTarget } from '../brain/access.js';
 import { handleMcpMessage } from '../brain/mcp.js';
 import { callTool, type ToolDefinition, type ToolResult } from '../brain/tools.js';
 import { pageLibrary } from './pages.js';
@@ -161,11 +161,27 @@ async function openDraftAccess(id: string) {
 	await editWebApp(id);
 	const draft = (await findWebApp(id))?.draft;
 	if (!draft?.active || !draft.container) throw new Error('The draft did not start.');
-	const { target } = await inspectBrainTarget(draft.container);
-	const info = await brainDocker().getContainer(target.containerId).inspect();
+	// Inspect the runner here: the custom server cannot load the SvelteKit target module.
+	const info = await brainDocker().getContainer(draft.container).inspect();
 	const labels = info.Config?.Labels ?? {};
-	if (labels['devharbour.artifact.role'] !== 'draft' || labels['devharbour.artifact.id'] !== id)
+	if (
+		!info.State?.Running ||
+		labels['devharbour.artifact.role'] !== 'draft' ||
+		labels['devharbour.artifact.id'] !== id
+	)
 		throw new Error('The draft runner could not be verified.');
+	const user = info.Config?.User || 'root';
+	const target: BrainGrantTarget = {
+		containerId: info.Id,
+		containerName: info.Name.replace(/^\//, ''),
+		kind: 'service',
+		startedAt: info.State.StartedAt,
+		execUser: info.Config?.User || undefined,
+		user,
+		userSource: 'the image user',
+		workdir: info.Config?.WorkingDir || '/app',
+		exposure: analyzeExposure(info, user)
+	};
 	if (requiresAcceptance(target.exposure))
 		throw new Error('This draft needs an operator review. Ask the operator to grant access.');
 	const existing = [...brainState.grants.values()].find(
