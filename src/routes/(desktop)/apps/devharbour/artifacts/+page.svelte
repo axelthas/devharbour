@@ -3,8 +3,24 @@
 	import { enhance } from '$app/forms';
 	import { page } from '$app/state';
 	import BrainAccessDialog from '$lib/components/BrainAccessDialog.svelte';
+	import ArtifactThumb from '$lib/components/artifacts/ArtifactThumb.svelte';
 	import { useBrainAccess } from '$lib/brainAccess.svelte';
-	import { ArrowLeft, FileCode2, Globe, Layers, Search } from 'lucide-svelte';
+	import { btn, iconBtn, input, label, primary, segment, segments } from '$lib/artifactUi';
+	import {
+		ArrowLeft,
+		Bot,
+		Cable,
+		FileCode2,
+		GitBranch,
+		Globe,
+		KeyRound,
+		Layers,
+		Play,
+		Plus,
+		Search,
+		Square,
+		X
+	} from 'lucide-svelte';
 	import { withArtifactCsp } from '$lib/agentArtifactPreview';
 	import type { PageProps } from './$types';
 
@@ -12,22 +28,72 @@
 	let pending = $state(false);
 	const access = useBrainAccess();
 	let grantOpen = $state(false);
-	const draft = $derived(page.url.searchParams.get('draft') === '1');
-	const button =
-		'rounded-lg border border-[#81a1c1]/50 px-3 py-2 text-sm font-medium hover:bg-[#88c0d0]/15 disabled:opacity-50';
-	const input = 'min-w-0 rounded-lg border border-[#81a1c1]/50 bg-transparent px-3 py-2 text-sm';
+	let panelOpen = $state(false);
+	let filter = $state<'all' | 'webapp' | 'page'>('all');
 	let query = $state('');
-	const visible = $derived(
-		data.pages.filter(({ name, session }) =>
-			`${name} ${session ?? ''}`.toLowerCase().includes(query.trim().toLowerCase())
-		)
-	);
+	let createMode = $state<'template' | 'git'>('template');
+	let createDialog = $state<HTMLDialogElement>();
+	let secretDialog = $state<HTMLDialogElement>();
+	const draft = $derived(page.url.searchParams.get('draft') === '1');
+	const library = resolve('/apps/devharbour/artifacts');
 
-	const visibleApps = $derived(
-		data.apps.filter(({ name, source }) =>
-			`${name} ${source?.remote ?? ''}`.toLowerCase().includes(query.trim().toLowerCase())
-		)
-	);
+	type Status = 'running' | 'draft' | 'stopped';
+	type Card = {
+		kind: 'webapp' | 'page';
+		id: string;
+		name: string;
+		href: string;
+		meta: string;
+		date: string;
+		search: string;
+		status?: Status;
+		live: boolean;
+	};
+
+	const STATUS: Record<Status, { text: string; dot: string }> = {
+		running: { text: 'Running', dot: 'bg-[#a3be8c]' },
+		draft: { text: 'Draft open', dot: 'bg-[#ebcb8b]' },
+		stopped: { text: 'Stopped', dot: 'bg-[#4c566a]/40 dark:bg-[#d8dee9]/40' }
+	};
+
+	// One sorted list of web apps and Pages, filtered by kind and search text.
+	const counts = $derived<Record<string, number>>({
+		all: data.apps.length + data.pages.length,
+		webapp: data.apps.length,
+		page: data.pages.length
+	});
+	const cards = $derived.by((): Card[] => {
+		const needle = query.trim().toLowerCase();
+		const apps = data.apps.map(
+			(app): Card => ({
+				kind: 'webapp',
+				id: app.id,
+				name: app.name,
+				href: `${library}?app=${app.id}`,
+				meta: app.commit.slice(0, 8),
+				date: String(app.created ?? ''),
+				search: `${app.name} ${app.source?.remote ?? ''}`,
+				status: app.started ? 'running' : app.draft?.active ? 'draft' : 'stopped',
+				live: Boolean(app.started)
+			})
+		);
+		const pages = data.pages.map(
+			(item): Card => ({
+				kind: 'page',
+				id: item.id,
+				name: item.name,
+				href: `${library}${queryFor(item.id)}`,
+				meta: item.updated.slice(0, 10),
+				date: item.updated,
+				search: `${item.name} ${item.session ?? ''}`,
+				live: true
+			})
+		);
+		return [...apps, ...pages]
+			.filter((card) => filter === 'all' || card.kind === filter)
+			.filter((card) => card.search.toLowerCase().includes(needle))
+			.sort((a, b) => b.date.localeCompare(a.date));
+	});
 
 	/** Prevent sending a second action while this one is pending. */
 	const submit: Parameters<typeof enhance>[1] = () => {
@@ -41,212 +107,286 @@
 		};
 	};
 
+	/** Submit a dialog form and close the dialog once the action succeeds. */
+	function closing(dialog: () => HTMLDialogElement | undefined): Parameters<typeof enhance>[1] {
+		return () => {
+			pending = true;
+			return async ({ result, update }) => {
+				try {
+					if (result.type === 'redirect' || result.type === 'success') dialog()?.close();
+					await update({ reset: false });
+				} finally {
+					pending = false;
+				}
+			};
+		};
+	}
+
 	/** Build a link to a Page or one version of it. */
 	function queryFor(id: string, version?: string) {
 		return `?${new URLSearchParams({ page: id, ...(version ? { version } : {}) })}`;
 	}
+
+	/** Open the New artifact dialog on one of its two tabs. */
+	function openCreate(mode: 'template' | 'git') {
+		createMode = mode;
+		createDialog?.showModal();
+	}
 </script>
+
+{#snippet status(value: Status)}
+	<span class="inline-flex shrink-0 items-center gap-1.5 text-xs opacity-80"
+		><span class="size-2 rounded-full {STATUS[value].dot}"></span>{STATUS[value].text}</span
+	>
+{/snippet}
+
+{#snippet back()}
+	<a href={library} class={iconBtn} aria-label="Back to Artifacts" title="Back to Artifacts"
+		><ArrowLeft size={16} /></a
+	>
+{/snippet}
 
 <!-- eslint-disable svelte/no-navigation-without-resolve -- query links append search parameters to resolved paths -->
 {#if form?.message}
-	<p role="alert" class="border-b border-[#bf616a]/35 bg-[#bf616a]/10 px-4 py-3 text-sm">
+	<p role="alert" class="border-b border-[#bf616a]/35 bg-[#bf616a]/10 px-4 py-2 text-sm">
 		{form.message}
 	</p>
 {/if}
 {#if data.app}
 	{@const app = data.app}
+	{@const publishable = Boolean(app.draft?.saved && app.draft.saved !== app.commit)}
 	<section class="flex h-full min-h-0 flex-col" aria-label="Web app">
-		<header class="flex flex-wrap items-center gap-3 border-b border-[#81a1c1]/30 p-3">
-			<a
-				href={resolve('/apps/devharbour/artifacts')}
-				class="flex items-center gap-1 rounded px-2 py-1 hover:bg-[#88c0d0]/15"
-				><ArrowLeft size={16} /> Library</a
-			>
-			<Globe size={18} />
-			<h2 class="min-w-0 flex-1 truncate font-semibold">{app.name}</h2>
-			<span class="font-mono text-xs opacity-75" title={app.commit}>{app.commit.slice(0, 8)}</span>
-			<form
-				method="POST"
-				action={`?/${app.started ? 'stop' : 'start'}&app=${app.id}`}
-				use:enhance={submit}
-			>
-				<input type="hidden" name="id" value={app.id} />
-				<button class={button} disabled={pending}
-					>{pending ? 'Working…' : app.started ? 'Stop' : 'Start'}</button
-				>
-			</form>
-			{#if app.manifest.needs.length}
-				<form method="POST" action={`?/connections&app=${app.id}`} use:enhance={submit}>
-					<input type="hidden" name="id" value={app.id} /><button class={button} disabled={pending}
-						>Connections</button
-					>
-				</form>
-			{/if}
-		</header>
-		<nav
-			class="flex flex-wrap items-center gap-3 border-b border-[#81a1c1]/30 px-4 py-2"
-			aria-label="App preview"
+		<header
+			class="flex h-12 shrink-0 items-center gap-2 border-b border-[#d8dee9] px-2 dark:border-[#434c5e]"
 		>
-			<a
-				class="rounded px-2 py-1 text-sm hover:bg-[#88c0d0]/15"
-				aria-current={!draft ? 'page' : undefined}
-				href={`${resolve('/apps/devharbour/artifacts')}?app=${app.id}`}>Published</a
-			>
-			<a
-				class="rounded px-2 py-1 text-sm hover:bg-[#88c0d0]/15"
-				aria-current={draft ? 'page' : undefined}
-				href={`${resolve('/apps/devharbour/artifacts')}?app=${app.id}&draft=1`}>Draft</a
-			>
+			{@render back()}
+			<Globe size={16} class="shrink-0 opacity-60" />
+			<h2 class="min-w-0 truncate text-sm font-semibold">{app.name}</h2>
+			{@render status(app.started ? 'running' : app.draft?.active ? 'draft' : 'stopped')}
+			<nav class="{segments} ml-2" aria-label="Version">
+				<a
+					class={segment}
+					aria-current={!draft ? 'page' : undefined}
+					href={`${library}?app=${app.id}`}>Published</a
+				>
+				<a
+					class={segment}
+					aria-current={draft ? 'page' : undefined}
+					href={`${library}?app=${app.id}&draft=1`}>Draft</a
+				>
+			</nav>
+			<div class="flex-1"></div>
 			{#if draft}
+				{#if app.draft?.active}
+					<span class="hidden truncate text-xs opacity-60 xl:inline"
+						>Networkless · edit in <code>/app</code>{app.draft.saved
+							? ` · saved ${app.draft.saved.slice(0, 8)}`
+							: ''}</span
+					>
+				{/if}
+				{#if app.draft?.id && access}
+					<button
+						type="button"
+						class={iconBtn}
+						aria-label="Agent access"
+						title="Review Agent access to this draft"
+						onclick={() => (grantOpen = true)}><Bot size={16} /></button
+					>
+				{/if}
 				<form
 					method="POST"
 					action={`?/${app.draft?.active ? 'pause' : 'edit'}&app=${app.id}&draft=1`}
 					use:enhance={submit}
 				>
 					<input type="hidden" name="id" value={app.id} />
-					<button class={button} disabled={pending}
+					<button class={app.draft?.active ? btn : primary} disabled={pending}
 						>{app.draft?.active ? 'Pause draft' : 'Start draft'}</button
 					>
 				</form>
-				{#if app.draft?.id && access}
-					<button type="button" class={button} onclick={() => (grantOpen = true)}
-						>Review Agent access</button
-					>
-					{#if grantOpen}<BrainAccessDialog
-							{access}
-							container={{ id: app.draft.id, projectName: app.draft.name }}
-							grant={access.grantFor(app.draft.id)}
-							onClose={() => (grantOpen = false)}
-						/>{/if}
-				{/if}
 				{#if app.draft?.active}
 					<form method="POST" action={`?/save&app=${app.id}&draft=1`} use:enhance={submit}>
-						<input type="hidden" name="id" value={app.id} /><button
-							class={button}
-							disabled={pending}>Save draft</button
-						>
+						<input type="hidden" name="id" value={app.id} />
+						<button class={publishable ? btn : primary} disabled={pending}>Save</button>
 					</form>
 				{/if}
-				{#if app.draft?.saved && app.draft.saved !== app.commit}
+				{#if publishable}
 					<form method="POST" action={`?/publish&app=${app.id}&draft=1`} use:enhance={submit}>
-						<input type="hidden" name="id" value={app.id} /><button
-							class={button}
-							disabled={pending}>Review publish</button
-						>
+						<input type="hidden" name="id" value={app.id} />
+						<button class={primary} disabled={pending}>Publish…</button>
 					</form>
 				{/if}
-			{/if}
-		</nav>
-		<details class="shrink-0 border-b border-[#81a1c1]/30 px-4 py-2">
-			<summary class="cursor-pointer text-sm font-medium">Git and versions</summary>
-			<div class="flex flex-wrap gap-5 py-3">
+			{:else}
 				<form
 					method="POST"
-					action={`?/share&app=${app.id}`}
+					action={`?/${app.started ? 'stop' : 'start'}&app=${app.id}`}
 					use:enhance={submit}
-					class="flex flex-wrap items-end gap-2"
 				>
 					<input type="hidden" name="id" value={app.id} />
-					<label class="grid gap-1 text-sm"
-						>Share to Git<input
-							name="remote"
-							class={input}
-							value={app.share?.remote ?? ''}
-							placeholder="git@gitlab.example:team/app.git"
-							required
-						/></label
+					<button class={app.started ? btn : primary} disabled={pending}
+						>{#if app.started}<Square size={14} /> Stop{:else}<Play size={14} /> Start{/if}</button
 					>
-					<label class="grid gap-1 text-sm"
-						>Tag<input
-							name="tag"
-							class={input}
-							placeholder="v1"
-							pattern={'v[1-9][0-9]{0,8}'}
-							required
-						/></label
-					>
-					<button class={button} disabled={pending}>Push selected revision</button>
 				</form>
-				{#if app.source}
-					<form
-						method="POST"
-						action={`?/update&app=${app.id}`}
-						use:enhance={submit}
-						class="flex flex-wrap items-end gap-2"
+			{/if}
+			<span class="mx-1 h-5 w-px bg-[#d8dee9] dark:bg-[#434c5e]" aria-hidden="true"></span>
+			{#if app.manifest.needs.length}
+				<form method="POST" action={`?/connections&app=${app.id}`} use:enhance={submit}>
+					<input type="hidden" name="id" value={app.id} />
+					<button
+						class={iconBtn}
+						aria-label="Connections"
+						title="Review service connections"
+						disabled={pending}><Cable size={16} /></button
 					>
-						<input type="hidden" name="id" value={app.id} />
-						<label class="grid gap-1 text-sm"
-							>Check source ref<input
-								name="ref"
-								class={input}
-								value={app.source.ref}
-								required
-							/></label
-						>
-						<button class={button} disabled={pending}>Check for updates</button>
-					</form>
-				{/if}
-				{#if app.versions.length}
-					<form
-						method="POST"
-						action={`?/update&app=${app.id}`}
-						use:enhance={submit}
-						class="flex flex-wrap items-end gap-2"
-					>
-						<input type="hidden" name="id" value={app.id} />
-						<input type="hidden" name="rollback" value="1" />
-						<label class="grid gap-1 text-sm"
-							>Earlier revision<select name="ref" class={input}
-								>{#each app.versions as commit (commit)}<option value={commit}
-										>{commit.slice(0, 12)}</option
-									>{/each}</select
-							></label
-						>
-						<button class={button} disabled={pending}>Review rollback</button>
-					</form>
-				{/if}
-			</div>
-			{#if app.share}<p class="pb-2 text-sm break-all">
-					Shared at <code>{app.share.remote}</code>, tag <code>{app.share.tag}</code>.
-				</p>{/if}
-		</details>
-		{#if draft}
-			{#if app.draft?.active}
-				<div class="border-b border-[#81a1c1]/30 px-4 py-2 text-xs">
-					Networkless draft · target <code>{app.draft.name}</code> · edit in <code>/app</code>{app
-						.draft.saved
-						? ` · saved ${app.draft.saved.slice(0, 8)}`
-						: ''}
-				</div>
+				</form>
+			{/if}
+			<button
+				type="button"
+				class={iconBtn}
+				aria-label="Versions and sharing"
+				title="Versions and sharing"
+				aria-pressed={panelOpen}
+				onclick={() => (panelOpen = !panelOpen)}><GitBranch size={16} /></button
+			>
+		</header>
+		{#if grantOpen && app.draft?.id && access}<BrainAccessDialog
+				{access}
+				container={{ id: app.draft.id, projectName: app.draft.name }}
+				grant={access.grantFor(app.draft.id)}
+				onClose={() => (grantOpen = false)}
+			/>{/if}
+		<div class="relative flex min-h-0 flex-1 flex-col">
+			{#if draft ? app.draft?.active : app.started}
 				<iframe
 					class="min-h-0 w-full flex-1 border-0 bg-white"
-					title={`Draft: ${app.name}`}
-					src={`${resolve('/api/artifacts/[id]/frame', { id: app.id })}?draft=1`}
+					title={draft ? `Draft: ${app.name}` : app.name}
+					src={`${resolve('/api/artifacts/[id]/frame', { id: app.id })}${draft ? '?draft=1' : ''}`}
 				></iframe>
 			{:else}
 				<div class="grid flex-1 place-content-center justify-items-center gap-3 p-8 text-center">
-					<Globe size={26} />
-					<p class="font-medium">Draft paused</p>
-					<p class="text-sm opacity-75">
-						Start a separate networkless preview. The published version will not change.
+					<span
+						class="grid size-12 place-items-center rounded-xl bg-[#e5e9f0] dark:bg-[#3b4252]"
+						aria-hidden="true"><Globe size={22} /></span
+					>
+					<p class="font-medium">{draft ? 'Draft paused' : 'Web app stopped'}</p>
+					<p class="max-w-sm text-sm opacity-70">
+						{draft
+							? 'Start a separate networkless draft to edit the app. The published version does not change.'
+							: 'Start builds the selected revision offline and opens it on its own origin.'}
 					</p>
+					<form
+						method="POST"
+						action={draft ? `?/edit&app=${app.id}&draft=1` : `?/start&app=${app.id}`}
+						use:enhance={submit}
+					>
+						<input type="hidden" name="id" value={app.id} />
+						<button class={primary} disabled={pending}
+							><Play size={14} />
+							{pending ? 'Working…' : draft ? 'Start draft' : 'Start'}</button
+						>
+					</form>
 				</div>
 			{/if}
-		{:else if app.started}
-			<iframe
-				class="min-h-0 w-full flex-1 border-0 bg-white"
-				title={app.name}
-				src={resolve('/api/artifacts/[id]/frame', { id: app.id })}
-			></iframe>
-		{:else}
-			<div class="grid flex-1 place-content-center justify-items-center gap-3 p-8 text-center">
-				<Globe size={26} />
-				<p class="font-medium">Web app stopped</p>
-				<p class="text-sm opacity-75">
-					Start builds the selected revision offline and opens it on its own origin.
-				</p>
-			</div>
-		{/if}
+			{#if panelOpen}
+				<aside
+					class="absolute inset-y-0 right-0 z-10 flex w-80 max-w-full flex-col border-l border-[#d8dee9] bg-[#eceff4] shadow-[-12px_0_32px_-16px_rgb(46_52_64/0.35)] dark:border-[#434c5e] dark:bg-[#2e3440]"
+					aria-label="Versions and sharing"
+				>
+					<div
+						class="flex h-11 shrink-0 items-center justify-between border-b border-[#d8dee9] pr-2 pl-4 dark:border-[#434c5e]"
+					>
+						<h3 class="text-sm font-semibold">Versions and sharing</h3>
+						<button
+							type="button"
+							class={iconBtn}
+							aria-label="Close"
+							onclick={() => (panelOpen = false)}><X size={16} /></button
+						>
+					</div>
+					<div class="min-h-0 flex-1 space-y-6 overflow-auto p-4">
+						<p class="text-xs opacity-70">
+							Published revision <code title={app.commit}>{app.commit.slice(0, 12)}</code>
+						</p>
+						<form
+							method="POST"
+							action={`?/share&app=${app.id}`}
+							use:enhance={submit}
+							class="space-y-2"
+						>
+							<h4 class="text-xs font-semibold tracking-wide uppercase opacity-60">Share to Git</h4>
+							<input type="hidden" name="id" value={app.id} />
+							<label class={label}
+								>Remote<input
+									name="remote"
+									class={input}
+									value={app.share?.remote ?? ''}
+									placeholder="git@gitlab.example:team/app.git"
+									required
+								/></label
+							>
+							<label class={label}
+								>Tag<input
+									name="tag"
+									class={input}
+									placeholder="v1"
+									pattern={'v[1-9][0-9]{0,8}'}
+									required
+								/></label
+							>
+							<button class="{btn} w-full justify-center" disabled={pending}
+								>Push this revision</button
+							>
+							{#if app.share}<p class="text-xs break-all opacity-70">
+									Last shared to <code>{app.share.remote}</code> as <code>{app.share.tag}</code>.
+								</p>{/if}
+						</form>
+						{#if app.source}
+							<form
+								method="POST"
+								action={`?/update&app=${app.id}`}
+								use:enhance={submit}
+								class="space-y-2"
+							>
+								<h4 class="text-xs font-semibold tracking-wide uppercase opacity-60">Updates</h4>
+								<input type="hidden" name="id" value={app.id} />
+								<label class={label}
+									>Source ref<input
+										name="ref"
+										class={input}
+										value={app.source.ref}
+										required
+									/></label
+								>
+								<button class="{btn} w-full justify-center" disabled={pending}
+									>Check for updates</button
+								>
+							</form>
+						{/if}
+						{#if app.versions.length}
+							<form
+								method="POST"
+								action={`?/update&app=${app.id}`}
+								use:enhance={submit}
+								class="space-y-2"
+							>
+								<h4 class="text-xs font-semibold tracking-wide uppercase opacity-60">Roll back</h4>
+								<input type="hidden" name="id" value={app.id} />
+								<input type="hidden" name="rollback" value="1" />
+								<label class={label}
+									>Earlier revision<select name="ref" class="{input} font-mono"
+										>{#each app.versions as commit (commit)}<option value={commit}
+												>{commit.slice(0, 12)}</option
+											>{/each}</select
+									></label
+								>
+								<button class="{btn} w-full justify-center" disabled={pending}
+									>Review rollback</button
+								>
+							</form>
+						{/if}
+					</div>
+				</aside>
+			{/if}
+		</div>
 	</section>
 {:else if data.review}
 	{@const item = data.review}
@@ -330,7 +470,7 @@
 							: 'This app does not request any sibling services.'}
 					</p>
 				{/each}
-				<button class={button} disabled={pending}
+				<button class={primary} disabled={pending}
 					>{pending
 						? 'Working…'
 						: item.change
@@ -348,31 +488,34 @@
 	</section>
 {:else if data.detail}
 	{@const detail = data.detail}
-	<section class="flex h-full flex-col" aria-label="Page preview">
-		<header class="flex flex-wrap items-center gap-3 border-b border-[#81a1c1]/30 p-3">
-			<a
-				href={resolve('/apps/devharbour/artifacts')}
-				class="flex items-center gap-1 rounded px-2 py-1 hover:bg-[#88c0d0]/15"
-				><ArrowLeft size={16} /> Library</a
-			>
-			<h2 class="min-w-0 flex-1 truncate font-semibold">{detail.name}</h2>
+	<section class="flex h-full min-h-0 flex-col" aria-label="Page preview">
+		<header
+			class="flex h-12 shrink-0 items-center gap-2 border-b border-[#d8dee9] px-2 dark:border-[#434c5e]"
+		>
+			{@render back()}
+			<FileCode2 size={16} class="shrink-0 opacity-60" />
+			<h2 class="min-w-0 flex-1 truncate text-sm font-semibold">{detail.name}</h2>
 			{#if detail.session}<a
-					class="rounded px-2 py-1 text-sm hover:bg-[#88c0d0]/15"
+					class={btn}
 					href={`${resolve('/apps/devharbour/agent')}?${new URLSearchParams({ session: detail.session })}`}
-					>Continue in Agent</a
+					><Bot size={14} /> Continue in Agent</a
 				>{/if}
-			<details class="relative z-10 text-sm">
-				<summary class="cursor-pointer rounded px-2 py-1 hover:bg-[#88c0d0]/15">Versions</summary>
+			<details class="relative">
+				<summary class="{btn} cursor-pointer list-none [&::-webkit-details-marker]:hidden"
+					>Versions <span class="tabular-nums opacity-60">{detail.versions.length}</span></summary
+				>
 				<ul
-					class="absolute right-0 max-h-72 w-max overflow-auto rounded-lg border border-[#81a1c1]/50 bg-[#eceff4] p-1 dark:bg-[#3b4252]"
+					class="absolute right-0 z-20 mt-1 max-h-72 w-64 overflow-auto rounded-lg border border-[#d8dee9] bg-white p-1 shadow-lg dark:border-[#434c5e] dark:bg-[#3b4252]"
 				>
 					{#each detail.versions as version (version.commit)}
 						<li>
 							<a
 								aria-current={version.commit === detail.selected ? 'page' : undefined}
-								class="block rounded px-3 py-2 font-mono hover:bg-[#88c0d0]/15 aria-[current=page]:font-bold"
-								href={`${resolve('/apps/devharbour/artifacts')}${queryFor(detail.id, version.commit)}`}
-								>{version.commit.slice(0, 8)} · {version.date.slice(0, 10)}</a
+								class="flex justify-between gap-3 rounded-md px-3 py-1.5 text-sm hover:bg-[#e5e9f0] aria-[current=page]:font-semibold dark:hover:bg-[#434c5e]"
+								href={`${library}${queryFor(detail.id, version.commit)}`}
+								><span class="font-mono">{version.commit.slice(0, 8)}</span><span class="opacity-60"
+									>{version.date.slice(0, 10)}</span
+								></a
 							>
 						</li>
 					{/each}
@@ -388,154 +531,252 @@
 		></iframe>
 	</section>
 {:else}
-	<section class="h-full overflow-auto p-6" aria-label="Artifacts library">
-		<div class="mx-auto max-w-6xl">
-			<div class="mb-6 flex flex-wrap items-end justify-between gap-4">
-				<div>
-					<h2 class="text-2xl font-semibold">Library</h2>
-					<p class="mt-1 text-sm opacity-75">Web apps and Pages saved across Agent sessions.</p>
-				</div>
-				<label class="flex items-center gap-2 rounded-lg border border-[#81a1c1]/50 px-3 py-2">
-					<Search size={16} /><input
-						type="search"
-						class="bg-transparent text-sm outline-none"
-						placeholder="Search artifacts"
-						aria-label="Search artifacts"
-						bind:value={query}
-					/>
-				</label>
+	<section class="flex h-full min-h-0 flex-col" aria-label="Artifacts library">
+		<header
+			class="flex h-12 shrink-0 items-center gap-3 border-b border-[#d8dee9] px-4 dark:border-[#434c5e]"
+		>
+			<div class={segments} role="group" aria-label="Show">
+				{#each [['all', 'All'], ['webapp', 'Web apps'], ['page', 'Pages']] as [value, text] (value)}
+					<button
+						type="button"
+						class={segment}
+						aria-pressed={filter === value}
+						onclick={() => (filter = value as typeof filter)}
+						>{text}<span class="ml-1.5 tabular-nums opacity-60">{counts[value]}</span></button
+					>
+				{/each}
 			</div>
-			<div class="mb-6 flex flex-wrap gap-4 rounded-xl border border-[#81a1c1]/40 p-4">
-				<details class="flex-1">
-					<summary class="cursor-pointer text-sm font-medium">New web app</summary>
-					<form
-						method="POST"
-						action="?/create"
-						use:enhance={submit}
-						class="mt-3 flex flex-wrap items-end gap-2"
-					>
-						<label class="grid gap-1 text-sm"
-							>App name<input class={input} name="name" maxlength="80" required /></label
-						>
-						<button class={button} disabled={pending}>Create from template</button>
-					</form>
-				</details>
-				<details class="flex-1">
-					<summary class="cursor-pointer text-sm font-medium">Install from Git</summary>
-					<form
-						method="POST"
-						action="?/prepare"
-						use:enhance={submit}
-						class="mt-3 flex flex-wrap items-end gap-2"
-					>
-						<label class="grid gap-1 text-sm"
-							>Repository URL<input
-								class={input}
-								name="remote"
-								placeholder="https://gitlab.example/team/app.git"
-								required
-							/></label
-						>
-						<label class="grid gap-1 text-sm"
-							>Tag, branch or commit<input
-								class={input}
-								name="ref"
-								placeholder="v1"
-								required
-							/></label
-						>
-						<button class={button} disabled={pending}>{pending ? 'Checking…' : 'Review'}</button>
-					</form>
-				</details>
-			</div>
-			<details class="mb-6 rounded-xl border border-[#81a1c1]/40 p-4">
-				<summary class="cursor-pointer text-sm font-medium">App secrets</summary>
-				<p class="mt-2 text-sm opacity-75">
-					Values stay on this DevHarbour. A name is available only to a published app that requests
-					it through an approved binding. Restart a running app after rotating its secret.
-				</p>
-				<form
-					method="POST"
-					action="?/secret"
-					use:enhance
-					class="mt-3 flex flex-wrap items-end gap-2"
-					autocomplete="off"
-				>
-					<label class="grid gap-1 text-sm"
-						>Secret name<input
-							class={input}
-							name="name"
-							placeholder="flight_data_reader"
-							maxlength="64"
-							required
-						/></label
-					>
-					<label class="grid gap-1 text-sm"
-						>Secret value<input
-							class={input}
-							name="secret"
-							type="password"
-							autocomplete="new-password"
-							required
-						/></label
-					>
-					<button class={button}>Save secret</button>
-				</form>
-			</details>
-			{#if page.url.searchParams.get('secretSaved') === '1'}<p class="mb-4 text-sm" role="status">
-					App secret saved. No running app was changed.
-				</p>{/if}
-
-			{#if visible.length || visibleApps.length}
-				<ul class="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
-					{#each visibleApps as app (app.id)}
-						<li>
+			<div class="flex-1"></div>
+			<label
+				class="hidden h-8 w-56 items-center gap-2 rounded-md border border-[#d8dee9] bg-white px-2.5 focus-within:border-[#5e81ac] sm:flex dark:border-[#4c566a] dark:bg-[#2e3440]"
+			>
+				<Search size={14} class="opacity-60" /><input
+					type="search"
+					class="min-w-0 flex-1 appearance-none border-0 bg-transparent p-0 text-sm shadow-none ring-0 outline-none focus:ring-0 focus:outline-none"
+					placeholder="Search"
+					aria-label="Search artifacts"
+					bind:value={query}
+				/>
+			</label>
+			<button
+				type="button"
+				class={iconBtn}
+				aria-label="App secrets"
+				title="App secrets"
+				onclick={() => secretDialog?.showModal()}><KeyRound size={16} /></button
+			>
+			<button type="button" class={primary} onclick={() => openCreate('template')}
+				><Plus size={16} /> New</button
+			>
+		</header>
+		{#if page.url.searchParams.get('secretSaved') === '1'}<p
+				class="border-b border-[#a3be8c]/40 bg-[#a3be8c]/15 px-4 py-2 text-sm"
+				role="status"
+			>
+				App secret saved. No running app was changed.
+			</p>{/if}
+		<div class="min-h-0 flex-1 overflow-auto p-4">
+			{#if cards.length}
+				<ul class="grid grid-cols-[repeat(auto-fill,minmax(18rem,1fr))] gap-5">
+					{#each cards as card (card.kind + card.id)}
+						<li class="relative">
 							<a
-								class="block rounded-xl border border-[#81a1c1]/40 p-4 hover:border-[#81a1c1] hover:bg-[#88c0d0]/10"
-								href={`${resolve('/apps/devharbour/artifacts')}?app=${app.id}`}
+								href={card.href}
 								data-sveltekit-preload-data="off"
+								class="group block overflow-hidden rounded-xl border border-[#d8dee9] bg-white shadow-[0_1px_2px_rgb(46_52_64/0.06)] transition hover:-translate-y-0.5 hover:border-[#81a1c1] hover:shadow-[0_8px_24px_-8px_rgb(46_52_64/0.25)] focus-visible:ring-2 focus-visible:ring-[#5e81ac] focus-visible:outline-none dark:border-[#434c5e] dark:bg-[#3b4252]"
 							>
-								<div class="flex items-center gap-2 text-xs font-medium">
-									<Globe size={16} /> Web app
+								<ArtifactThumb kind={card.kind} id={card.id} name={card.name} live={card.live} />
+								<div class="flex items-center gap-2 px-3 pt-2.5">
+									{#if card.kind === 'webapp'}<Globe
+											size={14}
+											class="shrink-0 opacity-60"
+										/>{:else}<FileCode2 size={14} class="shrink-0 opacity-60" />{/if}
+									<h3 class="min-w-0 flex-1 truncate text-sm font-medium">{card.name}</h3>
+									{#if card.status}{@render status(card.status)}{/if}
 								</div>
-								<h3 class="mt-3 truncate font-semibold">{app.name}</h3>
-								<p class="mt-1 font-mono text-xs opacity-75">
-									{app.commit.slice(0, 8)} · {app.started ? 'Started' : 'Stopped'}
+								<p class="px-3 pt-0.5 pb-2.5 text-xs opacity-60">
+									{card.kind === 'webapp' ? 'Web app' : 'Page'} ·
+									<span class="font-mono">{card.meta}</span>
 								</p>
 							</a>
-						</li>
-					{/each}
-					{#each visible as item (item.id)}
-						<li>
-							<a
-								class="block rounded-xl border border-[#81a1c1]/40 p-4 hover:border-[#81a1c1] hover:bg-[#88c0d0]/10"
-								href={`${resolve('/apps/devharbour/artifacts')}${queryFor(item.id)}`}
-								data-sveltekit-preload-data="off"
-							>
-								<div class="flex items-center gap-2 text-xs font-medium">
-									<FileCode2 size={16} /> Page
-								</div>
-								<h3 class="mt-3 truncate font-semibold">{item.name}</h3>
-								<p class="mt-1 font-mono text-xs opacity-75">
-									{item.commit.slice(0, 8)} · {item.updated.slice(0, 10)}
-								</p>
-							</a>
+							{#if card.kind === 'webapp' && card.status === 'stopped'}
+								<form
+									method="POST"
+									action={`?/start&app=${card.id}`}
+									use:enhance={submit}
+									class="pointer-events-none absolute inset-x-0 top-0 grid aspect-[16/10] place-items-center"
+								>
+									<input type="hidden" name="id" value={card.id} />
+									<button class="{primary} pointer-events-auto shadow-md" disabled={pending}
+										><Play size={14} /> Start</button
+									>
+								</form>
+							{/if}
 						</li>
 					{/each}
 				</ul>
 			{:else}
-				<div
-					class="grid justify-items-center gap-3 rounded-xl border border-dashed border-[#81a1c1]/50 p-12 text-center"
-				>
-					<Layers size={24} />
-					<p>{query ? 'No artifacts match your search.' : 'No artifacts yet.'}</p>
-					{#if !query}<a class="text-sm underline" href={resolve('/apps/devharbour/agent')}
-							>Open Agent to create a Page</a
-						>{/if}
+				<div class="grid h-full place-content-center justify-items-center gap-3 text-center">
+					<span
+						class="grid size-12 place-items-center rounded-xl bg-[#e5e9f0] dark:bg-[#3b4252]"
+						aria-hidden="true"><Layers size={22} /></span
+					>
+					<p class="font-medium">
+						{query ? 'No artifacts match your search.' : 'No artifacts yet'}
+					</p>
+					{#if !query}
+						<p class="max-w-sm text-sm opacity-70">
+							Create a web app from the template, install one from Git, or ask the Agent for a Page.
+						</p>
+						<div class="mt-1 flex gap-2">
+							<button type="button" class={primary} onclick={() => openCreate('template')}
+								><Plus size={16} /> New web app</button
+							>
+							<a class={btn} href={resolve('/apps/devharbour/agent')}
+								><Bot size={16} /> Open Agent</a
+							>
+						</div>
+					{/if}
 				</div>
 			{/if}
 		</div>
 	</section>
 {/if}
+
+{#snippet dialogHeader(id: string, title: string)}
+	<div
+		class="flex items-center justify-between border-b border-[#d8dee9] py-2 pr-2 pl-4 dark:border-[#434c5e]"
+	>
+		<h2 {id} class="text-sm font-semibold">{title}</h2>
+		<form method="dialog"><button class={iconBtn} aria-label="Close"><X size={16} /></button></form>
+	</div>
+	{#if form?.message}<p role="alert" class="bg-[#bf616a]/10 px-4 py-2 text-sm">
+			{form.message}
+		</p>{/if}
+{/snippet}
+
+<dialog
+	bind:this={createDialog}
+	aria-labelledby="artifact-create-title"
+	class="m-auto w-[min(28rem,calc(100vw-2rem))] rounded-xl border border-[#d8dee9] bg-[#eceff4] p-0 text-[#2e3440] shadow-2xl backdrop:bg-[#2e3440]/40 dark:border-[#434c5e] dark:bg-[#2e3440] dark:text-[#d8dee9]"
+>
+	{@render dialogHeader('artifact-create-title', 'New artifact')}
+	<div class="space-y-4 p-4">
+		<div class="{segments} flex w-full" role="group" aria-label="Source">
+			<button
+				type="button"
+				class="{segment} flex-1"
+				aria-pressed={createMode === 'template'}
+				onclick={() => (createMode = 'template')}>Web app from template</button
+			>
+			<button
+				type="button"
+				class="{segment} flex-1"
+				aria-pressed={createMode === 'git'}
+				onclick={() => (createMode = 'git')}>Install from Git</button
+			>
+		</div>
+		{#if createMode === 'template'}
+			<form
+				method="POST"
+				action="?/create"
+				use:enhance={closing(() => createDialog)}
+				class="space-y-3"
+			>
+				<label class={label}
+					>Name<input
+						class={input}
+						name="name"
+						maxlength="80"
+						placeholder="Flight plan inspector"
+						required
+					/></label
+				>
+				<p class="text-xs opacity-70">
+					Creates a SvelteKit app from the DevHarbour template. It starts stopped, and you or the
+					Agent edit it in a draft.
+				</p>
+				<div class="flex justify-end">
+					<button class={primary} disabled={pending}
+						>{pending ? 'Creating…' : 'Create web app'}</button
+					>
+				</div>
+			</form>
+		{:else}
+			<form
+				method="POST"
+				action="?/prepare"
+				use:enhance={closing(() => createDialog)}
+				class="space-y-3"
+			>
+				<label class={label}
+					>Repository URL<input
+						class={input}
+						name="remote"
+						placeholder="https://gitlab.example/team/app.git"
+						required
+					/></label
+				>
+				<label class={label}
+					>Tag, branch or commit<input class={input} name="ref" placeholder="v1" required /></label
+				>
+				<p class="text-xs opacity-70">
+					DevHarbour checks the manifest first. Nothing runs until you review its service access.
+				</p>
+				<div class="flex justify-end">
+					<button class={primary} disabled={pending}
+						>{pending ? 'Checking…' : 'Review install'}</button
+					>
+				</div>
+			</form>
+		{/if}
+		<p class="border-t border-[#d8dee9] pt-3 text-xs opacity-70 dark:border-[#434c5e]">
+			Pages come from Agent sessions. <a class="underline" href={resolve('/apps/devharbour/agent')}
+				>Open Agent</a
+			>
+		</p>
+	</div>
+</dialog>
+
+<dialog
+	bind:this={secretDialog}
+	aria-labelledby="artifact-secret-title"
+	class="m-auto w-[min(26rem,calc(100vw-2rem))] rounded-xl border border-[#d8dee9] bg-[#eceff4] p-0 text-[#2e3440] shadow-2xl backdrop:bg-[#2e3440]/40 dark:border-[#434c5e] dark:bg-[#2e3440] dark:text-[#d8dee9]"
+>
+	{@render dialogHeader('artifact-secret-title', 'App secrets')}
+	<form
+		method="POST"
+		action="?/secret"
+		use:enhance={closing(() => secretDialog)}
+		autocomplete="off"
+		class="space-y-3 p-4"
+	>
+		<p class="text-xs opacity-70">
+			Values stay on this DevHarbour. Only a published app with an approved binding that names the
+			secret can read it. Restart a running app after you rotate a secret.
+		</p>
+		<label class={label}
+			>Name<input
+				class={input}
+				name="name"
+				placeholder="flight_data_reader"
+				maxlength="64"
+				required
+			/></label
+		>
+		<label class={label}
+			>Value<input
+				class={input}
+				name="secret"
+				type="password"
+				autocomplete="new-password"
+				required
+			/></label
+		>
+		<div class="flex justify-end">
+			<button class={primary} disabled={pending}>Save secret</button>
+		</div>
+	</form>
+</dialog>
 
 <!-- eslint-enable svelte/no-navigation-without-resolve -->
