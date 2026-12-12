@@ -20,7 +20,10 @@ import {
 	prepareAppChange,
 	shareWebApp,
 	startWebApp,
-	stopWebApp
+	stopWebApp,
+	connectWebAppNetwork,
+	disconnectWebAppNetwork,
+	webAppNetworks
 } from '$lib/server/artifacts/webapps';
 import type { AppBinding } from '$lib/server/artifacts/bindings';
 import type { Actions, PageServerLoad } from './$types';
@@ -50,7 +53,15 @@ export const load: PageServerLoad = async ({ url, setHeaders }) => {
 	if (appId) {
 		const app = ID.test(appId) ? await findWebApp(appId) : undefined;
 		if (!app) error(404, 'Web app not found.');
-		return { detail: null, pages: [], apps: [], app: appSummary(app), review: null, targets: [] };
+		return {
+			detail: null,
+			pages: [],
+			apps: [],
+			networks: await webAppNetworks(appId).catch(() => null),
+			app: appSummary(app),
+			review: null,
+			targets: []
+		};
 	}
 	if (reviewId) {
 		const review = ID.test(reviewId) ? await appReview(reviewId) : undefined;
@@ -221,6 +232,34 @@ export const actions: Actions = {
 			return failure(cause, 'Could not start the web app.');
 		}
 		redirect(303, `${url.pathname}?app=${id}`);
+	},
+	connectNetwork: async ({ request, url }) => {
+		let id: string;
+		try {
+			const data = await request.formData();
+			id = field(data, 'id');
+			await connectWebAppNetwork(id, field(data, 'network'));
+		} catch (cause) {
+			return failure(cause, 'Could not connect the network.');
+		}
+		redirect(
+			303,
+			`${url.pathname}?app=${id}${url.searchParams.get('draft') === '1' ? '&draft=1' : ''}`
+		);
+	},
+	disconnectNetwork: async ({ request, url }) => {
+		let id: string;
+		try {
+			const data = await request.formData();
+			id = field(data, 'id');
+			await disconnectWebAppNetwork(id, field(data, 'network'));
+		} catch (cause) {
+			return failure(cause, 'Could not disconnect the network.');
+		}
+		redirect(
+			303,
+			`${url.pathname}?app=${id}${url.searchParams.get('draft') === '1' ? '&draft=1' : ''}`
+		);
 	},
 	stop: async ({ request, url }) => {
 		let id: string;

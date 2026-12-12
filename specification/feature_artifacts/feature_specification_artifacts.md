@@ -302,3 +302,20 @@ Screenshots from a disposable dashboard: [Library](screenshots/library.jpg),
 - Deleting a Page removes every version. DevHarbour records the Page ID so that session
   discovery does not import it again.
 - Deletion is an operator action. The Agent tools cannot delete artifacts.
+
+## Web app networks
+
+- Every draft and published runner joins `devharbour-apps`, a bridge network that DevHarbour
+  creates and that has outbound internet access. Drafts are no longer networkless.
+- Each app keeps a local list of extra Docker networks. Both runners join them: at start, and at
+  once when a runner is already running. The list stays on this install and is not pushed to Git.
+- Apps can join local `bridge`, `macvlan` and `ipvlan` networks. `host` and `none` are refused.
+- The **Networks** panel in the web app view lists the networks and connects or disconnects
+  them. The Agent tools `artifact_networks`, `artifact_connect_network` and
+  `artifact_disconnect_network` do the same. DevHarbour logs each change.
+- gRPC and NATS reach sibling services by their container or service names. Multicast works
+  between containers on one bridge network. The template helper
+  `src/lib/server/multicast.ts` picks the interface on the subnet of the chosen network,
+  because a runner on several networks otherwise sends multicast through its first network.
+- DevHarbour runs on the host network, so an app can reach host ports that listen on all
+  interfaces. Service bindings and secrets stay operator-only and published-runner-only.
