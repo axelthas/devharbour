@@ -287,3 +287,18 @@ Screenshots from a disposable dashboard: [Library](screenshots/library.jpg),
 - `artifact_update` saves new HTML as the next version of an existing Page.
 - Published runners never receive automatic access. Publishing, connections, secrets and
   Git actions stay with the operator.
+
+## Deletion and timestamps
+
+- Each card shows when the artifact was created and last updated. The web app versions panel
+  and the Page toolbar show the same two times. Times show in the viewer's local time zone.
+- A Page's creation time is its first library commit. Its update time is its latest commit.
+- A web app records its creation time once. Its update time changes only when the published
+  revision or the saved draft changes. Start, stop and binding reviews do not change it.
+- The trash button on a web app or Page opens a confirmation dialog. Deleting a web app stops
+  its published and draft runners, revokes Agent grants for the draft, removes the draft
+  workspace and build volumes, and removes the library folder with every saved version. Git
+  remotes keep any copy that the operator pushed.
+- Deleting a Page removes every version. DevHarbour records the Page ID so that session
+  discovery does not import it again.
+- Deletion is an operator action. The Agent tools cannot delete artifacts.

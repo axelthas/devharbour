@@ -1,9 +1,21 @@
 import { execFile } from 'node:child_process';
 import { randomBytes, randomUUID } from 'node:crypto';
-import { cp, mkdir, mkdtemp, readFile, readdir, rename, rm, writeFile } from 'node:fs/promises';
+import {
+	cp,
+	mkdir,
+	mkdtemp,
+	readFile,
+	readdir,
+	rename,
+	rm,
+	stat,
+	writeFile
+} from 'node:fs/promises';
 import { basename, join } from 'node:path';
 import { promisify } from 'node:util';
 import docker from '../docker.js';
+import { revokeGrant } from '../brain/access.js';
+import { brainState } from '../brain/state.js';
 import { saveDraftTree } from './draftSnapshot.js';
 import { artifactSecrets } from './secrets.js';
 import { artifactBridgeActivity, closeArtifactBridge, openArtifactBridge } from './bridge.js';
@@ -17,6 +29,7 @@ import {
 	startPublishedApp,
 	startDraftApp,
 	inspectDraftApp,
+	removeDraftWorkspace,
 	stopDraftApp,
 	type DraftBuild,
 	type AppBuild
@@ -62,6 +75,8 @@ interface WebApp extends Review {
 	bindings: AppBinding[];
 	versions?: string[];
 	draft?: DraftBuild & { active: boolean; saved?: string; base: string };
+	createdAt?: string;
+	updatedAt?: string;
 	share?: { remote: string; tag: string };
 	running?: { id: string; build: AppBuild };
 }
@@ -131,9 +146,23 @@ async function template() {
 
 /** Write a private state file atomically. Its contents never travel with Git. */
 async function state(path: string, name: string, value: Review | WebApp) {
+	if (name === 'webapp.json') value = await stamp(path, value as WebApp);
 	const tmp = join(path, `.write-${randomUUID()}`);
 	await writeFile(tmp, JSON.stringify(value), { flag: 'wx', mode: 0o600 });
 	await rename(tmp, join(path, name));
+}
+
+/** Keep the creation time and move the update time only when the code revision changes. */
+async function stamp(path: string, value: WebApp): Promise<WebApp> {
+	const previous = await readFile(join(path, 'webapp.json'), 'utf8')
+		.then((data) => JSON.parse(data) as WebApp)
+		.catch(() => undefined);
+	const now = new Date().toISOString();
+	const createdAt = previous?.createdAt ?? value.createdAt ?? now;
+	const changed =
+		!previous || previous.commit !== value.commit || previous.draft?.saved !== value.draft?.saved;
+	const updatedAt = changed ? now : (previous?.updatedAt ?? value.updatedAt ?? createdAt);
+	return { ...value, createdAt, updatedAt };
 }
 
 /** Allocate a stopped app or create a staged repository, without checking out remote code. */
@@ -281,10 +310,42 @@ export async function createWebApp(name: string) {
 export async function findWebApp(id: string): Promise<WebApp | undefined> {
 	return readFile(join(pathOf(id), 'webapp.json'), 'utf8')
 		.then((data) => JSON.parse(data) as WebApp)
+		.then(datedApp)
 		.catch((cause: NodeJS.ErrnoException) => {
 			if (cause.code !== 'ENOENT') throw cause;
 			return undefined;
 		});
+}
+
+/** Give records from before timestamps existed a creation and update time from the folder. */
+async function datedApp(app: WebApp): Promise<WebApp> {
+	if (app.createdAt && app.updatedAt) return app;
+	const folder = await stat(pathOf(app.id)).catch(() => undefined);
+	const record = await stat(join(pathOf(app.id), 'webapp.json')).catch(() => undefined);
+	const createdAt =
+		app.createdAt ?? new Date(folder?.birthtimeMs || folder?.ctimeMs || Date.now()).toISOString();
+	const updatedAt = app.updatedAt ?? (record ? record.mtime.toISOString() : createdAt);
+	return { ...app, createdAt, updatedAt };
+}
+
+/** Stop both runners, remove the draft workspace and grants, then delete the app folder. */
+export async function deleteWebApp(id: string) {
+	return exclusive(id, async () => {
+		const app = await requireWebApp(id);
+		await stop(app);
+		const current = await requireWebApp(id);
+		if (current.draft) {
+			if (current.draft.active) await pauseDraft(current);
+			for (const grant of [...brainState.grants.values()]) {
+				if (grant.containerId === current.draft.container) revokeGrant(grant.id, 'app-deleted');
+			}
+			await removeDraftWorkspace(docker, id, current.draft.workspace).catch((cause) => {
+				if (cause?.statusCode !== 404) throw cause;
+			});
+		}
+		await rm(pathOf(id), { recursive: true, force: true });
+		return { id, name: current.name };
+	});
 }
 
 /** Return the current runner only if it still belongs to this app and this build. */
@@ -823,7 +884,9 @@ export function appSummary({
 	source,
 	versions,
 	share,
-	draft
+	draft,
+	createdAt,
+	updatedAt
 }: WebApp) {
 	return {
 		id,
@@ -842,7 +905,9 @@ export function appSummary({
 					active: draft.active
 				}
 			: undefined,
-		started: Boolean(running)
+		started: Boolean(running),
+		createdAt: createdAt ?? new Date(created).toISOString(),
+		updatedAt: updatedAt ?? createdAt ?? new Date(created).toISOString()
 	};
 }
 
