@@ -256,3 +256,17 @@ DevHarbour has exactly two artifact kinds. Each kind has a fixed contract.
   Check an update with the same manifest. It still requires an explicit apply. Confirm
   rollback keeps version history and does not restore revoked permissions.
 - Stop a web app. The runner is removed; the artifact, versions and bindings remain.
+
+## Agent access to web app drafts
+
+- `artifact_create` with `kind: webapp` creates the app, starts its draft and returns a
+  `target_id`. `artifact_edit` starts an existing draft and returns the same kind of access.
+- DevHarbour grants this access without an operator review only after it verifies that the
+  container is the draft runner of that app. The draft runner is networkless, runs as a
+  non-root user, and has no Docker socket, service bindings or secrets. A runner that needs
+  risk acceptance still needs an operator review.
+- The grant lasts 240 minutes and ends when the draft stops. The operator can revoke it
+  from Brain access at any time.
+- `artifact_update` saves new HTML as the next version of an existing Page.
+- Published runners never receive automatic access. Publishing, connections, secrets and
+  Git actions stay with the operator.
