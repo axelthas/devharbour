@@ -117,10 +117,20 @@ def prepare_image(source, cache, platform=None, rebuild=False):
     platform_args = ['--platform', platform] if platform else []
     if runner:
         runner_present = subprocess.run(['docker', 'image', 'inspect', runner], capture_output=True, check=False).returncode == 0
+        if runner_present and not rebuild:
+            runner_revision = command(['docker', 'image', 'inspect', '--format',
+                                       '{{ index .Config.Labels "org.opencontainers.image.revision" }}', runner])
+            if runner_revision != revision:
+                raise SourceError('Cached app runner provenance differs. Use --rebuild explicitly; the running container was not changed.')
         if rebuild or not runner_present:
             command(['docker', 'buildx', 'build', '--load', '--tag', runner,
                      '--label', 'org.opencontainers.image.revision=' + revision,
                      *platform_args, str(runner_dir)], capture=False)
+    if runner and present and not rebuild:
+        paired_runner = command(['docker', 'image', 'inspect', '--format',
+                                 '{{ index .Config.Labels "devharbour.artifact.runner" }}', image])
+        # Repair images built before the launcher embedded the matching companion reference.
+        present = paired_runner == runner
     if rebuild or not present:
         arguments = ['docker', 'buildx', 'build', '--load', '--tag', image,
                      '--label', 'org.opencontainers.image.revision=' + revision, *platform_args]

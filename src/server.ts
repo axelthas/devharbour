@@ -38,7 +38,7 @@ import {
 } from './lib/server/editor/sessions.js';
 import { createBrainServer } from './lib/server/brain/gateway.js';
 import { startLocalAiMcp } from './lib/server/brain/local.js';
-import { handleLocalArtifactMcp } from './lib/server/artifacts/agentTools.js';
+import { handleArtifactMcp } from './lib/server/artifacts/agentTools.js';
 import { stopAllExecutions } from './lib/server/brain/executions.js';
 import {
 	prepareBrain,
@@ -181,7 +181,7 @@ attachTerminalServer(dashboardUpgrades);
 // Brain terminal tabs use the dashboard's authenticated listener, never the MCP listener.
 attachBrainTerminalServer(dashboardUpgrades);
 // The MCP endpoint has its own listener, so publishing it never exposes the dashboard.
-const brainServer = brain ? createBrainServer(brain) : null;
+const brainServer = brain ? createBrainServer(brain, handleArtifactMcp) : null;
 let funnel: Awaited<ReturnType<typeof startBrainFunnel>> | null = null;
 let dashboardServe: Awaited<ReturnType<typeof startDashboardServe>> | null = null;
 /** Close only the owned Funnel and all local resources, including on failed startup. */
@@ -212,7 +212,7 @@ async function closeResources() {
 }
 try {
 	if (process.env.AI_ENABLED === '1') {
-		localAiMcp = await startLocalAiMcp(!brain, handleLocalArtifactMcp);
+		localAiMcp = await startLocalAiMcp(!brain, handleArtifactMcp);
 		ai = startAi(localAiMcp);
 	}
 	if (brain && brainServer) {

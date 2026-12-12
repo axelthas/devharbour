@@ -516,12 +516,16 @@ async function sweepDrafts(now = Date.now()) {
 }
 
 /** Capture verified files, then save an immutable draft commit without changing the published revision. */
-export async function saveWebAppDraft(id: string) {
+export async function saveWebAppDraft(
+	id: string,
+	requireAccess?: (containerId: string) => Promise<void>
+) {
 	return exclusive(id, async () => {
 		const app = await requireWebApp(id);
 		const draft = app.draft;
 		const own = draft && (await inspectDraftApp(docker, id, draft));
 		if (!draft || !own?.running) throw new Error('Open the draft before saving.');
+		await requireAccess?.(draft.container);
 		const path = pathOf(id);
 		const scratch = await mkdtemp(join(path, '.snapshot-'));
 		try {
@@ -556,11 +560,18 @@ export async function saveWebAppDraft(id: string) {
 }
 
 /** Pin the latest saved draft for a separate operator review before publishing. */
-export async function reviewWebAppDraft(id: string) {
+export async function reviewWebAppDraft(
+	id: string,
+	requireAccess?: (containerId: string) => Promise<void>
+) {
 	return exclusive(id, async () => {
 		const app = await requireWebApp(id);
 		if (!app.draft?.saved || app.draft.saved === app.commit)
 			throw new Error('Save an edited draft before publishing.');
+		if (requireAccess) {
+			if (!app.draft.active) throw new Error('Open the draft before requesting publication.');
+			await requireAccess(app.draft.container);
+		}
 		const checked = await reviewAppCommit(
 			join(pathOf(id), 'repo.git'),
 			app.draft.saved,

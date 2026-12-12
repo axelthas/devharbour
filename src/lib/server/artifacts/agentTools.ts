@@ -1,6 +1,6 @@
 import { fetchAiChat } from '../aiRuntime.js';
 import { isAgentSession } from '../agentSessions.js';
-import { liveGrant } from '../brain/access.js';
+import { BrainAccessError, liveGrant } from '../brain/access.js';
 import { handleMcpMessage } from '../brain/mcp.js';
 import { callTool, type ToolDefinition, type ToolResult } from '../brain/tools.js';
 import { pageLibrary } from './pages.js';
@@ -19,8 +19,8 @@ const MAX_PAGE_TOOL = 48_000;
 const clientId = { type: 'string', minLength: 64, maxLength: 64 };
 const grantId = { type: 'string', minLength: 1, maxLength: 64 };
 
-/** Include these tools only on the private loopback Agent connection. */
-const localTools: ToolDefinition[] = [
+/** Tools for authenticated DevHarbour MCP clients; no tool can grant itself service or shell access. */
+const artifactTools: ToolDefinition[] = [
 	{
 		name: 'artifact_create',
 		title: 'Create an artifact',
@@ -165,14 +165,16 @@ async function artifactCall(name: string, input: unknown): Promise<Record<string
 	}
 	if (typeof target !== 'string' || !target || target.length > 64)
 		throw new Error('Provide the draft target_id from list_targets.');
-	const grant = await liveGrant(target);
-	if (!app?.draft?.active || grant.containerId !== app.draft.container)
-		throw new Error('The target is not the reviewed draft for this app.');
+	const requireAccess = async (containerId: string) => {
+		const grant = await liveGrant(target);
+		if (grant.containerId !== containerId)
+			throw new Error('The target is not the reviewed draft for this app.');
+	};
 	if (name === 'artifact_save') {
-		await saveWebAppDraft(id);
+		await saveWebAppDraft(id, requireAccess);
 		return { id, commit: (await findWebApp(id))?.draft?.saved ?? null };
 	}
-	const review = await reviewWebAppDraft(id);
+	const review = await reviewWebAppDraft(id, requireAccess);
 	return {
 		id,
 		commit: review.commit,
@@ -181,9 +183,9 @@ async function artifactCall(name: string, input: unknown): Promise<Record<string
 	};
 }
 
-/** Dispatch the private tool set. Keep unexpected Git, Docker, or filesystem diagnostics private. */
+/** Dispatch the authenticated artifact tool set. Keep unexpected Git, Docker, or filesystem diagnostics private. */
 async function dispatch(name: string, input: unknown): Promise<ToolResult> {
-	if (!localTools.some((tool) => tool.name === name)) return callTool(name, input);
+	if (!artifactTools.some((tool) => tool.name === name)) return callTool(name, input);
 	try {
 		const data = await artifactCall(name, input);
 		return { content: [{ type: 'text', text: JSON.stringify(data) }], structuredContent: data };
@@ -192,14 +194,14 @@ async function dispatch(name: string, input: unknown): Promise<ToolResult> {
 			cause instanceof Error &&
 			!('code' in cause) &&
 			!('statusCode' in cause) &&
-			cause.constructor === Error
+			(cause.constructor === Error || cause instanceof BrainAccessError)
 				? cause.message
 				: 'Could not complete the artifact action.';
 		return { content: [{ type: 'text', text }], isError: true };
 	}
 }
 
-/** Register artifact tools only for OpenCode's private listener. */
-export function handleLocalArtifactMcp(message: unknown) {
-	return handleMcpMessage(message, dispatch, localTools);
+/** Register tools on both authenticated MCP listeners. */
+export function handleArtifactMcp(message: unknown) {
+	return handleMcpMessage(message, dispatch, artifactTools);
 }

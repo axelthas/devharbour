@@ -12,7 +12,8 @@ needs a live tailnet test. Git sharing pushes one selected revision as an immuta
 Updates and rollback use an explicit review and build the candidate before switching.
 Edits use a temporary networkless draft runner. The operator can grant Agent access, save
 a draft commit and review it for publication. Published runners receive approved secret files through the library’s App secrets panel.
-The private Agent connection lists and creates artifacts, reports status, and saves or
+The built-in Agent and authenticated external MCP clients can list and create artifacts,
+report status, and save or
 requests publication from a granted draft. Published app bindings can be reviewed again.
 The Tailscale gateway is verified with a simulated Serve daemon; a live tailnet test and
 release registry access are not verified. Draft runners intentionally have no service
@@ -201,7 +202,7 @@ DevHarbour has exactly two artifact kinds. Each kind has a fixed contract.
 
 ## Interfaces and constraints
 
-- **Agent tools.** DevHarbour MCP adds tools to create, list, read, save and publish
+- **Agent tools.** Both DevHarbour MCP listeners add tools to create, list, read, save and publish
   artifacts, and query their status and logs. The schema of the create tool names the
   kind. Web app editing uses the existing operator-reviewed MCP shell grant for the draft
   runner, with the draft working tree mounted read-write at `/app`. The grant does not

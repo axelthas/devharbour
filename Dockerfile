@@ -27,6 +27,7 @@ RUN npm run build && npm run build:server
 
 FROM ubuntu:noble
 ARG DEVHARBOUR_APP_RUNNER_IMAGE=devharbour/app-runner:template-v1
+LABEL devharbour.artifact.runner=$DEVHARBOUR_APP_RUNNER_IMAGE
 ENV DEVHARBOUR_APP_RUNNER_IMAGE=$DEVHARBOUR_APP_RUNNER_IMAGE
 ENV DEBIAN_FRONTEND=noninteractive
 RUN set -eu; \
