@@ -57,6 +57,11 @@
 	};
 
 	// One sorted list of web apps and Pages, filtered by kind and search text.
+	const counts = $derived<Record<string, number>>({
+		all: data.apps.length + data.pages.length,
+		webapp: data.apps.length,
+		page: data.pages.length
+	});
 	const cards = $derived.by((): Card[] => {
 		const needle = query.trim().toLowerCase();
 		const apps = data.apps.map(
@@ -89,7 +94,6 @@
 			.filter((card) => card.search.toLowerCase().includes(needle))
 			.sort((a, b) => b.date.localeCompare(a.date));
 	});
-	const total = $derived(data.apps.length + data.pages.length);
 
 	/** Prevent sending a second action while this one is pending. */
 	const submit: Parameters<typeof enhance>[1] = () => {
@@ -531,15 +535,14 @@
 		<header
 			class="flex h-12 shrink-0 items-center gap-3 border-b border-[#d8dee9] px-4 dark:border-[#434c5e]"
 		>
-			<h2 class="text-sm font-semibold">Artifacts</h2>
-			<span class="text-xs tabular-nums opacity-60">{total}</span>
 			<div class={segments} role="group" aria-label="Show">
 				{#each [['all', 'All'], ['webapp', 'Web apps'], ['page', 'Pages']] as [value, text] (value)}
 					<button
 						type="button"
 						class={segment}
 						aria-pressed={filter === value}
-						onclick={() => (filter = value as typeof filter)}>{text}</button
+						onclick={() => (filter = value as typeof filter)}
+						>{text}<span class="ml-1.5 tabular-nums opacity-60">{counts[value]}</span></button
 					>
 				{/each}
 			</div>
@@ -549,7 +552,7 @@
 			>
 				<Search size={14} class="opacity-60" /><input
 					type="search"
-					class="min-w-0 flex-1 bg-transparent text-sm outline-none"
+					class="min-w-0 flex-1 appearance-none border-0 bg-transparent p-0 text-sm shadow-none ring-0 outline-none focus:ring-0 focus:outline-none"
 					placeholder="Search"
 					aria-label="Search artifacts"
 					bind:value={query}
@@ -574,9 +577,9 @@
 			</p>{/if}
 		<div class="min-h-0 flex-1 overflow-auto p-4">
 			{#if cards.length}
-				<ul class="grid grid-cols-[repeat(auto-fill,minmax(15rem,1fr))] gap-4">
+				<ul class="grid grid-cols-[repeat(auto-fill,minmax(18rem,1fr))] gap-5">
 					{#each cards as card (card.kind + card.id)}
-						<li>
+						<li class="relative">
 							<a
 								href={card.href}
 								data-sveltekit-preload-data="off"
@@ -596,6 +599,19 @@
 									<span class="font-mono">{card.meta}</span>
 								</p>
 							</a>
+							{#if card.kind === 'webapp' && card.status === 'stopped'}
+								<form
+									method="POST"
+									action={`?/start&app=${card.id}`}
+									use:enhance={submit}
+									class="pointer-events-none absolute inset-x-0 top-0 grid aspect-[16/10] place-items-center"
+								>
+									<input type="hidden" name="id" value={card.id} />
+									<button class="{primary} pointer-events-auto shadow-md" disabled={pending}
+										><Play size={14} /> Start</button
+									>
+								</form>
+							{/if}
 						</li>
 					{/each}
 				</ul>

@@ -10,7 +10,7 @@
 	}: { kind: 'webapp' | 'page'; id: string; name: string; live: boolean } = $props();
 
 	// Render previews at a desktop width, then scale them into the card.
-	const WIDTH = 1280;
+	const WIDTH = 960;
 	const HEIGHT = 800;
 	let box = $state<HTMLDivElement>();
 	let width = $state(0);
@@ -78,21 +78,29 @@
 			style:height="{HEIGHT}px"
 			style:transform="scale({scale})"
 		></iframe>
-	{:else}
-		<div class="absolute inset-0 grid place-items-center">
-			<div class="grid justify-items-center gap-2 text-[#4c566a] dark:text-[#d8dee9]/70">
-				<span
-					class="grid size-12 place-items-center rounded-xl bg-white text-xl font-semibold shadow-sm dark:bg-[#3b4252]"
-					aria-hidden="true">{name.slice(0, 1).toUpperCase()}</span
-				>
-				<span class="text-xs"
-					>{kind === 'webapp'
-						? 'Stopped · start it to preview'
-						: failed
-							? 'Preview unavailable'
-							: 'Loading preview…'}</span
-				>
+	{:else if kind === 'webapp'}
+		<div
+			class="absolute inset-3 rounded-lg border border-[#d8dee9] bg-white/70 p-3 dark:border-[#4c566a] dark:bg-[#3b4252]/70"
+			aria-hidden="true"
+		>
+			<div class="flex gap-1">
+				<span class="size-1.5 rounded-full bg-[#bf616a]/60"></span><span
+					class="size-1.5 rounded-full bg-[#ebcb8b]/70"
+				></span><span class="size-1.5 rounded-full bg-[#a3be8c]/70"></span>
 			</div>
+			<div class="mt-3 h-2 w-2/5 rounded bg-[#4c566a]/25 dark:bg-[#d8dee9]/20"></div>
+			<div class="mt-2 h-1.5 w-3/5 rounded bg-[#4c566a]/15 dark:bg-[#d8dee9]/10"></div>
+			<div class="mt-3 grid grid-cols-3 gap-2">
+				<div class="h-8 rounded bg-[#4c566a]/10 dark:bg-[#d8dee9]/10"></div>
+				<div class="h-8 rounded bg-[#4c566a]/10 dark:bg-[#d8dee9]/10"></div>
+				<div class="h-8 rounded bg-[#4c566a]/10 dark:bg-[#d8dee9]/10"></div>
+			</div>
+		</div>
+	{:else}
+		<div
+			class="absolute inset-0 grid place-items-center text-xs text-[#4c566a] dark:text-[#d8dee9]/70"
+		>
+			{failed ? 'Preview unavailable' : 'Loading preview…'}
 		</div>
 	{/if}
 </div>
