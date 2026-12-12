@@ -273,3 +273,17 @@ DevHarbour has exactly two artifact kinds. Each kind has a fixed contract.
 Screenshots from a disposable dashboard: [Library](screenshots/library.jpg),
 [New dialog](screenshots/new-dialog.jpg), [Web app](screenshots/webapp.jpg),
 [Versions panel](screenshots/versions-panel.jpg) and [Draft](screenshots/draft.jpg).
+
+## Agent access to web app drafts
+
+- `artifact_create` with `kind: webapp` creates the app, starts its draft and returns a
+  `target_id`. `artifact_edit` starts an existing draft and returns the same kind of access.
+- DevHarbour grants this access without an operator review only after it verifies that the
+  container is the draft runner of that app. The draft runner is networkless, runs as a
+  non-root user, and has no Docker socket, service bindings or secrets. A runner that needs
+  risk acceptance still needs an operator review.
+- The grant lasts 240 minutes and ends when the draft stops. The operator can revoke it
+  from Brain access at any time.
+- `artifact_update` saves new HTML as the next version of an existing Page.
+- Published runners never receive automatic access. Publishing, connections, secrets and
+  Git actions stay with the operator.
