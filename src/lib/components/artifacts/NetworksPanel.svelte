@@ -79,7 +79,7 @@
 				<input type="hidden" name="id" value={appId} />
 				<label class="block space-y-1">
 					<span class={heading}>Connect a network</span>
-					<select class={input} name="network" required>
+					<select class="{input} h-9 py-1" name="network" required>
 						{#each networks.available as network (network.id)}
 							<option value={network.id}>{network.name}</option>
 						{/each}

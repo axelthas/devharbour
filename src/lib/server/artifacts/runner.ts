@@ -59,7 +59,8 @@ function isolatedHost(networkMode: string): Docker.HostConfig {
 /** Name of the DevHarbour-managed bridge network that gives web apps outbound internet access. */
 export const APPS_NETWORK = 'devharbour-apps';
 const NETWORK_DRIVERS = new Set(['bridge', 'macvlan', 'ipvlan']);
-const BLOCKED_NETWORKS = new Set(['host', 'none']);
+// The default bridge has no name resolution; devharbour-apps already gives internet access.
+const BLOCKED_NETWORKS = new Set(['host', 'none', 'bridge']);
 
 /** Return the managed apps network, creating it when it is missing. */
 export async function appsNetwork(docker: Docker) {

@@ -983,7 +983,7 @@ export async function webAppNetworks(id: string) {
 	const attached = new Set(app.networks ?? []);
 	const all = await docker.listNetworks();
 	const joinable = (network: NetworkInfo) =>
-		!['host', 'none'].includes(network.Name) &&
+		!['host', 'none', 'bridge'].includes(network.Name) &&
 		['bridge', 'macvlan', 'ipvlan'].includes(network.Driver) &&
 		network.Scope === 'local' &&
 		network.Id !== internet.Id;
