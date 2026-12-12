@@ -345,3 +345,17 @@ The image seeds OpenCode 2.4.4 on a new AI volume. The existing persisted
 executable is not overwritten: for an older existing installation, update it
 explicitly and restart DevHarbour. Existing conversations and configuration
 remain in the AI volume.
+
+### Maximized app area
+
+**Proposed** in the pull request stacked on [#97](https://github.com/axelthas/devharbour/pull/97).
+
+- The header has a **Maximize the app area** button. It applies to every route in the main
+  area: Home, service frames, artifacts, Agent, Editor, Terminal, Activity and Settings.
+- Maximized mode hides the dock, the header and the Brain pane. The main area fills the window.
+- The mode changes classes only. Frames, terminals, editors and Agent sessions stay mounted, so
+  apps do not reload and running work continues.
+- A **Restore** control stays at the top center of the app area. Escape also restores the layout
+  when focus is in the DevHarbour shell. Keys typed inside an app frame stay with that app.
+- The mode is not persisted. A reload shows the normal layout.
+- Browser full screen (for example F11) is separate. Use both for a full-screen app.
