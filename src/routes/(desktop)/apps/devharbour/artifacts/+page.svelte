@@ -15,6 +15,7 @@
 		Globe,
 		KeyRound,
 		Layers,
+		Network,
 		Play,
 		Plus,
 		Search,
@@ -23,6 +24,7 @@
 		X
 	} from 'lucide-svelte';
 	import Timestamp from '$lib/components/artifacts/Timestamp.svelte';
+	import NetworksPanel from '$lib/components/artifacts/NetworksPanel.svelte';
 	import { withArtifactCsp } from '$lib/agentArtifactPreview';
 	import type { PageProps } from './$types';
 
@@ -31,6 +33,7 @@
 	const access = useBrainAccess();
 	let grantOpen = $state(false);
 	let panelOpen = $state(false);
+	let networksOpen = $state(false);
 	let filter = $state<'all' | 'webapp' | 'page'>('all');
 	let query = $state('');
 	let createMode = $state<'template' | 'git'>('template');
@@ -195,7 +198,7 @@
 			{#if draft}
 				{#if app.draft?.active}
 					<span class="hidden truncate text-xs opacity-60 xl:inline"
-						>Networkless · edit in <code>/app</code>{app.draft.saved
+						>Draft · edit in <code>/app</code>{app.draft.saved
 							? ` · saved ${app.draft.saved.slice(0, 8)}`
 							: ''}</span
 					>
@@ -266,10 +269,24 @@
 			<button
 				type="button"
 				class={iconBtn}
+				aria-label="Networks"
+				title="Networks"
+				aria-pressed={networksOpen}
+				onclick={() => {
+					networksOpen = !networksOpen;
+					panelOpen = false;
+				}}><Network size={16} /></button
+			>
+			<button
+				type="button"
+				class={iconBtn}
 				aria-label="Versions and sharing"
 				title="Versions and sharing"
 				aria-pressed={panelOpen}
-				onclick={() => (panelOpen = !panelOpen)}><GitBranch size={16} /></button
+				onclick={() => {
+					panelOpen = !panelOpen;
+					networksOpen = false;
+				}}><GitBranch size={16} /></button
 			>
 		</header>
 		{#if grantOpen && app.draft?.id && access}<BrainAccessDialog
@@ -294,7 +311,7 @@
 					<p class="font-medium">{draft ? 'Draft paused' : 'Web app stopped'}</p>
 					<p class="max-w-sm text-sm opacity-70">
 						{draft
-							? 'Start a separate networkless draft to edit the app. The published version does not change.'
+							? 'Start a separate draft to edit the app. The published version does not change.'
 							: 'Start builds the selected revision offline and opens it on its own origin.'}
 					</p>
 					<form
@@ -309,6 +326,16 @@
 						>
 					</form>
 				</div>
+			{/if}
+			{#if networksOpen && 'networks' in data && data.networks}
+				<NetworksPanel
+					appId={app.id}
+					{draft}
+					networks={data.networks}
+					{pending}
+					{submit}
+					onclose={() => (networksOpen = false)}
+				/>
 			{/if}
 			{#if panelOpen}
 				<aside

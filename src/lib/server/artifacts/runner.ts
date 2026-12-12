@@ -56,6 +56,66 @@ function isolatedHost(networkMode: string): Docker.HostConfig {
 	};
 }
 
+/** Name of the DevHarbour-managed bridge network that gives web apps outbound internet access. */
+export const APPS_NETWORK = 'devharbour-apps';
+const NETWORK_DRIVERS = new Set(['bridge', 'macvlan', 'ipvlan']);
+const BLOCKED_NETWORKS = new Set(['host', 'none']);
+
+/** Return the managed apps network, creating it when it is missing. */
+export async function appsNetwork(docker: Docker) {
+	const existing = await docker
+		.getNetwork(APPS_NETWORK)
+		.inspect()
+		.catch((cause: { statusCode?: number }) => {
+			if (cause?.statusCode === 404) return undefined;
+			throw cause;
+		});
+	if (existing) return existing;
+	await docker
+		.createNetwork({
+			Name: APPS_NETWORK,
+			Driver: 'bridge',
+			CheckDuplicate: true,
+			Labels: { ...BASE_LABELS, [ROLE_LABEL]: 'network' }
+		})
+		.catch((cause: { statusCode?: number }) => {
+			if (cause?.statusCode !== 409) throw cause;
+		});
+	return docker.getNetwork(APPS_NETWORK).inspect();
+}
+
+/** Resolve a network an app may join: a local bridge, macvlan or ipvlan network, never host or none. */
+export async function appNetwork(docker: Docker, ref: string) {
+	if (!/^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$/.test(ref)) throw new Error('Invalid network.');
+	const network = await docker
+		.getNetwork(ref)
+		.inspect()
+		.catch(() => {
+			throw new Error('Network not found.');
+		});
+	if (
+		BLOCKED_NETWORKS.has(network.Name) ||
+		!NETWORK_DRIVERS.has(network.Driver) ||
+		network.Scope !== 'local'
+	)
+		throw new Error('Apps can join only local bridge, macvlan or ipvlan networks.');
+	return network;
+}
+
+/** Join the app's extra networks before start, so the app can reach them on its first request. */
+async function joinNetworks(
+	docker: Docker,
+	container: Docker.Container,
+	networkIds: readonly string[],
+	skip: ReadonlySet<string>
+) {
+	for (const id of networkIds) {
+		if (skip.has(id)) continue;
+		const network = await appNetwork(docker, id);
+		await docker.getNetwork(network.Id).connect({ Container: container.id });
+	}
+}
+
 /** Accept only a complete internal identifier. */
 function requireId(id: string) {
 	if (!ID.test(id)) throw new Error('Invalid artifact ID.');
@@ -219,7 +279,8 @@ export async function startPublishedApp(
 	build: AppBuild,
 	slug: string,
 	binding: ReturnType<typeof planBindings>,
-	secrets: ReadonlyMap<string, Buffer> = new Map()
+	secrets: ReadonlyMap<string, Buffer> = new Map(),
+	extraNetworks: readonly string[] = []
 ) {
 	requireId(build.artifact);
 	if (!SLUG.test(slug)) throw new Error('Invalid app name.');
@@ -245,6 +306,7 @@ export async function startPublishedApp(
 			return network;
 		})
 	);
+	const apps = await appsNetwork(docker);
 	await mountSecrets(docker, build, secrets);
 	const container = await docker.createContainer({
 		name: `devharbour-app-${slug}`,
@@ -264,23 +326,28 @@ export async function startPublishedApp(
 			[BUILD_LABEL]: build.output
 		},
 		HostConfig: {
-			...isolatedHost(networks[0]?.Name ?? 'none'),
+			...isolatedHost(APPS_NETWORK),
 			Mounts: [
 				mount(build.output, '/output', true),
 				...(build.secrets ? [mount(build.secrets, APP_SECRET_DIR, true)] : [])
 			]
 		},
-		NetworkingConfig: networks.length
-			? {
-					EndpointsConfig: Object.fromEntries(
-						networks.map(({ Id, Name }) => [Name, { NetworkID: Id }])
-					)
-				}
-			: undefined
+		NetworkingConfig: {
+			EndpointsConfig: Object.fromEntries(
+				[apps, ...networks].map(({ Id, Name }) => [Name, { NetworkID: Id }])
+			)
+		}
 	});
+	const expected = [...new Set([apps.Id, ...networks.map(({ Id }) => Id), ...extraNetworks])];
 	try {
+		await joinNetworks(
+			docker,
+			container,
+			extraNetworks,
+			new Set([apps.Id, ...networks.map(({ Id }) => Id)])
+		);
 		await container.start();
-		await ready(container, binding.networkIds);
+		await ready(container, expected);
 		return container;
 	} catch (cause) {
 		await container.remove({ force: true }).catch(() => {});
@@ -334,7 +401,8 @@ export async function startDraftApp(
 	source: Buffer | undefined,
 	image: string,
 	workspace?: string,
-	draftHost?: string
+	draftHost?: string,
+	networkIds: readonly string[] = []
 ): Promise<DraftBuild> {
 	requireId(artifact);
 	if (!SLUG.test(slug) || Boolean(source) === Boolean(workspace))
@@ -344,6 +412,7 @@ export async function startDraftApp(
 	const name = workspace ?? `devharbour-artifact-draft-${randomUUID()}`;
 	if (workspace) await draftVolume(docker, artifact, workspace);
 	else await appVolume(docker, name, artifact, 'draft-workspace');
+	const apps = await appsNetwork(docker);
 	let container: Docker.Container | undefined;
 	try {
 		container = await docker.createContainer({
@@ -364,11 +433,12 @@ export async function startDraftApp(
 				[ROLE_LABEL]: 'draft',
 				[BUILD_LABEL]: name
 			},
-			HostConfig: { ...isolatedHost('none'), Mounts: [mount(name, '/app', false)] }
+			HostConfig: { ...isolatedHost(APPS_NETWORK), Mounts: [mount(name, '/app', false)] }
 		});
+		await joinNetworks(docker, container, networkIds, new Set([apps.Id]));
 		if (source) await container.putArchive(source, { path: '/app', copyUIDGID: '1' });
 		await container.start();
-		await ready(container, []);
+		await ready(container, [...new Set([apps.Id, ...networkIds])]);
 		return { container: container.id, workspace: name };
 	} catch (cause) {
 		await container?.remove({ force: true }).catch(() => {});

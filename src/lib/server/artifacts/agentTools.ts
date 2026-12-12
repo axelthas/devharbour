@@ -9,12 +9,15 @@ import { callTool, type ToolDefinition, type ToolResult } from '../brain/tools.j
 import { pageLibrary } from './pages.js';
 import {
 	appSummary,
+	connectWebAppNetwork,
 	createWebApp,
+	disconnectWebAppNetwork,
 	editWebApp,
 	findWebApp,
 	listWebApps,
 	reviewWebAppDraft,
-	saveWebAppDraft
+	saveWebAppDraft,
+	webAppNetworks
 } from './webapps.js';
 
 const ID = /^[a-f0-9]{64}$/;
@@ -23,13 +26,13 @@ const MAX_PAGE_TOOL = 48_000;
 const clientId = { type: 'string', minLength: 64, maxLength: 64 };
 const grantId = { type: 'string', minLength: 1, maxLength: 64 };
 
-/** Tools for authenticated DevHarbour MCP clients. Only a networkless app draft can receive shell access without a review. */
+/** Tools for authenticated DevHarbour MCP clients. Only a verified app draft can receive shell access without a review. */
 const artifactTools: ToolDefinition[] = [
 	{
 		name: 'artifact_create',
 		title: 'Create an artifact',
 		description:
-			'Create a central Page or a web app from the fixed template. A new web app starts its networkless draft and returns a target_id for execute in /app.',
+			'Create a central Page or a web app from the fixed template. A new web app starts its draft and returns a target_id for execute in /app.',
 		inputSchema: {
 			type: 'object',
 			additionalProperties: false,
@@ -81,10 +84,46 @@ const artifactTools: ToolDefinition[] = [
 		}
 	},
 	{
+		name: 'artifact_networks',
+		title: 'List web app networks',
+		description:
+			'List the Docker networks of a web app: the managed internet network, the connected networks, and the networks it can join.',
+		inputSchema: {
+			type: 'object',
+			additionalProperties: false,
+			required: ['id'],
+			properties: { id: clientId }
+		}
+	},
+	{
+		name: 'artifact_connect_network',
+		title: 'Connect a web app to a network',
+		description:
+			'Connect the draft and published runners of a web app to a local Docker bridge, macvlan or ipvlan network, by name or ID. Running runners join at once; later runners join at start.',
+		inputSchema: {
+			type: 'object',
+			additionalProperties: false,
+			required: ['id', 'network'],
+			properties: { id: clientId, network: { type: 'string', minLength: 1, maxLength: 128 } }
+		}
+	},
+	{
+		name: 'artifact_disconnect_network',
+		title: 'Disconnect a web app from a network',
+		description:
+			'Disconnect the draft and published runners of a web app from one of its connected Docker networks.',
+		inputSchema: {
+			type: 'object',
+			additionalProperties: false,
+			required: ['id', 'network'],
+			properties: { id: clientId, network: { type: 'string', minLength: 1, maxLength: 128 } }
+		}
+	},
+	{
 		name: 'artifact_edit',
 		title: 'Edit a web app draft',
 		description:
-			'Start the networkless draft of a web app and receive a target_id for execute in /app. The draft has no services, secrets or Docker access. Publishing still needs the operator.',
+			'Start the draft of a web app and receive a target_id for execute in /app. The draft has internet access and joins the connected Docker networks of the app. It has no secrets, service bindings or Docker access. Publishing still needs the operator.',
 		inputSchema: {
 			type: 'object',
 			additionalProperties: false,
@@ -121,17 +160,21 @@ const artifactTools: ToolDefinition[] = [
 /** Refuse undeclared or nonobject parameters independently of the client schema. */
 function argumentsOf(name: string, raw: unknown) {
 	const allowed =
-		name === 'artifact_create'
-			? ['kind', 'name', 'html', 'session']
-			: name === 'artifact_list'
-				? []
-				: name === 'artifact_status'
-					? ['id']
-					: name === 'artifact_edit'
-						? ['id']
-						: name === 'artifact_update'
-							? ['id', 'html']
-							: ['id', 'target_id'];
+		name === 'artifact_networks'
+			? ['id']
+			: name === 'artifact_connect_network' || name === 'artifact_disconnect_network'
+				? ['id', 'network']
+				: name === 'artifact_create'
+					? ['kind', 'name', 'html', 'session']
+					: name === 'artifact_list'
+						? []
+						: name === 'artifact_status'
+							? ['id']
+							: name === 'artifact_edit'
+								? ['id']
+								: name === 'artifact_update'
+									? ['id', 'html']
+									: ['id', 'target_id'];
 	const value = raw ?? {};
 	if (
 		!value ||
@@ -154,7 +197,7 @@ async function verifySession(value: unknown) {
 }
 
 /**
- * Start the networkless draft of one web app and give the Agent access to only that draft.
+ * Start the draft of one web app and give the Agent access to only that draft.
  * The runner labels are checked again so no other container is granted without a review.
  */
 async function openDraftAccess(id: string) {
@@ -245,6 +288,22 @@ async function artifactCall(name: string, input: unknown): Promise<Record<string
 		return { ...updated, path: `/apps/devharbour/artifacts?page=${id}` };
 	}
 	const app = await findWebApp(id);
+	if (
+		name === 'artifact_networks' ||
+		name === 'artifact_connect_network' ||
+		name === 'artifact_disconnect_network'
+	) {
+		if (!app) throw new Error('Web app not found.');
+		if (name === 'artifact_networks') return { id, ...(await webAppNetworks(id)) };
+		const { network } = args;
+		if (typeof network !== 'string' || !network)
+			throw new Error('Provide a Docker network name or ID.');
+		const changed =
+			name === 'artifact_connect_network'
+				? await connectWebAppNetwork(id, network)
+				: await disconnectWebAppNetwork(id, network);
+		return { id, network: changed, ...(await webAppNetworks(id)) };
+	}
 	if (name === 'artifact_edit') {
 		if (!app) throw new Error('Web app not found.');
 		return {
