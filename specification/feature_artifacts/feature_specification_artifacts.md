@@ -256,3 +256,20 @@ DevHarbour has exactly two artifact kinds. Each kind has a fixed contract.
   Check an update with the same manifest. It still requires an explicit apply. Confirm
   rollback keeps version history and does not restore revoked permissions.
 - Stop a web app. The runner is removed; the artifact, versions and bindings remain.
+
+## Library and app screens
+
+- The library shows one grid of cards for web apps and Pages, sorted by most recent change.
+  A segmented control filters by kind, and search matches names, sources and sessions.
+- Each card shows a preview. A Page preview renders its latest HTML in an opaque-origin
+  sandbox with the artifact CSP. A running web app shows a live, scaled, non-interactive frame.
+  A stopped web app shows a placeholder. Previews load only when the card is near the viewport.
+- **New** opens one dialog with two tabs: **Web app from template** and **Install from Git**.
+  **App secrets** opens a separate dialog from the key button. Neither form takes library space.
+- A web app, draft or Page uses one 48 px toolbar: back, name, status, **Published** or
+  **Draft**, and the primary action for the current state. Connections and Git actions are icon
+  buttons. Git sharing, updates and rollback open in a side panel over the app.
+
+Screenshots from a disposable dashboard: [Library](screenshots/library.jpg),
+[New dialog](screenshots/new-dialog.jpg), [Web app](screenshots/webapp.jpg),
+[Versions panel](screenshots/versions-panel.jpg) and [Draft](screenshots/draft.jpg).
