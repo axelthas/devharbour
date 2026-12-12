@@ -194,7 +194,16 @@ export async function listDashboardContainers(): Promise<ContainerData[]> {
 			...(composeKind ? { composeKind } : {}),
 			...(composePresenter ? { composePresenter } : {}),
 			networks: containerNetworks(c.NetworkSettings?.Networks),
-			networkPresets: resolveNetworkPresets(labels)
+			networkPresets: resolveNetworkPresets(labels),
+			hasVnc:
+				ports["5904"] !== undefined ||
+				ports["6904"] !== undefined ||
+				portBindings?.some(
+					(b) =>
+						(b.containerPort === "5904" || b.containerPort === "6904") &&
+						b.protocol === "tcp"
+				) ||
+				false
 		});
 	}
 
