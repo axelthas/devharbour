@@ -45,6 +45,8 @@ export interface ContainerData {
 	composePresenter?: 'generic' | 'web' | 'database' | 'profile';
 	/** Docker networks of the container, sorted by name. Empty or missing when unknown. */
 	networks?: ContainerNetwork[];
+	/** Container has a VNC server reachable via Docker networking (port 5904). */
+	hasVnc?: boolean;
 	/** Networks and seats declared in devcontainer.json under customizations.devcontainer-dashboard */
 	networkPresets?: NetworkPreset[];
 }
