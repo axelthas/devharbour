@@ -1,12 +1,16 @@
 import { fetchAiChat } from '../aiRuntime.js';
 import { isAgentSession } from '../agentSessions.js';
-import { BrainAccessError, liveGrant } from '../brain/access.js';
+import { BrainAccessError, createGrant, liveGrant } from '../brain/access.js';
+import { requiresAcceptance } from '../brain/exposure.js';
+import { brainDocker, brainState } from '../brain/state.js';
+import { inspectBrainTarget } from '../brain/targets.js';
 import { handleMcpMessage } from '../brain/mcp.js';
 import { callTool, type ToolDefinition, type ToolResult } from '../brain/tools.js';
 import { pageLibrary } from './pages.js';
 import {
 	appSummary,
 	createWebApp,
+	editWebApp,
 	findWebApp,
 	listWebApps,
 	reviewWebAppDraft,
@@ -19,13 +23,13 @@ const MAX_PAGE_TOOL = 48_000;
 const clientId = { type: 'string', minLength: 64, maxLength: 64 };
 const grantId = { type: 'string', minLength: 1, maxLength: 64 };
 
-/** Tools for authenticated DevHarbour MCP clients; no tool can grant itself service or shell access. */
+/** Tools for authenticated DevHarbour MCP clients. Only a networkless app draft can receive shell access without a review. */
 const artifactTools: ToolDefinition[] = [
 	{
 		name: 'artifact_create',
 		title: 'Create an artifact',
 		description:
-			'Create a central Page or an editable web app from the fixed template. Web apps start stopped and have no binding or shell access.',
+			'Create a central Page or a web app from the fixed template. A new web app starts its networkless draft and returns a target_id for execute in /app.',
 		inputSchema: {
 			type: 'object',
 			additionalProperties: false,
@@ -66,10 +70,33 @@ const artifactTools: ToolDefinition[] = [
 		annotations: { readOnlyHint: true }
 	},
 	{
+		name: 'artifact_update',
+		title: 'Update a Page',
+		description: 'Save self-contained HTML as the next version of an existing Page.',
+		inputSchema: {
+			type: 'object',
+			additionalProperties: false,
+			required: ['id', 'html'],
+			properties: { id: clientId, html: { type: 'string', maxLength: MAX_PAGE_TOOL } }
+		}
+	},
+	{
+		name: 'artifact_edit',
+		title: 'Edit a web app draft',
+		description:
+			'Start the networkless draft of a web app and receive a target_id for execute in /app. The draft has no services, secrets or Docker access. Publishing still needs the operator.',
+		inputSchema: {
+			type: 'object',
+			additionalProperties: false,
+			required: ['id'],
+			properties: { id: clientId }
+		}
+	},
+	{
 		name: 'artifact_save',
 		title: 'Save a web app draft',
 		description:
-			'Save a Git snapshot from the app draft. Requires the matching reviewed DevHarbour target_id from list_targets.',
+			'Save a Git snapshot from the app draft. Requires the draft target_id from artifact_create, artifact_edit or list_targets.',
 		inputSchema: {
 			type: 'object',
 			additionalProperties: false,
@@ -81,7 +108,7 @@ const artifactTools: ToolDefinition[] = [
 		name: 'artifact_publish',
 		title: 'Request a publish review',
 		description:
-			'Prepare a publish review of the saved draft. Only the operator can apply it. Requires the matching draft target_id from list_targets.',
+			'Prepare a publish review of the saved draft. Only the operator can apply it. Requires the draft target_id from artifact_create, artifact_edit or list_targets.',
 		inputSchema: {
 			type: 'object',
 			additionalProperties: false,
@@ -100,7 +127,11 @@ function argumentsOf(name: string, raw: unknown) {
 				? []
 				: name === 'artifact_status'
 					? ['id']
-					: ['id', 'target_id'];
+					: name === 'artifact_edit'
+						? ['id']
+						: name === 'artifact_update'
+							? ['id', 'html']
+							: ['id', 'target_id'];
 	const value = raw ?? {};
 	if (
 		!value ||
@@ -122,7 +153,33 @@ async function verifySession(value: unknown) {
 	return value;
 }
 
-/** Handle just the artifact tools without granting container access or applying a publish. */
+/**
+ * Start the networkless draft of one web app and give the Agent access to only that draft.
+ * The runner labels are checked again so no other container is granted without a review.
+ */
+async function openDraftAccess(id: string) {
+	await editWebApp(id);
+	const draft = (await findWebApp(id))?.draft;
+	if (!draft?.active || !draft.container) throw new Error('The draft did not start.');
+	const { target } = await inspectBrainTarget(draft.container);
+	const info = await brainDocker().getContainer(target.containerId).inspect();
+	const labels = info.Config?.Labels ?? {};
+	if (labels['devharbour.artifact.role'] !== 'draft' || labels['devharbour.artifact.id'] !== id)
+		throw new Error('The draft runner could not be verified.');
+	if (requiresAcceptance(target.exposure))
+		throw new Error('This draft needs an operator review. Ask the operator to grant access.');
+	const existing = [...brainState.grants.values()].find(
+		(grant) => grant.containerId === target.containerId
+	);
+	const grant = existing ?? createGrant(target, 240);
+	return {
+		target_id: grant.id,
+		workdir: target.workdir ?? '/app',
+		expires_at: new Date(grant.expiresAt).toISOString()
+	};
+}
+
+/** Handle the artifact tools. Only a verified draft runner can be granted, and publishing stays with the operator. */
 async function artifactCall(name: string, input: unknown): Promise<Record<string, unknown>> {
 	const args = argumentsOf(name, input);
 	if (name === 'artifact_create') {
@@ -138,12 +195,20 @@ async function artifactCall(name: string, input: unknown): Promise<Record<string
 		if (kind !== 'webapp' || html !== undefined || session !== undefined)
 			throw new Error('Choose page or webapp. Only a Page accepts HTML or a session link.');
 		const app = await createWebApp(label);
-		return {
-			...appSummary(app),
-			kind,
-			path: `/apps/devharbour/artifacts?app=${app.id}&draft=1`,
-			next: 'Ask the operator to start the draft and review Agent access.'
-		};
+		const path = `/apps/devharbour/artifacts?app=${app.id}&draft=1`;
+		try {
+			const access = await openDraftAccess(app.id);
+			return {
+				...appSummary((await findWebApp(app.id)) ?? app),
+				kind,
+				path,
+				...access,
+				next: 'Edit the source in /app with execute and this target_id, then call artifact_save.'
+			};
+		} catch (cause) {
+			const reason = cause instanceof Error ? cause.message : 'The draft did not start.';
+			return { ...appSummary(app), kind, path, next: `${reason} Call artifact_edit to retry.` };
+		}
 	}
 	if (name === 'artifact_list') {
 		const [pages, apps] = await Promise.all([pageLibrary.list(), listWebApps()]);
@@ -156,7 +221,22 @@ async function artifactCall(name: string, input: unknown): Promise<Record<string
 	}
 	const { id, target_id: target } = args;
 	if (typeof id !== 'string' || !ID.test(id)) throw new Error('Provide the exact artifact ID.');
+	if (name === 'artifact_update') {
+		const { html } = args;
+		if (typeof html !== 'string' || Buffer.byteLength(html) > MAX_PAGE_TOOL)
+			throw new Error('Provide self-contained HTML of at most 48,000 bytes.');
+		const updated = await pageLibrary.update(id, html);
+		return { ...updated, path: `/apps/devharbour/artifacts?page=${id}` };
+	}
 	const app = await findWebApp(id);
+	if (name === 'artifact_edit') {
+		if (!app) throw new Error('Web app not found.');
+		return {
+			id,
+			path: `/apps/devharbour/artifacts?app=${id}&draft=1`,
+			...(await openDraftAccess(id))
+		};
+	}
 	if (name === 'artifact_status') {
 		if (app) return { ...appSummary(app), kind: 'webapp' };
 		const item = (await pageLibrary.list()).find((page) => page.id === id);

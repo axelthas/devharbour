@@ -1,0 +1,86 @@
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import docker from '../docker';
+
+const image = process.env.DEVHARBOUR_ARTIFACT_TEST_IMAGE;
+let root = '';
+let call: (name: string, args: Record<string, unknown>) => Promise<Record<string, unknown>>;
+
+/** Remove every runner and workspace volume that this test created. */
+async function cleanup(id: string) {
+	const filters = { label: [`devharbour.artifact.id=${id}`] };
+	for (const item of await docker.listContainers({ all: true, filters }))
+		await docker
+			.getContainer(item.Id)
+			.remove({ force: true })
+			.catch(() => {});
+	const { Volumes } = await docker.listVolumes({ filters });
+	for (const volume of Volumes ?? [])
+		await docker
+			.getVolume(volume.Name)
+			.remove()
+			.catch(() => {});
+}
+
+describe.skipIf(!image)('seamless artifact editing', () => {
+	const created: string[] = [];
+	beforeAll(async () => {
+		root = await mkdtemp(join(tmpdir(), 'devharbour-agent-tools-'));
+		process.env.DASHBOARD_ARTIFACT_ROOT = root;
+		process.env.DEVHARBOUR_APP_RUNNER_IMAGE = image;
+		process.env.DEVHARBOUR_APP_TEMPLATE = resolve('integrations/artifact-runner/template');
+		const { handleArtifactMcp } = await import('./agentTools');
+		call = async (name, args) => {
+			const response = await handleArtifactMcp({
+				jsonrpc: '2.0',
+				id: 1,
+				method: 'tools/call',
+				params: { name, arguments: args }
+			});
+			const result = response?.result as {
+				isError?: boolean;
+				structuredContent?: Record<string, unknown>;
+				content?: { text: string }[];
+			};
+			if (result?.isError) throw new Error(result.content?.[0]?.text ?? 'tool error');
+			return result.structuredContent ?? {};
+		};
+	});
+	afterAll(async () => {
+		const { revokeAllGrants } = await import('../brain/access');
+		revokeAllGrants('test finished');
+		for (const id of created) await cleanup(id);
+		await rm(root, { recursive: true, force: true });
+	});
+
+	it('updates an existing Page as a new version', async () => {
+		const page = await call('artifact_create', { kind: 'page', name: 'Tide', html: '<p>one</p>' });
+		const updated = await call('artifact_update', { id: page.id, html: '<p>two</p>' });
+		expect(updated).toMatchObject({ id: page.id, kind: 'page' });
+		await expect(call('artifact_update', { id: 'a'.repeat(64), html: '<p>x</p>' })).rejects.toThrow(
+			'Page not found.'
+		);
+	});
+
+	it('creates a web app, edits its draft without a manual grant, and saves it', async () => {
+		const app = await call('artifact_create', { kind: 'webapp', name: 'Seamless' });
+		created.push(String(app.id));
+		expect(app.target_id, String(app.next)).toMatch(/^g_/);
+		const run = await call('execute', {
+			target_id: app.target_id,
+			goal: 'Edit the draft page.',
+			command:
+				"test \"$(id -u)\" -ne 0 && test ! -e /var/run/docker.sock && sed -i 's/Your app is running/Edited by the Agent/' src/routes/+page.svelte && grep -c 'Edited by the Agent' src/routes/+page.svelte",
+			wait_seconds: 20
+		});
+		expect(run).toMatchObject({ status: 'exited', exit_code: 0 });
+		const again = await call('artifact_edit', { id: app.id });
+		expect(again.target_id).toBe(app.target_id);
+		const saved = await call('artifact_save', { id: app.id, target_id: app.target_id });
+		expect(saved.commit).toMatch(/^[a-f0-9]{40}$/);
+		const review = await call('artifact_publish', { id: app.id, target_id: app.target_id });
+		expect(String(review.path)).toContain('review=');
+	}, 120_000);
+});
