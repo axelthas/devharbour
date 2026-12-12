@@ -19,6 +19,12 @@ import {
 	tailscaleSettings
 } from './lib/server/tailscaleServiceRuntime.js';
 import { startLocalServiceDock } from './lib/server/localServiceDock.js';
+import {
+	ARTIFACT_SERVICE_PORT,
+	artifactUpstreamHeaders,
+	closeArtifactBridges,
+	inspectArtifactBridge
+} from './lib/server/artifacts/bridge.js';
 import { publishFrameAncestors } from './lib/server/frameAncestors.js';
 import { dashboardRoute, startDashboardServe } from './lib/server/tailscaleDashboard.js';
 import { installShutdown } from './lib/server/shutdown.js';
@@ -32,6 +38,7 @@ import {
 } from './lib/server/editor/sessions.js';
 import { createBrainServer } from './lib/server/brain/gateway.js';
 import { startLocalAiMcp } from './lib/server/brain/local.js';
+import { handleArtifactMcp } from './lib/server/artifacts/agentTools.js';
 import { stopAllExecutions } from './lib/server/brain/executions.js';
 import {
 	prepareBrain,
@@ -66,6 +73,12 @@ const localDock = localDockEnabled
 			PORT,
 			async (id, port) => {
 				// An editor session is a DevHarbour-owned HTTP bridge on loopback.
+				const artifact = inspectArtifactBridge(id);
+				if (artifact) {
+					if (port !== ARTIFACT_SERVICE_PORT) throw new Error('Port is not enabled.');
+					const binding = artifact.NetworkSettings.Ports[`${ARTIFACT_SERVICE_PORT}/tcp`];
+					return { id: artifact.Id, protocol: 'http' as const, port: Number(binding[0].HostPort) };
+				}
 				const editor = inspectEditor(id);
 				if (editor) {
 					const binding = editor.NetworkSettings.Ports[`${EDITOR_SERVICE_PORT}/tcp`];
@@ -90,7 +103,7 @@ const localDock = localDockEnabled
 				};
 			},
 			{
-				upstreamHeaders: (id) => (inspectEditor(id) ? editorUpstreamHeaders(id) : undefined),
+				upstreamHeaders: (id) => artifactUpstreamHeaders(id) ?? editorUpstreamHeaders(id),
 				// code-server webviews load their content through a service worker.
 				workerScripts: editorWorkerScripts
 			}
@@ -110,16 +123,17 @@ const tailscaleRuntime =
 				client: tailscaleClient,
 				allocate: allocateServePort,
 				inspect: (id) => {
-					const local = inspectEditor(id) ?? inspectAi(id);
+					const local = inspectArtifactBridge(id) ?? inspectEditor(id) ?? inspectAi(id);
 					return local ? Promise.resolve(local) : docker.getContainer(id).inspect();
 				},
 				authenticated: isCookieHeaderAuthenticated,
 				ports: resolveServicePorts(),
 				// An editor session is a DevHarbour-owned HTTP bridge on loopback.
-				upstreamHeaders: editorUpstreamHeaders,
+				upstreamHeaders: (id) => artifactUpstreamHeaders(id) ?? editorUpstreamHeaders(id),
 				// code-server webviews load their content through a service worker.
 				workerScripts: editorWorkerScripts,
 				resolveProtocol: async (info, port, policy) =>
+					(inspectArtifactBridge(info.Id) && port === ARTIFACT_SERVICE_PORT) ||
 					inspectEditor(info.Id)
 						? 'http'
 						: serviceProtocol(
@@ -167,13 +181,14 @@ attachTerminalServer(dashboardUpgrades);
 // Brain terminal tabs use the dashboard's authenticated listener, never the MCP listener.
 attachBrainTerminalServer(dashboardUpgrades);
 // The MCP endpoint has its own listener, so publishing it never exposes the dashboard.
-const brainServer = brain ? createBrainServer(brain) : null;
+const brainServer = brain ? createBrainServer(brain, handleArtifactMcp) : null;
 let funnel: Awaited<ReturnType<typeof startBrainFunnel>> | null = null;
 let dashboardServe: Awaited<ReturnType<typeof startDashboardServe>> | null = null;
 /** Close only the owned Funnel and all local resources, including on failed startup. */
 async function closeResources() {
 	// Editors keep running in their containers and stop when their idle time ends.
 	closeEditorBridges();
+	void closeArtifactBridges();
 	if (brainServer) {
 		brainServer.closeAllConnections();
 		await new Promise<void>((resolve) => brainServer.close(() => resolve()));
@@ -197,7 +212,7 @@ async function closeResources() {
 }
 try {
 	if (process.env.AI_ENABLED === '1') {
-		localAiMcp = await startLocalAiMcp(!brain);
+		localAiMcp = await startLocalAiMcp(!brain, handleArtifactMcp);
 		ai = startAi(localAiMcp);
 	}
 	if (brain && brainServer) {

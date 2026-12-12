@@ -49,6 +49,16 @@ jobs:
             type=semver,pattern={{version}}
             type=semver,pattern={{major}}.{{minor}}
 
+      - name: Build and push the artifact runner
+        id: runner
+        uses: docker/build-push-action@v6
+        with:
+          context: integrations/artifact-runner
+          push: true
+          tags: ghcr.io/${{ github.repository }}-app-runner:${{ steps.version.outputs.version }}
+          cache-from: type=gha,scope=app-runner
+          cache-to: type=gha,scope=app-runner,mode=max
+
       - name: Build and push
         uses: docker/build-push-action@v6
         with:
@@ -56,5 +66,6 @@ jobs:
           push: true
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
+          build-args: DEVHARBOUR_APP_RUNNER_IMAGE=ghcr.io/${{ github.repository }}-app-runner@${{ steps.runner.outputs.digest }}
           cache-from: type=gha
           cache-to: type=gha,mode=max

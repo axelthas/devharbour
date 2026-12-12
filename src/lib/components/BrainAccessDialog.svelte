@@ -14,7 +14,7 @@
 
 	interface Props {
 		access: BrainAccess;
-		container: ContainerData;
+		container: Pick<ContainerData, 'id' | 'projectName'>;
 		/** Present when Brain already has access: the dialog shows it and offers revocation */
 		grant?: BrainGrantView;
 		onClose: () => void;

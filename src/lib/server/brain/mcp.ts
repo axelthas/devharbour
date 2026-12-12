@@ -3,7 +3,7 @@
  * Streamable HTTP transport answers each POST with one JSON response; this server never
  * opens an SSE stream and never sends requests to the client.
  */
-import { BRAIN_TOOLS, callTool, type ToolResult } from './tools.js';
+import { BRAIN_TOOLS, callTool, type ToolDefinition, type ToolResult } from './tools.js';
 
 export const SUPPORTED_PROTOCOL_VERSIONS = ['2025-11-25', '2025-06-18', '2025-03-26', '2024-11-05'];
 export const SERVER_INFO = {
@@ -41,7 +41,8 @@ function isObject(value: unknown): value is Record<string, unknown> {
  */
 export async function handleMcpMessage(
 	message: unknown,
-	call: ToolCaller = callTool
+	call: ToolCaller = callTool,
+	extra: readonly ToolDefinition[] = []
 ): Promise<JsonRpcResponse | null> {
 	if (Array.isArray(message)) return rpcError(null, -32600, 'Batch requests are not supported');
 	if (!isObject(message) || message.jsonrpc !== '2.0')
@@ -82,10 +83,14 @@ export async function handleMcpMessage(
 			case 'ping':
 				return { jsonrpc: '2.0', id, result: {} };
 			case 'tools/list':
-				return { jsonrpc: '2.0', id, result: { tools: BRAIN_TOOLS } };
+				return { jsonrpc: '2.0', id, result: { tools: [...BRAIN_TOOLS, ...extra] } };
 			case 'tools/call': {
 				const name = params.name;
-				if (typeof name !== 'string' || !BRAIN_TOOLS.some((tool) => tool.name === name))
+				if (
+					typeof name !== 'string' ||
+					(!BRAIN_TOOLS.some((tool) => tool.name === name) &&
+						!extra.some((tool) => tool.name === name))
+				)
 					return rpcError(id, -32602, `Unknown tool: ${String(name).slice(0, 64)}`);
 				return { jsonrpc: '2.0', id, result: await call(name, params.arguments) };
 			}

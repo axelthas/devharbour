@@ -1,0 +1,870 @@
+import { execFile } from 'node:child_process';
+import { randomBytes, randomUUID } from 'node:crypto';
+import { cp, mkdir, mkdtemp, readFile, readdir, rename, rm, writeFile } from 'node:fs/promises';
+import { basename, join } from 'node:path';
+import { promisify } from 'node:util';
+import docker from '../docker.js';
+import { saveDraftTree } from './draftSnapshot.js';
+import { artifactSecrets } from './secrets.js';
+import { artifactBridgeActivity, closeArtifactBridge, openArtifactBridge } from './bridge.js';
+import { planBindings, type AppBinding, type ServiceEndpoint } from './bindings.js';
+import { artifactRemote, newestAppTag, reviewAppCommit } from './gitCandidate.js';
+import { needsUpdateReview, type AppManifest } from './manifest.js';
+import {
+	buildApp,
+	DEFAULT_RUNNER_IMAGE,
+	removeAppBuild,
+	startPublishedApp,
+	startDraftApp,
+	inspectDraftApp,
+	stopDraftApp,
+	type DraftBuild,
+	type AppBuild
+} from './runner.js';
+
+const exec = promisify(execFile);
+const ID = /^[a-f0-9]{64}$/;
+const REF = /^(?:refs\/(?:heads|tags)\/)?[a-zA-Z0-9][a-zA-Z0-9._/-]{0,199}$/;
+const MAX_ARCHIVE = 16 * 1024 * 1024;
+const root = process.env.DASHBOARD_ARTIFACT_ROOT ?? '/dashboard-ai/artifacts';
+const templateDir = process.env.DEVHARBOUR_APP_TEMPLATE ?? '/opt/devharbour/artifact-template';
+const runnerImage = process.env.DEVHARBOUR_APP_RUNNER_IMAGE ?? DEFAULT_RUNNER_IMAGE;
+const reviewMs = 15 * 60_000;
+const draftIdleMs = 30 * 60_000;
+const shared = globalThis as typeof globalThis & {
+	__devharbourArtifactMutations?: Set<string>;
+	__devharbourDraftSweep?: ReturnType<typeof setInterval>;
+};
+const busy = (shared.__devharbourArtifactMutations ??= new Set());
+const draftActivity = new Map<string, number>();
+
+interface AppSource {
+	remote: string;
+	ref: string;
+}
+interface Review {
+	id: string;
+	name: string;
+	commit: string;
+	manifest: AppManifest;
+	created: number;
+	source?: AppSource;
+	change?: {
+		appId: string;
+		from: string;
+		requiresBindings: boolean;
+		rollback: boolean;
+		publish?: boolean;
+		rebind?: boolean;
+	};
+}
+interface WebApp extends Review {
+	bindings: AppBinding[];
+	versions?: string[];
+	draft?: DraftBuild & { active: boolean; saved?: string; base: string };
+	share?: { remote: string; tag: string };
+	running?: { id: string; build: AppBuild };
+}
+
+/** Validate the opaque identifier before resolving a stored path. */
+function pathOf(id: string, staged = false) {
+	if (!ID.test(id)) throw new Error('Invalid web app ID.');
+	return join(staged ? join(root, '.reviews') : root, id);
+}
+
+/** Let only one lifecycle operation mutate an app at a time within this instance. */
+async function exclusive<T>(id: string, action: () => Promise<T>): Promise<T> {
+	if (busy.has(id)) throw new Error('Another action is running for this app.');
+	busy.add(id);
+	try {
+		return await action();
+	} finally {
+		busy.delete(id);
+	}
+}
+
+/** Do not let repository-controlled config, hooks, transports or submodules run on the dashboard. */
+async function git(cwd: string, ...args: string[]) {
+	const { stdout } = await exec(
+		'git',
+		[
+			'-c',
+			'core.hooksPath=/dev/null',
+			'-c',
+			'protocol.file.allow=never',
+			'-c',
+			'http.followRedirects=false',
+			...args
+		],
+		{
+			cwd,
+			encoding: 'buffer',
+			maxBuffer: MAX_ARCHIVE,
+			timeout: 45_000,
+			env: {
+				PATH: process.env.PATH,
+				HOME: process.env.HOME,
+				SSH_AUTH_SOCK: process.env.SSH_AUTH_SOCK,
+				GIT_CONFIG_GLOBAL: '/dev/null',
+				GIT_CONFIG_NOSYSTEM: '1',
+				GIT_TERMINAL_PROMPT: '0',
+				GIT_SSH_COMMAND: 'ssh -o BatchMode=yes -o StrictHostKeyChecking=yes',
+				GIT_ALLOW_PROTOCOL: 'https:ssh',
+				GIT_AUTHOR_NAME: 'DevHarbour',
+				GIT_AUTHOR_EMAIL: 'devharbour@localhost',
+				GIT_COMMITTER_NAME: 'DevHarbour',
+				GIT_COMMITTER_EMAIL: 'devharbour@localhost'
+			}
+		}
+	);
+	return stdout;
+}
+
+/** Load the exact package files distributed with this DevHarbour release. */
+async function template() {
+	const [packageJson, packageLock] = await Promise.all([
+		readFile(join(templateDir, 'package.json')),
+		readFile(join(templateDir, 'package-lock.json'))
+	]);
+	return { packageJson, packageLock };
+}
+
+/** Write a private state file atomically. Its contents never travel with Git. */
+async function state(path: string, name: string, value: Review | WebApp) {
+	const tmp = join(path, `.write-${randomUUID()}`);
+	await writeFile(tmp, JSON.stringify(value), { flag: 'wx', mode: 0o600 });
+	await rename(tmp, join(path, name));
+}
+
+/** Allocate a stopped app or create a staged repository, without checking out remote code. */
+async function stage(name: string, source?: AppSource): Promise<Review> {
+	const id = randomBytes(32).toString('hex');
+	const path = pathOf(id, true);
+	await mkdir(path, { recursive: true, mode: 0o700 });
+	try {
+		let commit: string;
+		if (source) {
+			await git(path, 'init', '--bare', '--template=', '--object-format=sha1', 'repo.git');
+			await git(
+				path,
+				'--git-dir=repo.git',
+				'fetch',
+				'--no-tags',
+				'--depth=1',
+				'--',
+				source.remote,
+				source.ref
+			).catch(() => {
+				throw new Error('Could not fetch that ref. Check the URL, ref and Git credentials.');
+			});
+			commit = (
+				await git(path, '--git-dir=repo.git', 'rev-parse', '--verify', 'FETCH_HEAD^{commit}')
+			)
+				.toString('utf8')
+				.trim();
+		} else {
+			await cp(templateDir, join(path, 'draft'), { recursive: true, errorOnExist: true });
+			const draft = join(path, 'draft');
+			await git(
+				draft,
+				'init',
+				'--template=',
+				'--initial-branch=main',
+				'--object-format=sha1',
+				'--separate-git-dir=../repo.git'
+			);
+			await git(draft, 'add', '-A');
+			await git(draft, 'commit', '--no-gpg-sign', '-m', 'Create DevHarbour web app');
+			commit = (await git(draft, 'rev-parse', 'HEAD')).toString('utf8').trim();
+			// Use explicit work-tree arguments when editing; do not keep a stale linked path across rename.
+			await rm(join(draft, '.git'));
+			await git(path, '--git-dir=repo.git', 'config', 'core.bare', 'true');
+		}
+		const checked = await reviewAppCommit(join(path, 'repo.git'), commit, await template());
+		await git(path, '--git-dir=repo.git', 'update-ref', 'refs/devharbour/selected', checked.commit);
+		const review = { id, name, created: Date.now(), source, ...checked };
+		await state(path, 'review.json', review);
+		return review;
+	} catch (cause) {
+		await rm(path, { force: true, recursive: true });
+		throw cause;
+	}
+}
+
+/** Reject ref expressions and unsafe argument or ref syntax. */
+function requireRef(ref: string) {
+	if (
+		!REF.test(ref) ||
+		ref.includes('..') ||
+		ref.includes('//') ||
+		ref.split('/').some((part) => part.startsWith('.') || part.endsWith('.lock')) ||
+		ref.endsWith('/') ||
+		ref.endsWith('.')
+	) {
+		throw new Error('Use a branch, tag or exact commit.');
+	}
+}
+
+/** Stage a user-selected Git revision. This does not install, build or start it. */
+export async function prepareAppImport(url: string, ref: string) {
+	const remote = artifactRemote(url);
+	requireRef(ref);
+	return stage(basename(new URL(remote).pathname).replace(/\.git$/, ''), { remote, ref });
+}
+
+/** Read only the reviewed Git revision and only within the operator's review window. */
+export async function appReview(id: string): Promise<Review | undefined> {
+	const review = await readFile(join(pathOf(id, true), 'review.json'), 'utf8')
+		.then((data) => JSON.parse(data) as Review)
+		.catch(() => undefined);
+	if (review && review.created + reviewMs > Date.now()) return review;
+}
+
+/** Validate service IDs, network IDs and internal ports against Docker at review and again at start. */
+async function endpoints(
+	manifest: AppManifest,
+	bindings: AppBinding[]
+): Promise<ServiceEndpoint[]> {
+	return Promise.all(
+		bindings.map(async (binding) => {
+			const need = manifest.needs.find(({ key }) => key === binding.need);
+			if (!need || !ID.test(binding.containerId) || !ID.test(binding.networkId))
+				throw new Error('Invalid service or network.');
+			const container = await docker
+				.getContainer(binding.containerId)
+				.inspect()
+				.catch(() => null);
+			const observed = Object.values(container?.NetworkSettings.Networks ?? {}).find(
+				({ NetworkID }) => NetworkID === binding.networkId
+			);
+			if (
+				!container?.State.Running ||
+				container.Id !== binding.containerId ||
+				!observed ||
+				container.Config.Labels?.['devharbour.artifact.role']
+			) {
+				throw new Error(`Recheck the service binding for ${need.key}.`);
+			}
+			return {
+				containerId: container.Id,
+				networkId: observed.NetworkID,
+				address: observed.IPAddress || observed.GlobalIPv6Address,
+				port: binding.port,
+				protocol: need.protocol
+			};
+		})
+	);
+}
+
+/** Save a reviewed app stopped. Service bindings never enter the app Git repository. */
+export async function installWebApp(id: string, bindings: AppBinding[]) {
+	return exclusive(id, async () => {
+		const review = await appReview(id);
+		if (!review || review.change) throw new Error('Review expired. Check the repository again.');
+		planBindings(review.manifest, bindings, await endpoints(review.manifest, bindings));
+		const app: WebApp = { ...review, bindings };
+		const source = pathOf(id, true);
+		await state(source, 'webapp.json', app);
+		await rename(source, pathOf(id));
+		return app;
+	});
+}
+
+/** Create a web app from the fixed template. It does not start until the operator asks. */
+export async function createWebApp(name: string) {
+	const label = name.trim();
+	if (!label || label.length > 80) throw new Error('Use an app name of 1 to 80 characters.');
+	return installWebApp((await stage(label)).id, []);
+}
+
+/** Read stored app metadata without Git or Docker work. */
+export async function findWebApp(id: string): Promise<WebApp | undefined> {
+	return readFile(join(pathOf(id), 'webapp.json'), 'utf8')
+		.then((data) => JSON.parse(data) as WebApp)
+		.catch((cause: NodeJS.ErrnoException) => {
+			if (cause.code !== 'ENOENT') throw cause;
+			return undefined;
+		});
+}
+
+/** Return the current runner only if it still belongs to this app and this build. */
+async function ownedRunner(app: WebApp) {
+	const recorded = app.running;
+	if (!recorded || !ID.test(recorded.id)) return;
+	const container = docker.getContainer(recorded.id);
+	const info = await container.inspect().catch((cause) => {
+		if (cause.statusCode !== 404) throw cause;
+	});
+	if (!info) return;
+	if (
+		info.Config.Labels?.['devharbour.artifact.id'] !== app.id ||
+		info.Config.Labels['devharbour.artifact.role'] !== 'published' ||
+		info.Config.Labels['devharbour.artifact.build'] !== recorded.build.output
+	) {
+		throw new Error('The runner does not belong to this app.');
+	}
+	return { container, running: info.State.Running };
+}
+
+/** Verify and build the exact approved revision, without touching its running version. */
+async function buildSelected(app: WebApp) {
+	const path = pathOf(app.id);
+	const review = await reviewAppCommit(join(path, 'repo.git'), app.commit, await template());
+	const plan = planBindings(
+		review.manifest,
+		app.bindings,
+		await endpoints(review.manifest, app.bindings)
+	);
+	const secrets = await artifactSecrets(plan.secretNames);
+	const archive = await git(path, '--git-dir=repo.git', 'archive', '--format=tar', review.commit);
+	return { build: await buildApp(docker, app.id, archive, runnerImage), plan, secrets };
+}
+
+/** Start the exact approved commit and record its container and build for later stop and reopen. */
+export async function startWebApp(id: string) {
+	return exclusive(id, async () => {
+		const app = await requireWebApp(id);
+		const current = await ownedRunner(app);
+		if (current?.running) return app;
+		if (app.running) await stop(app);
+		const { build, plan, secrets } = await buildSelected(app);
+		try {
+			const runner = await startPublishedApp(docker, build, id.slice(0, 20), plan, secrets);
+			try {
+				const next = { ...app, running: { id: runner.id, build } };
+				await state(pathOf(id), 'webapp.json', next);
+				return next;
+			} catch (cause) {
+				await runner.remove({ force: true });
+				throw cause;
+			}
+		} catch (cause) {
+			await removeAppBuild(docker, build).catch(() => {});
+			throw cause;
+		}
+	});
+}
+
+/** Require an existing installed app. */
+async function requireWebApp(id: string) {
+	const app = await findWebApp(id);
+	if (!app) throw new Error('Web app not found.');
+	return app;
+}
+
+/** Fetch or select a candidate without changing the running app or its current commit. */
+export async function prepareAppChange(id: string, ref: string, rollback = false) {
+	return exclusive(id, async () => {
+		const app = await requireWebApp(id);
+		const path = pathOf(id);
+		let source = app.source;
+		let commit = ref;
+		if (app.draft && (app.draft.active || app.draft.saved !== app.commit))
+			throw new Error('Finish the local draft before changing Git revisions.');
+		if (rollback) {
+			if (!app.versions?.includes(ref)) throw new Error('Choose a previous app version.');
+		} else {
+			if (!source) throw new Error('This app has no Git update source.');
+			let next = ref.trim();
+			if (!next && /^(?:refs\/tags\/)?v[1-9][0-9]{0,8}$/.test(source.ref)) {
+				const tags = await git(
+					path,
+					'--git-dir=repo.git',
+					'ls-remote',
+					'--tags',
+					'--refs',
+					'--',
+					source.remote
+				).catch(() => {
+					throw new Error('Could not read release tags from the Git remote.');
+				});
+				next = newestAppTag(tags.toString('utf8'), source.ref) ?? '';
+				if (!next) throw new Error('No newer DevHarbour version tags were found.');
+			}
+			if (!next && /^[a-f0-9]{40}$/.test(source.ref))
+				throw new Error('This app is pinned. Enter another tag, branch or commit.');
+			next ||= source.ref;
+			requireRef(next);
+			await git(
+				path,
+				'--git-dir=repo.git',
+				'fetch',
+				'--no-tags',
+				'--depth=1',
+				'--',
+				source.remote,
+				next
+			).catch(() => {
+				throw new Error('Could not fetch the Git revision. Check the ref and Git credentials.');
+			});
+			commit = (
+				await git(path, '--git-dir=repo.git', 'rev-parse', '--verify', 'FETCH_HEAD^{commit}')
+			)
+				.toString('utf8')
+				.trim();
+			source = { ...source, ref: next };
+		}
+		if (commit === app.commit) throw new Error('This revision is already installed.');
+		const checked = await reviewAppCommit(join(path, 'repo.git'), commit, await template());
+		const reviewId = randomBytes(32).toString('hex');
+		await git(
+			path,
+			'--git-dir=repo.git',
+			'update-ref',
+			`refs/devharbour/versions/${commit}`,
+			commit
+		);
+		const review: Review = {
+			id: reviewId,
+			name: app.name,
+			created: Date.now(),
+			source,
+			...checked,
+			change: {
+				appId: id,
+				from: app.commit,
+				requiresBindings: needsUpdateReview(app.manifest, checked.manifest),
+				rollback
+			}
+		};
+		await mkdir(pathOf(reviewId, true), { recursive: true, mode: 0o700 });
+		await state(pathOf(reviewId, true), 'review.json', review);
+		return review;
+	});
+}
+
+/** Start an isolated draft preview from the approved revision or its existing draft volume. */
+export async function editWebApp(id: string) {
+	monitorDrafts();
+	return exclusive(id, async () => {
+		const app = await requireWebApp(id);
+		const path = pathOf(id);
+		const old = app.draft;
+		const inspected = old ? await inspectDraftApp(docker, id, old) : undefined;
+		if (old && inspected?.running) return;
+		if (old) await stopDraftApp(docker, id, old);
+		if (old && old.base !== app.commit && old.saved !== app.commit)
+			throw new Error(
+				'This draft is based on another version. Publish or restore the original version before editing.'
+			);
+		const source = old
+			? undefined
+			: await git(path, '--git-dir=repo.git', 'archive', '--format=tar', app.commit);
+		const draftHost = process.env.ORIGIN ? new URL(process.env.ORIGIN).hostname : undefined;
+		const launched = await startDraftApp(
+			docker,
+			id,
+			id.slice(0, 20),
+			source,
+			runnerImage,
+			old?.workspace,
+			draftHost
+		);
+		try {
+			await state(path, 'webapp.json', {
+				...app,
+				draft: { ...launched, active: true, saved: old?.saved, base: old?.base ?? app.commit }
+			});
+		} catch (cause) {
+			await stopDraftApp(docker, id, launched).catch(() => {});
+			throw cause;
+		}
+	});
+}
+
+/** Stop the draft but leave its editable volume. This does not stop the published runner. */
+export async function pauseWebAppEdit(id: string) {
+	return exclusive(id, async () => pauseDraft(await requireWebApp(id)));
+}
+
+/** Stop a draft after its caller has locked the corresponding app. */
+async function pauseDraft(app: WebApp) {
+	if (!app.draft) return;
+	await closeArtifactBridge(app.draft.container);
+	await stopDraftApp(docker, app.id, app.draft);
+	draftActivity.delete(app.draft.container);
+	await state(pathOf(app.id), 'webapp.json', { ...app, draft: { ...app.draft, active: false } });
+}
+
+/** Reconcile temporary runners when this dashboard uses the library. */
+function monitorDrafts() {
+	if (shared.__devharbourDraftSweep) return;
+	shared.__devharbourDraftSweep = setInterval(() => void sweepDrafts().catch(() => {}), 60_000);
+	shared.__devharbourDraftSweep.unref();
+}
+
+/** Keep a preview stream or a live Agent exec active; remove only the matching idle draft. */
+async function sweepDrafts(now = Date.now()) {
+	for (const app of await listWebApps()) {
+		if (!app.draft?.active || busy.has(app.id)) continue;
+		await exclusive(app.id, async () => {
+			const current = await requireWebApp(app.id);
+			const draft = current.draft;
+			if (!draft?.active) return;
+			const inspected = await inspectDraftApp(docker, app.id, draft);
+			if (!inspected?.running) return pauseDraft(current);
+			const preview = artifactBridgeActivity(draft.container);
+			if (preview?.busy || inspected.commands) draftActivity.set(draft.container, now);
+			const lastActivity = Math.max(
+				Date.parse(inspected.startedAt),
+				preview?.last ?? 0,
+				draftActivity.get(draft.container) ?? 0
+			);
+			if (now - lastActivity >= draftIdleMs) await pauseDraft(current);
+		}).catch(() => {});
+	}
+}
+
+/** Capture verified files, then save an immutable draft commit without changing the published revision. */
+export async function saveWebAppDraft(
+	id: string,
+	requireAccess?: (containerId: string) => Promise<void>
+) {
+	return exclusive(id, async () => {
+		const app = await requireWebApp(id);
+		const draft = app.draft;
+		const own = draft && (await inspectDraftApp(docker, id, draft));
+		if (!draft || !own?.running) throw new Error('Open the draft before saving.');
+		await requireAccess?.(draft.container);
+		const path = pathOf(id);
+		const scratch = await mkdtemp(join(path, '.snapshot-'));
+		try {
+			await saveDraftTree(own.container.id, scratch);
+			const args = ['--git-dir=repo.git', `--work-tree=${scratch}`];
+			await git(path, ...args, 'read-tree', '--empty');
+			await git(path, ...args, 'add', '--force', '--all', '--', '.');
+			const tree = (await git(path, ...args, 'write-tree')).toString('utf8').trim();
+			const parent = draft.saved ?? app.commit;
+			const oldTree = (await git(path, ...args, 'rev-parse', `${parent}^{tree}`))
+				.toString('utf8')
+				.trim();
+			if (tree === oldTree) return;
+			const commit = (
+				await git(path, ...args, 'commit-tree', tree, '-p', parent, '-m', 'Save app draft')
+			)
+				.toString('utf8')
+				.trim();
+			await reviewAppCommit(join(path, 'repo.git'), commit, await template());
+			await git(
+				path,
+				'--git-dir=repo.git',
+				'update-ref',
+				`refs/devharbour/versions/${commit}`,
+				commit
+			);
+			await state(path, 'webapp.json', { ...app, draft: { ...draft, saved: commit } });
+		} finally {
+			await rm(scratch, { recursive: true, force: true });
+		}
+	});
+}
+
+/** Pin the latest saved draft for a separate operator review before publishing. */
+export async function reviewWebAppDraft(
+	id: string,
+	requireAccess?: (containerId: string) => Promise<void>
+) {
+	return exclusive(id, async () => {
+		const app = await requireWebApp(id);
+		if (!app.draft?.saved || app.draft.saved === app.commit)
+			throw new Error('Save an edited draft before publishing.');
+		if (requireAccess) {
+			if (!app.draft.active) throw new Error('Open the draft before requesting publication.');
+			await requireAccess(app.draft.container);
+		}
+		const checked = await reviewAppCommit(
+			join(pathOf(id), 'repo.git'),
+			app.draft.saved,
+			await template()
+		);
+		const reviewId = randomBytes(32).toString('hex');
+		const review: Review = {
+			id: reviewId,
+			name: app.name,
+			created: Date.now(),
+			source: app.source,
+			...checked,
+			change: {
+				appId: id,
+				from: app.commit,
+				requiresBindings: needsUpdateReview(app.manifest, checked.manifest),
+				rollback: false,
+				publish: true
+			}
+		};
+		await mkdir(pathOf(reviewId, true), { recursive: true, mode: 0o700 });
+		await state(pathOf(reviewId, true), 'review.json', review);
+		return review;
+	});
+}
+
+/** Review a new mapping without changing the selected code or live service access. */
+export async function reviewAppConnections(id: string) {
+	return exclusive(id, async () => {
+		const app = await requireWebApp(id);
+		const checked = await reviewAppCommit(
+			join(pathOf(id), 'repo.git'),
+			app.commit,
+			await template()
+		);
+		const reviewId = randomBytes(32).toString('hex');
+		const review: Review = {
+			id: reviewId,
+			name: app.name,
+			created: Date.now(),
+			source: app.source,
+			...checked,
+			change: { appId: id, from: app.commit, requiresBindings: true, rollback: false, rebind: true }
+		};
+		await mkdir(pathOf(reviewId, true), { recursive: true, mode: 0o700 });
+		await state(pathOf(reviewId, true), 'review.json', review);
+		return review;
+	});
+}
+
+/** Build a reviewed replacement before switching. Keep the previous runner until the switch succeeds. */
+async function switchRevision(current: WebApp, next: WebApp) {
+	const { build, plan, secrets } = await buildSelected(next);
+	const path = pathOf(current.id);
+	const slug = current.id.slice(0, 20);
+	const stableName = `devharbour-app-${slug}`;
+	let previous: Awaited<ReturnType<typeof ownedRunner>>;
+	let replacement: Awaited<ReturnType<typeof startPublishedApp>> | undefined;
+	let renamed = false;
+	try {
+		previous = await ownedRunner(current);
+		if (previous) {
+			await previous.container.rename({ name: `${stableName}-previous-${randomUUID()}` });
+			renamed = true;
+		}
+		if (previous?.running) {
+			replacement = await startPublishedApp(docker, build, slug, plan, secrets);
+		}
+		await state(path, 'webapp.json', {
+			...next,
+			running: replacement ? { id: replacement.id, build } : undefined
+		});
+	} catch (cause) {
+		await replacement?.remove({ force: true }).catch(() => {});
+		if (renamed)
+			await previous?.container.rename({ name: stableName }).catch(() => {
+				console.error('[artifacts] Could not restore the previous runner name.');
+			});
+		await removeAppBuild(docker, build).catch(() => {});
+		throw cause;
+	}
+	if (current.running) {
+		await closeArtifactBridge(current.running.id);
+		await previous?.container.remove({ force: true }).catch(() => {
+			console.error('[artifacts] Could not remove the superseded runner.');
+		});
+		await removeAppBuild(docker, current.running.build).catch(() => {});
+	}
+	if (!replacement) await removeAppBuild(docker, build).catch(() => {});
+}
+
+/** Apply only the exact candidate and binding requirements that are still current. */
+export async function applyAppChange(reviewId: string, bindings: AppBinding[]) {
+	const initial = await appReview(reviewId);
+	if (!initial?.change) throw new Error('Review expired. Check the revision again.');
+	const { appId } = initial.change;
+	return exclusive(appId, async () => {
+		const review = await appReview(reviewId);
+		const current = await requireWebApp(appId);
+		if (!review?.change || review.change.from !== current.commit)
+			throw new Error('The app changed. Review the revision again.');
+		const checked = await reviewAppCommit(
+			join(pathOf(appId), 'repo.git'),
+			review.commit,
+			await template()
+		);
+		if (review.change.publish && current.draft?.saved !== review.commit)
+			throw new Error('The saved draft changed. Review it again.');
+		if (
+			!review.change.publish &&
+			!review.change.rebind &&
+			current.draft &&
+			(current.draft.active || current.draft.saved !== current.commit)
+		)
+			throw new Error('Finish the local draft before changing Git revisions.');
+		const mustRebind =
+			Boolean(review.change.rebind) || needsUpdateReview(current.manifest, checked.manifest);
+		if (mustRebind !== review.change.requiresBindings)
+			throw new Error('The binding review changed. Review the revision again.');
+		const next: WebApp = {
+			...current,
+			...checked,
+			source: review.source,
+			bindings: mustRebind ? bindings : current.bindings,
+			versions: [...new Set([current.commit, ...(current.versions ?? [])])].filter(
+				(value) => value !== review.commit
+			)
+		};
+		await git(
+			pathOf(appId),
+			'--git-dir=repo.git',
+			'update-ref',
+			`refs/devharbour/versions/${current.commit}`,
+			current.commit
+		);
+		await switchRevision(current, next);
+		if (review.change.publish && next.draft) {
+			const draft = next.draft;
+			const published = await requireWebApp(appId);
+			await closeArtifactBridge(draft.container);
+			await stopDraftApp(docker, appId, draft)
+				.then(() =>
+					state(pathOf(appId), 'webapp.json', {
+						...published,
+						draft: { ...draft, active: false, base: review.commit }
+					})
+				)
+				.catch(() => {
+					console.error('[artifacts] Published the new version, but could not pause the draft.');
+				});
+		}
+		await rm(pathOf(reviewId, true), { recursive: true, force: true }).catch(() => {});
+		return appId;
+	});
+}
+
+/** Push one immutable tag to the operator-supplied remote. Never push local state or force a tag. */
+export async function shareWebApp(id: string, remoteValue: string, tag: string) {
+	const remote = artifactRemote(remoteValue);
+	if (!/^v[1-9][0-9]{0,8}$/.test(tag)) throw new Error('Use a version tag such as v1 or v2.');
+	return exclusive(id, async () => {
+		const app = await requireWebApp(id);
+		const path = pathOf(id);
+		await reviewAppCommit(join(path, 'repo.git'), app.commit, await template());
+		const ref = `refs/tags/${tag}`;
+		const local = (
+			await git(path, '--git-dir=repo.git', 'rev-parse', '--verify', ref).catch(() =>
+				Buffer.alloc(0)
+			)
+		)
+			.toString('utf8')
+			.trim();
+		if (local && local !== app.commit)
+			throw new Error('This tag already names a different revision.');
+		await git(path, '--git-dir=repo.git', 'push', '--', remote, `${app.commit}:${ref}`).catch(
+			() => {
+				throw new Error(
+					'Could not push the tag. Check the Git credentials and whether the tag already exists.'
+				);
+			}
+		);
+		await git(path, '--git-dir=repo.git', 'update-ref', ref, app.commit);
+		await state(path, 'webapp.json', { ...app, share: { remote, tag } });
+	});
+}
+
+/** Stop exactly the recorded runner and keep the Git repository and bindings. */
+async function stop(app: WebApp) {
+	const recorded = app.running;
+	if (!recorded) return;
+	const owned = await ownedRunner(app);
+	await closeArtifactBridge(recorded.id);
+	await owned?.container.remove({ force: true });
+	await state(pathOf(app.id), 'webapp.json', { ...app, running: undefined });
+	await removeAppBuild(docker, recorded.build).catch((cause) => {
+		if (cause.statusCode !== 404)
+			console.error('[artifacts] Could not remove an app build volume.');
+	});
+}
+
+/** Stop the installed version; there is no change to any source container. */
+export async function stopWebApp(id: string) {
+	return exclusive(id, async () => {
+		const app = await findWebApp(id);
+		if (!app) throw new Error('Web app not found.');
+		await stop(app);
+	});
+}
+
+/** Return a runner ID for isolated framing only once live ownership is verified. */
+export async function openWebApp(id: string, draft = false) {
+	const app = await findWebApp(id);
+	if (!app || busy.has(id)) return;
+	const owned = draft
+		? app.draft?.active && (await inspectDraftApp(docker, id, app.draft))
+		: await ownedRunner(app);
+	if (!owned || !owned.running || busy.has(id)) return;
+	await openArtifactBridge(owned.container.id);
+	if (!busy.has(id)) return owned.container.id;
+	await closeArtifactBridge(owned.container.id);
+}
+
+/** Return serializable row data without Docker IDs, credentials or build paths. */
+export async function listWebApps() {
+	monitorDrafts();
+	const files = await readdir(root, { withFileTypes: true }).catch(
+		(cause: NodeJS.ErrnoException) => {
+			if (cause.code === 'ENOENT') return [];
+			throw cause;
+		}
+	);
+	const rows = [];
+	for (const entry of files) {
+		if (!entry.isDirectory() || !ID.test(entry.name)) continue;
+		const app = await findWebApp(entry.name);
+		if (app) rows.push(appSummary(app));
+	}
+	return rows.sort((a, b) => b.created - a.created || a.name.localeCompare(b.name));
+}
+
+/** Keep source and manifest review information, but never runtime internals. */
+export function appSummary({
+	id,
+	name,
+	commit,
+	created,
+	running,
+	manifest,
+	source,
+	versions,
+	share,
+	draft
+}: WebApp) {
+	return {
+		id,
+		name,
+		commit,
+		created,
+		manifest,
+		source,
+		versions: versions ?? [],
+		share,
+		draft: draft
+			? {
+					id: draft.active ? draft.container.slice(0, 12) : undefined,
+					name: `devharbour-app-${id.slice(0, 20)}-draft`,
+					saved: draft.saved,
+					active: draft.active
+				}
+			: undefined,
+		started: Boolean(running)
+	};
+}
+
+/** Offer only running sibling services and their Docker network membership. */
+export async function appServiceTargets() {
+	const containers = await docker.listContainers();
+	return containers.flatMap((item) => {
+		if (item.Labels?.['devharbour.artifact.role'] || !ID.test(item.Id)) return [];
+		const networks = Object.entries(item.NetworkSettings?.Networks ?? {}).flatMap(
+			([name, details]) =>
+				ID.test(details.NetworkID) && !['host', 'none'].includes(name)
+					? [{ id: details.NetworkID, name }]
+					: []
+		);
+		return networks.length
+			? [
+					{
+						id: item.Id,
+						name: (item.Names[0] ?? item.Id.slice(0, 12)).replace(/^\//, ''),
+						networks
+					}
+				]
+			: [];
+	});
+}

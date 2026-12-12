@@ -22,7 +22,16 @@
 		PinOff
 	} from 'lucide-svelte';
 	import { resolve } from '$app/paths';
-	import { Bot, Code, EyeOff as Unload, Files, Globe, ListChecks, Square } from 'lucide-svelte';
+	import {
+		Bot,
+		Code,
+		Layers,
+		EyeOff as Unload,
+		Files,
+		Globe,
+		ListChecks,
+		Square
+	} from 'lucide-svelte';
 	import EditorApp from '$lib/components/EditorApp.svelte';
 	import EditorSessions from '$lib/components/EditorSessions.svelte';
 	import { EditorStore, type EditorTarget } from '$lib/editor.svelte';
@@ -144,6 +153,7 @@
 	const localTerminalRoute = $derived(page.route.id === '/(desktop)/apps/devharbour/terminal');
 	const activityRoute = $derived(page.route.id === '/(desktop)/apps/devharbour/activity');
 	const agentRoute = $derived(page.route.id === '/(desktop)/apps/devharbour/agent');
+	const artifactsRoute = $derived(page.route.id === '/(desktop)/apps/devharbour/artifacts');
 	const settingsRoute = $derived(page.route.id === '/(desktop)/apps/devharbour/settings');
 	let agentOpened = $state(false);
 	$effect(() => {
@@ -156,6 +166,7 @@
 			activityRoute ||
 			settingsRoute ||
 			agentRoute ||
+			artifactsRoute ||
 			editorRoute ||
 			containerVscodeDevRoute
 	);
@@ -962,7 +973,7 @@
 </script>
 
 <div class={dark ? 'dark' : ''}>
-	{#if !activityRoute && !settingsRoute}{@render children()}{/if}
+	{#if !activityRoute && !settingsRoute && !artifactsRoute}{@render children()}{/if}
 	<div
 		class="flex h-dvh flex-col overflow-hidden bg-[#eceff4] font-sans text-[#2e3440] dark:bg-[#2e3440] dark:text-[#d8dee9]"
 	>
@@ -1024,6 +1035,15 @@
 							title="Agent"
 							aria-label="Agent"
 							><Bot size={17} />{#if dockExpanded}<span>Agent</span>{/if}</a
+						>
+						<a
+							href={resolve('/apps/devharbour/artifacts')}
+							class="dock-control"
+							class:dock-app={dockExpanded}
+							aria-current={artifactsRoute ? 'page' : undefined}
+							title="Artifacts"
+							aria-label="Artifacts"
+							><Layers size={17} />{#if dockExpanded}<span>Artifacts</span>{/if}</a
 						>
 						<a
 							href={resolve('/apps/devharbour/activity')}
@@ -1255,6 +1275,12 @@
 						<div class="min-w-0">
 							<h1 class="font-semibold">Agent</h1>
 							<p class="text-xs opacity-70">OpenCode in this instance</p>
+						</div>
+					{:else if artifactsRoute}
+						<Layers size={19} />
+						<div class="min-w-0">
+							<h1 class="font-semibold">Artifacts</h1>
+							<p class="text-xs opacity-70">Across Agent sessions</p>
 						</div>
 					{:else if settingsRoute}
 						<Settings size={19} />
@@ -1638,7 +1664,7 @@
 										onSetActive={(id) => (activeTerminalId = id)}
 									/>
 								</div>
-								{#if activityRoute || settingsRoute}<div
+								{#if activityRoute || settingsRoute || artifactsRoute}<div
 										class="pointer-events-auto absolute inset-0"
 									>
 										{@render children()}
@@ -1647,7 +1673,11 @@
 										class="absolute inset-0 {agentRoute ? 'pointer-events-auto' : 'invisible'}"
 										inert={!agentRoute}
 									>
-										<AgentApp {containers} visible={agentRoute} />
+										<AgentApp
+											{containers}
+											visible={agentRoute}
+											requestedSession={agentRoute ? page.url.searchParams.get('session') : null}
+										/>
 									</div>{/if}
 								<EditorApp
 									store={editors}

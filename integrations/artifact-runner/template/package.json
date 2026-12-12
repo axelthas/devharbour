@@ -1,0 +1,28 @@
+{
+	"name": "devharbour-web-app",
+	"private": true,
+	"type": "module",
+	"scripts": {
+		"build": "vite build",
+		"dev": "vite dev",
+		"check": "svelte-kit sync && svelte-check --tsconfig ./tsconfig.json"
+	},
+	"dependencies": {
+		"@grpc/grpc-js": "1.14.3",
+		"nats": "2.29.3",
+		"pg": "8.16.3",
+		"rhea": "3.0.4",
+		"ws": "8.21.0"
+	},
+	"devDependencies": {
+		"@sveltejs/adapter-node": "5.5.4",
+		"@sveltejs/kit": "2.57.0",
+		"@sveltejs/vite-plugin-svelte": "7.0.0",
+		"@tailwindcss/vite": "4.2.2",
+		"svelte": "5.55.2",
+		"svelte-check": "4.4.6",
+		"tailwindcss": "4.2.2",
+		"typescript": "6.0.2",
+		"vite": "8.0.7"
+	}
+}
