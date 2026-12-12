@@ -309,7 +309,7 @@ Screenshots from a disposable dashboard: [Library](screenshots/library.jpg),
   creates and that has outbound internet access. Drafts are no longer networkless.
 - Each app keeps a local list of extra Docker networks. Both runners join them: at start, and at
   once when a runner is already running. The list stays on this install and is not pushed to Git.
-- Apps can join local `bridge`, `macvlan` and `ipvlan` networks. `host` and `none` are refused.
+- Apps can join local `bridge`, `macvlan` and `ipvlan` networks. `host`, `none` and the default `bridge` network are refused.
 - The **Networks** panel in the web app view lists the networks and connects or disconnects
   them. The Agent tools `artifact_networks`, `artifact_connect_network` and
   `artifact_disconnect_network` do the same. DevHarbour logs each change.
