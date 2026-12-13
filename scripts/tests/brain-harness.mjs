@@ -18,6 +18,7 @@ const BRAIN_MODULES = [
 	'shells',
 	'viewers',
 	'access',
+	'screenshotFiles',
 	'tools',
 	'mcp',
 	'gateway',

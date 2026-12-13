@@ -10,6 +10,7 @@
 import { BRAIN_GRANT_MINUTES, type BrainGrantMinutes } from '../../brainTypes.js';
 import type { BrainExecution, BrainGrant } from './state.js';
 import { GOAL_LIMIT, brainDocker, brainState, recordAudit } from './state.js';
+import { screenshotFileScope, screenshotGrantIsCurrent } from './screenshotFiles.js';
 import { containerScreenshot, ScreenshotError } from '../vncScreenshot.js';
 import { isScreenshotQuality, SCREENSHOT_QUALITIES } from '../../screenshotQuality.js';
 import {
@@ -87,6 +88,12 @@ export const BRAIN_TOOLS: ToolDefinition[] = [
 			properties: {
 				target_id: id,
 				brighten: { type: 'boolean' },
+				delivery: {
+					type: 'string',
+					enum: ['inline', 'file'],
+					default: 'inline',
+					description: 'Use file when the connector supports authenticated screenshot downloads.'
+				},
 				quality: {
 					type: 'string',
 					enum: SCREENSHOT_QUALITIES,
@@ -467,12 +474,16 @@ async function runTool(
 	links: AuditLinks
 ): Promise<ToolResult> {
 	if (name === 'capture_screenshot') {
-		const args = argumentsOf(input, ['target_id', 'brighten', 'quality']);
+		const args = argumentsOf(input, ['target_id', 'brighten', 'quality', 'delivery']);
 		const quality = args.quality === undefined ? 'compact' : args.quality;
 		if (!isScreenshotQuality(quality))
 			throw new ToolInputError('quality must be compact, balanced, or native');
 		const targetId = text(args, 'target_id', true, 64);
 		const boost = flag(args, 'brighten');
+		const delivery = args.delivery === undefined ? 'inline' : args.delivery;
+		if (delivery !== 'inline' && delivery !== 'file')
+			throw new ToolInputError('delivery must be inline or file');
+		const files = screenshotFileScope.getStore();
 		const grant = await liveGrant(targetId);
 		links.grantId = grant.id;
 		describe(grant.containerName, 'Capture container display');
@@ -484,11 +495,26 @@ async function runTool(
 				'The container run changed. Ask the operator for a new grant.',
 				410
 			);
+		if (delivery === 'file' && !files)
+			throw new ScreenshotError('File delivery requires the authenticated MCP listener.', 502);
 		const image = await containerScreenshot(info, { boost, quality });
-		await liveGrant(targetId); // Do not release an image if the grant ended during capture.
+		if ((await liveGrant(targetId)) !== grant || !screenshotGrantIsCurrent(grant))
+			throw new BrainAccessError('Screenshot access ended.', 410);
+		if (delivery === 'file' && files) {
+			const file = files.issue(grant, image);
+			return {
+				content: [
+					{
+						type: 'text',
+						text: 'Screenshot captured. Download it with the authenticated DevHarbour connection.'
+					}
+				],
+				structuredContent: { file }
+			};
+		}
 		if (image.length > 750_000)
 			throw new ScreenshotError(
-				'Screenshot exceeds the MCP image size limit. Choose a lower quality or download the full image from the dashboard.',
+				'Screenshot exceeds the MCP image size limit. Use authenticated file delivery, choose a lower quality, or download from the dashboard.',
 				502
 			);
 		return { content: [{ type: 'image', data: image.toString('base64'), mimeType: 'image/jpeg' }] };

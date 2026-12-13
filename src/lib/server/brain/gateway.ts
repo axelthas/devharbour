@@ -10,6 +10,7 @@ import type { IncomingMessage, Server, ServerResponse } from 'node:http';
 import { pruneExpiredGrants } from './access.js';
 import { handleMcpMessage, type JsonRpcResponse } from './mcp.js';
 import { brainState } from './state.js';
+import { SCREENSHOT_FILE_ROUTE, ScreenshotFiles, screenshotFileScope } from './screenshotFiles.js';
 
 export interface BrainSettings {
 	token: string;
@@ -113,13 +114,18 @@ export function createBrainServer(
 ): Server {
 	if (registerGateway) brainState.gateway = { publicUrl: settings.publicUrl, localOnly };
 	let active = 0;
+	const files = new ScreenshotFiles();
 	// Expired grants also end while nobody calls the endpoint or opens the dashboard.
-	const sweep = setInterval(() => pruneExpiredGrants(), 5000);
+	const sweep = setInterval(() => {
+		pruneExpiredGrants();
+		files.sweep();
+	}, 5000);
 	sweep.unref();
 
 	async function serve(request: IncomingMessage, response: ServerResponse): Promise<void> {
 		const path = new URL(request.url ?? '/', 'http://localhost').pathname;
-		if (path !== MCP_PATH) return send(response, 404, { error: 'Not found' });
+		const file = SCREENSHOT_FILE_ROUTE.exec(path);
+		if (path !== MCP_PATH && !file) return send(response, 404, { error: 'Not found' });
 		if (!bearerMatches(request.headers.authorization, settings.token))
 			return send(
 				response,
@@ -130,6 +136,37 @@ export function createBrainServer(
 		// Brain calls server to server. A browser origin indicates a cross-site request.
 		if (request.headers.origin)
 			return send(response, 403, { error: 'Browser requests are not accepted' });
+		if (file) {
+			if (request.method !== 'GET')
+				return send(response, 405, { error: 'Use GET' }, { Allow: 'GET' });
+			if (active >= MAX_CONCURRENT_REQUESTS)
+				return send(response, 503, { error: 'Too many concurrent requests' });
+			active++;
+			try {
+				const image = await files.redeem(file[1]);
+				if (!image) return send(response, 404, { error: 'Screenshot unavailable' });
+				response.writeHead(200, {
+					'Cache-Control': 'no-store',
+					'Content-Type': 'image/jpeg',
+					'Content-Length': image.length,
+					'Content-Disposition': 'attachment; filename="container-screenshot.jpg"',
+					'X-Content-Type-Options': 'nosniff'
+				});
+				const deadline = setTimeout(() => response.destroy(), 15_000);
+				try {
+					await new Promise<void>((resolve) => {
+						if (response.destroyed) return resolve();
+						response.once('close', resolve);
+						response.end(image, resolve);
+					});
+				} finally {
+					clearTimeout(deadline);
+				}
+			} finally {
+				active--;
+			}
+			return;
+		}
 		if (request.method !== 'POST')
 			return send(response, 405, { error: 'Use POST' }, { Allow: 'POST' });
 		if (!/^application\/json\s*(;|$)/i.test(request.headers['content-type'] ?? ''))
@@ -156,7 +193,7 @@ export function createBrainServer(
 					error: { code: -32700, message: 'Parse error' }
 				});
 			}
-			const reply = await handle(message);
+			const reply = await screenshotFileScope.run(files, () => handle(message));
 			if (!reply) return send(response, 202);
 			send(response, 200, reply);
 		} finally {
@@ -173,6 +210,7 @@ export function createBrainServer(
 	});
 	server.on('close', () => {
 		clearInterval(sweep);
+		files.clear();
 		if (registerGateway) brainState.gateway = undefined;
 	});
 	return server;
