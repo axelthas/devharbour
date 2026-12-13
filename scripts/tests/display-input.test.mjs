@@ -24,8 +24,10 @@ const CLIENT_SIZES = { 0: 20, 3: 10, 4: 8, 5: 6 };
  * Start a fake RFB server. It sends a bell and clipboard text before each update, so the
  * client must skip them. `messages` records each client message as { type, bytes }.
  */
-async function fakeRfb(t) {
+async function fakeRfb(t, { failFrame = false } = {}) {
 	const messages = [];
+	let reportRelease;
+	const afterFrameRelease = new Promise((resolve) => (reportRelease = resolve));
 	const server = net.createServer((socket) => {
 		let buffer = Buffer.alloc(0);
 		let phase = 'version';
@@ -63,7 +65,12 @@ async function fakeRfb(t) {
 					if (buffer.length < size) return;
 					messages.push({ type, bytes: Buffer.from(buffer.subarray(0, size)) });
 					buffer = buffer.subarray(size);
-					if (type === 3) sendUpdate(socket);
+					if (type === 3) {
+						if (failFrame) socket.write(Buffer.from([255]));
+						else sendUpdate(socket);
+					}
+					if (type === 5 && messages.at(-1).bytes[1] === 0 && messages.some((m) => m.type === 3))
+						reportRelease(messages.at(-1));
 				} else return;
 			}
 		});
@@ -71,7 +78,7 @@ async function fakeRfb(t) {
 	});
 	await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
 	t.after(() => new Promise((resolve) => server.close(resolve)));
-	return { port: server.address().port, messages };
+	return { port: server.address().port, messages, afterFrameRelease };
 }
 
 /** Send a bell, clipboard text, then one raw rectangle where each pixel's red byte is x+10y. */
@@ -248,4 +255,110 @@ test('out-of-display positions and refused authorization send no input', async (
 		(error) => error.reason === refusal
 	);
 	assert.deepEqual(inputOf(messages), []);
+});
+
+for (const [button, mask] of [
+	[undefined, 1],
+	['left', 1],
+	['middle', 2],
+	['right', 4]
+]) {
+	test(`drag uses ${button ?? 'the default'} button for every motion and releases at the endpoint`, () => {
+		const { encodeActions, parseActions } = brain.displayInput;
+		const actions = parseActions([
+			{ type: 'drag', x: 1, y: 1, to_x: 6, to_y: 3, ...(button ? { button } : {}) }
+		]);
+		const { steps } = encodeActions(actions);
+		const pointers = steps.filter((step) => Buffer.isBuffer(step) && step[0] === 5);
+		assert.equal(pointers[0][1], 0);
+		assert.ok(pointers.slice(1, -1).length > 1);
+		assert.ok(pointers.slice(1, -1).every((step) => step[1] === mask));
+		assert.deepEqual([...pointers.at(-1)], [5, 0, 0, 6, 0, 3]);
+	});
+}
+
+test('drag rejects unsupported buttons', () => {
+	assert.throws(
+		() =>
+			brain.displayInput.parseActions([
+				{ type: 'drag', x: 1, y: 1, to_x: 6, to_y: 3, button: 'back' }
+			]),
+		/button/
+	);
+});
+
+for (const [button, mask, failFrame] of [
+	['left', 1, false],
+	['middle', 2, false],
+	['right', 4, false],
+	['right', 4, true]
+]) {
+	test(
+		`final ${button} drag stays held during frame request and releases after ${failFrame ? 'failure' : 'success'}`,
+		{ timeout: 3000 },
+		async (t) => {
+			const { port, messages, afterFrameRelease } = await fakeRfb(t, { failFrame });
+			const { parseActions } = brain.displayInput;
+			const capture = session(port, {
+				input: {
+					actions: parseActions([{ type: 'drag', x: 1, y: 1, to_x: 6, to_y: 3, button }]),
+					captureWhileDragging: true,
+					settleMs: 0,
+					authorize: async () => {}
+				}
+			});
+			if (failFrame) await assert.rejects(capture, /Expected a VNC framebuffer update/);
+			else await capture;
+			const released = await afterFrameRelease;
+			const frameAt = messages.findIndex((m) => m.type === 3);
+			const beforeFrame = messages.slice(0, frameAt).filter((m) => m.type === 5);
+			assert.deepEqual([...beforeFrame.at(-1).bytes], [5, mask, 0, 6, 0, 3]);
+			assert.deepEqual([...released.bytes], [5, 0, 0, 6, 0, 3]);
+		}
+	);
+}
+
+for (const [button, mask, failFrame] of [
+	['left', 1, false],
+	['middle', 2, false],
+	['right', 4, false],
+	['right', 4, true]
+]) {
+	test(
+		`stationary ${button} hold captures before release on ${failFrame ? 'failure' : 'success'}`,
+		{ timeout: 3000 },
+		async (t) => {
+			const { port, messages, afterFrameRelease } = await fakeRfb(t, { failFrame });
+			const capture = session(port, {
+				input: {
+					actions: brain.displayInput.parseActions([{ type: 'hold', x: 6, y: 3, button }]),
+					settleMs: 25,
+					authorize: async () => {}
+				}
+			});
+			if (failFrame) await assert.rejects(capture, /Expected a VNC framebuffer update/);
+			else await capture;
+			const released = await afterFrameRelease;
+			const frameAt = messages.findIndex((m) => m.type === 3);
+			const pointers = messages.slice(0, frameAt).filter((m) => m.type === 5);
+			assert.deepEqual(
+				pointers.map(({ bytes }) => [...bytes]),
+				[
+					[5, 0, 0, 6, 0, 3],
+					[5, mask, 0, 6, 0, 3]
+				]
+			);
+			assert.deepEqual([...released.bytes], [5, 0, 0, 6, 0, 3]);
+		}
+	);
+}
+
+test('hold defaults to left and must be the final action', () => {
+	const { parseActions } = brain.displayInput;
+	const hold = { type: 'hold', x: 1, y: 2 };
+	assert.equal(parseActions([hold])[0].button, 'left');
+	assert.throws(
+		() => parseActions([hold, { type: 'wait', ms: 25 }]),
+		/hold must be the final action/
+	);
 });

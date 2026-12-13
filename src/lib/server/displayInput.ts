@@ -28,9 +28,10 @@ export type ScrollDirection = 'up' | 'down' | 'left' | 'right';
 export type Modifier = 'ctrl' | 'shift' | 'alt' | 'super';
 
 export type DisplayAction =
+	| { type: 'hold'; x: number; y: number; button: PointerButton }
 	| { type: 'move'; x: number; y: number }
 	| { type: 'click'; x: number; y: number; button: PointerButton; count: 1 | 2 }
-	| { type: 'drag'; x: number; y: number; toX: number; toY: number }
+	| { type: 'drag'; x: number; y: number; toX: number; toY: number; button: PointerButton }
 	| { type: 'scroll'; x: number; y: number; direction: ScrollDirection; amount: number }
 	| { type: 'type'; text: string }
 	| { type: 'key'; key: string; keysym: number; modifiers: Modifier[] }
@@ -86,8 +87,9 @@ const NAMED_KEYS: Record<string, number> = {
 };
 const ACTION_KEYS: Record<DisplayAction['type'], string[]> = {
 	move: ['x', 'y'],
+	hold: ['x', 'y', 'button'],
 	click: ['x', 'y', 'button', 'count'],
-	drag: ['x', 'y', 'to_x', 'to_y'],
+	drag: ['x', 'y', 'to_x', 'to_y', 'button'],
 	scroll: ['x', 'y', 'direction', 'amount'],
 	type: ['text'],
 	key: ['key', 'modifiers'],
@@ -161,19 +163,22 @@ function keysymOfKey(key: string, where: string): number {
 function parseAction(value: unknown, index: number): DisplayAction {
 	const object = actionObject(value, index);
 	const where = `actions[${index}]`;
+	const button = () =>
+		choice(object, 'button', where, Object.keys(BUTTONS) as PointerButton[], 'left');
 	const max = INPUT_LIMITS.coordinate;
 	const point = () => ({ x: whole(object, 'x', where, max), y: whole(object, 'y', where, max) });
 	switch (object.type as DisplayAction['type']) {
 		case 'move':
 			return { type: 'move', ...point() };
+		case 'hold':
+			return { type: 'hold', ...point(), button: button() };
 		case 'click': {
 			const count = object.count === undefined ? 1 : object.count;
 			if (count !== 1 && count !== 2) throw new DisplayInputError(`${where}.count must be 1 or 2`);
-			const buttons = Object.keys(BUTTONS) as PointerButton[];
 			return {
 				type: 'click',
 				...point(),
-				button: choice(object, 'button', where, buttons, 'left'),
+				button: button(),
 				count
 			};
 		}
@@ -182,7 +187,8 @@ function parseAction(value: unknown, index: number): DisplayAction {
 				type: 'drag',
 				...point(),
 				toX: whole(object, 'to_x', where, max),
-				toY: whole(object, 'to_y', where, max)
+				toY: whole(object, 'to_y', where, max),
+				button: button()
 			};
 		case 'scroll': {
 			const directions = Object.keys(WHEEL) as ScrollDirection[];
@@ -230,6 +236,8 @@ export function parseActions(value: unknown): DisplayAction[] {
 	if (!Array.isArray(value) || !value.length || value.length > INPUT_LIMITS.actions)
 		throw new DisplayInputError(`actions must list 1 to ${INPUT_LIMITS.actions} actions`);
 	const actions = value.map(parseAction);
+	if (actions.slice(0, -1).some((action) => action.type === 'hold'))
+		throw new DisplayInputError('hold must be the final action');
 	const waited = actions.reduce((sum, action) => sum + (action.type === 'wait' ? action.ms : 0), 0);
 	if (waited > INPUT_LIMITS.totalWaitMs)
 		throw new DisplayInputError(`wait actions can total at most ${INPUT_LIMITS.totalWaitMs} ms`);
@@ -303,11 +311,13 @@ function key(down: boolean, keysym: number): Buffer {
 }
 
 /** Encode actions as RFB client messages and waits. Every press has a matching release. */
-export function encodeActions(actions: DisplayAction[]): EncodedInput {
+export function encodeActions(actions: DisplayAction[], holdFinalDrag = false): EncodedInput {
+	if (holdFinalDrag && actions.at(-1)?.type !== 'drag')
+		throw new DisplayInputError('capture_while_dragging requires a final drag action');
 	const steps: InputStep[] = [];
 	let last: [number, number] | undefined;
 	const tap = (keysym: number) => steps.push(key(true, keysym), key(false, keysym));
-	for (const action of actions) {
+	for (const [index, action] of actions.entries()) {
 		switch (action.type) {
 			case 'move':
 				steps.push(pointer(0, action.x, action.y));
@@ -326,15 +336,23 @@ export function encodeActions(actions: DisplayAction[]): EncodedInput {
 				last = [x, y];
 				break;
 			}
+			case 'hold': {
+				const { x, y, button } = action;
+				steps.push(pointer(0, x, y), pointer(BUTTONS[button], x, y), PRESS_GAP_MS);
+				last = [x, y];
+				break;
+			}
 			case 'drag': {
-				steps.push(pointer(0, action.x, action.y), pointer(1, action.x, action.y), PRESS_GAP_MS);
+				const mask = BUTTONS[action.button];
+				steps.push(pointer(0, action.x, action.y), pointer(mask, action.x, action.y), PRESS_GAP_MS);
 				// Interpolate, so toolkits that need motion events start and follow the drag.
 				for (let step = 1; step <= DRAG_STEPS; step++) {
 					const x = Math.round(action.x + ((action.toX - action.x) * step) / DRAG_STEPS);
 					const y = Math.round(action.y + ((action.toY - action.y) * step) / DRAG_STEPS);
-					steps.push(pointer(1, x, y), DRAG_STEP_MS);
+					steps.push(pointer(mask, x, y), DRAG_STEP_MS);
 				}
-				steps.push(pointer(0, action.toX, action.toY));
+				if (!holdFinalDrag || index !== actions.length - 1)
+					steps.push(pointer(0, action.toX, action.toY));
 				last = [action.toX, action.toY];
 				break;
 			}
@@ -377,7 +395,9 @@ export function summarizeActions(actions: DisplayAction[]): string {
 			case 'click':
 				return `${action.count === 2 ? 'double-' : ''}click ${action.button} ${action.x},${action.y}`;
 			case 'drag':
-				return `drag ${action.x},${action.y} to ${action.toX},${action.toY}`;
+				return `drag ${action.button} ${action.x},${action.y} to ${action.toX},${action.toY}`;
+			case 'hold':
+				return `hold ${action.button} ${action.x},${action.y}`;
 			case 'scroll':
 				return `scroll ${action.direction} ${action.amount} at ${action.x},${action.y}`;
 			case 'type':

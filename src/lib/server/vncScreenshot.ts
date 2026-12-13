@@ -51,6 +51,8 @@ export interface DisplayInputPlan {
 	actions: DisplayAction[];
 	/** Wait after the last action, so the display can redraw. */
 	settleMs: number;
+	/** Keep the final drag button held until the frame is read. */
+	captureWhileDragging?: boolean;
 	/** Rechecks the operator's permission after the handshake and before any input. */
 	authorize: () => Promise<void>;
 }
@@ -210,23 +212,36 @@ async function readFrame({ socket, read, width, height }: Session): Promise<Fram
 	return { width, height, pixels };
 }
 
-/**
- * Send the planned input. Buttons and modifiers are released also when a wait is aborted or
- * a write fails, so the display is not left with a held key or button.
- */
-async function sendInput(session: Session, plan: DisplayInputPlan, signal: AbortSignal) {
-	const { steps, release } = encodeActions(plan.actions);
+/** Flush the release before the caller closes the socket. A closed peer cannot receive it. */
+async function releaseInput(socket: net.Socket, release: Buffer): Promise<void> {
+	if (socket.writable && !socket.destroyed)
+		await new Promise<void>((resolve) => socket.write(release, () => resolve()));
+}
+
+/** Send input and read a frame, releasing held input also when the frame read fails. */
+async function sendInputAndReadFrame(
+	session: Session,
+	plan: DisplayInputPlan,
+	signal: AbortSignal
+) {
+	const { steps, release } = encodeActions(plan.actions, plan.captureWhileDragging);
+	const captureWhilePressed = plan.captureWhileDragging || plan.actions.at(-1)?.type === 'hold';
+	let released = false;
 	try {
 		for (const step of steps) {
+			signal.throwIfAborted();
 			if (typeof step === 'number') await sleep(step, undefined, { signal });
 			else session.socket.write(step);
 		}
-	} catch (cause) {
-		if (session.socket.writable) session.socket.write(release);
-		throw cause;
+		if (!captureWhilePressed) {
+			await releaseInput(session.socket, release);
+			released = true;
+		}
+		await sleep(plan.settleMs, undefined, { signal });
+		return await readFrame(session);
+	} finally {
+		if (!released) await releaseInput(session.socket, release);
 	}
-	session.socket.write(release);
-	await sleep(plan.settleMs, undefined, { signal });
 }
 
 /**
@@ -245,9 +260,10 @@ export async function captureSession(
 		} catch (cause) {
 			throw new CaptureAbort(cause);
 		}
-		await sendInput(session, options.input, options.signal);
 	}
-	const full = await readFrame(session);
+	const full = options.input
+		? await sendInputAndReadFrame(session, options.input, options.signal)
+		: await readFrame(session);
 	const display = { width: session.width, height: session.height };
 	return { frame: options.crop ? cropFrame(full, options.crop) : full, display };
 }
