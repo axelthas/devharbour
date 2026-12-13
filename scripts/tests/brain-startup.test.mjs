@@ -141,7 +141,7 @@ test('production preflight runs before service route changes or public readiness
 	for (const marker of [
 		'await startTailscaleServices(',
 		'ai = startAi(localAiMcp)',
-		'createBrainServer(brain)',
+		'createBrainServer(brain,',
 		'await startBrainFunnel(',
 		'server.listen(PORT'
 	])

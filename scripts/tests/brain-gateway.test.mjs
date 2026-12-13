@@ -377,3 +377,33 @@ test('public screenshot download needs only its link; it is single-use and grant
 	brain.access.revokeGrant(grant.id, 'Test revocation');
 	assert.equal((await fetch(base + revoked.path)).status, 404);
 });
+
+test('recording downloads require bearer authentication and stream the right media type', async (t) => {
+	const directory = await mkdtemp(join(tmpdir(), 'ddash-recording-download-'));
+	const path = join(directory, 'display.mp4');
+	await writeFile(path, 'test video');
+	t.after(() => rm(directory, { recursive: true, force: true }));
+	const id = `r_${'a'.repeat(48)}`;
+	const controller = new AbortController();
+	const original = brain.recordings.DisplayRecordings.prototype.download;
+	brain.recordings.DisplayRecordings.prototype.download = async (key) =>
+		key === id ? { path, size: 10, signal: controller.signal } : undefined;
+	t.after(() => {
+		brain.recordings.DisplayRecordings.prototype.download = original;
+	});
+	const base = await listen(t);
+	const url = `${base}/mcp/recording-files/${id}`;
+	const headers = { Authorization: `Bearer ${TOKEN}` };
+	assert.equal((await fetch(url)).status, 401);
+	assert.equal(
+		(await fetch(url, { headers: { ...headers, Origin: 'https://example.test' } })).status,
+		403
+	);
+	const response = await fetch(url, { headers });
+	assert.equal(response.status, 200);
+	assert.equal(response.headers.get('content-type'), 'video/mp4');
+	assert.equal(response.headers.get('cache-control'), 'no-store');
+	assert.equal(await response.text(), 'test video');
+	controller.abort();
+	assert.equal((await fetch(url, { headers })).status, 404);
+});

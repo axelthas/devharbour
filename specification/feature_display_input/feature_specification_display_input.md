@@ -38,7 +38,7 @@ An operator can let Brain click, scroll and type on the VNC display of one grant
 
 ## Out of scope
 
-Password-protected VNC, clipboard transfer, file transfer, continuous remote control, recording, and input without a screenshot permission.
+Password-protected VNC, clipboard transfer, file transfer, continuous remote control, and input without a screenshot permission. See [display recording](../feature_display_recording/feature_specification_display_recording.md) to capture a video across calls.
 
 ## Verification
 
