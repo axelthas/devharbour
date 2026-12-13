@@ -25,7 +25,7 @@ const MAX_CUT_TEXT = 1_000_000;
 const CAPTURE_MS = 10_000;
 let active = 0;
 
-type Frame = { width: number; height: number; pixels: Buffer };
+export type Frame = { width: number; height: number; pixels: Buffer };
 type Read = (size: number) => Promise<Buffer>;
 type Session = { socket: net.Socket; read: Read; width: number; height: number };
 
@@ -177,17 +177,22 @@ async function nextUpdate(read: Read): Promise<void> {
 }
 
 /** Request one full, non-incremental frame and read its raw rectangles. */
-async function readFrame({ socket, read, width, height }: Session): Promise<Frame> {
+async function readFrame(
+	{ socket, read, width, height }: Session,
+	region: Crop = { x: 0, y: 0, width, height }
+): Promise<Frame> {
 	const request = Buffer.alloc(10);
 	request[0] = 3;
-	request.writeUInt16BE(width, 6);
-	request.writeUInt16BE(height, 8);
+	request.writeUInt16BE(region.x, 2);
+	request.writeUInt16BE(region.y, 4);
+	request.writeUInt16BE(region.width, 6);
+	request.writeUInt16BE(region.height, 8);
 	socket.write(request);
 	await nextUpdate(read);
 	const rectangles = (await read(3)).readUInt16BE(1);
 	if (!rectangles || rectangles > 4096) throw new Error('Invalid VNC rectangle count');
-	const pixels = Buffer.alloc(width * height * 4);
-	let remaining = width * height;
+	const pixels = Buffer.alloc(region.width * region.height * 4);
+	let remaining = region.width * region.height;
 	for (let i = 0; i < rectangles; i++) {
 		const header = await read(12);
 		const x = header.readUInt16BE(0);
@@ -197,19 +202,21 @@ async function readFrame({ socket, read, width, height }: Session): Promise<Fram
 		if (
 			!w ||
 			!h ||
-			x + w > width ||
-			y + h > height ||
+			x < region.x ||
+			x + w > region.x + region.width ||
+			y < region.y ||
+			y + h > region.y + region.height ||
 			w * h > remaining ||
 			header.readInt32BE(8) !== 0
 		)
 			throw new Error('Invalid VNC rectangle');
 		remaining -= w * h;
 		for (let row = 0; row < h; row++) {
-			(await read(w * 4)).copy(pixels, ((y + row) * width + x) * 4);
+			(await read(w * 4)).copy(pixels, ((y - region.y + row) * region.width + x - region.x) * 4);
 		}
 	}
 	if (remaining) throw new Error('VNC returned an incomplete frame');
-	return { width, height, pixels };
+	return { width: region.width, height: region.height, pixels };
 }
 
 /** Flush the release before the caller closes the socket. A closed peer cannot receive it. */
@@ -373,4 +380,33 @@ export async function containerScreenshot(
 	options: { boost?: boolean; quality?: ScreenshotQuality; signal?: AbortSignal } = {}
 ): Promise<Buffer> {
 	return (await captureDisplay(info, options)).image;
+}
+
+/** Open one shared, read-only session and bound each network idle period. */
+export async function openRecordingFrames(
+	info: ContainerInspectInfo,
+	crop: Crop | undefined,
+	signal: AbortSignal
+) {
+	const host = endpoint(info);
+	signal.throwIfAborted();
+	return recordingFrameSession(net.connect({ host, port: VNC_PORT, signal }), crop);
+}
+
+/** Negotiate an already connected recording socket; exported for read-only protocol tests. */
+export async function recordingFrameSession(socket: net.Socket, crop?: Crop) {
+	// The async reader consumes socket errors; this also covers aborts between reads.
+	socket.on('error', () => {});
+	socket.setTimeout(CAPTURE_MS, () => socket.destroy(new Error('VNC recording read timed out')));
+	try {
+		const session = await handshake(socket);
+		checkBounds(session.width, session.height, undefined, crop);
+		const region = crop ?? { x: 0, y: 0, width: session.width, height: session.height };
+		if (region.width < 2 || region.height < 2)
+			throw new DisplayInputError('A recording region must be at least 2 by 2 pixels.');
+		return { read: () => readFrame(session, region), close: () => socket.destroy() };
+	} catch (cause) {
+		socket.destroy();
+		throw cause;
+	}
 }

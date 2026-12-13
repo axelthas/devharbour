@@ -8,6 +8,7 @@
  * it. Without `shell_id`, `execute` starts one process per call, as before.
  */
 import { BRAIN_GRANT_MINUTES, type BrainGrantMinutes } from '../../brainTypes.js';
+import { RECORDING_LIMITS, recordingScope } from './recordings.js';
 import type { BrainExecution, BrainGrant } from './state.js';
 import { GOAL_LIMIT, brainDocker, brainState, recordAudit } from './state.js';
 import {
@@ -199,6 +200,53 @@ export const BRAIN_TOOLS: ToolDefinition[] = [
 		},
 		annotations: { readOnlyHint: false, destructiveHint: true, openWorldHint: false }
 	},
+	{
+		name: 'start_display_recording',
+		title: 'Start recording a granted display',
+		description:
+			'Start a bounded background video recording without sending input. Use a target with screenshot permission. Returns a recording ID. Recording can span other calls and stops at the time limit or when you call stop_display_recording.',
+		inputSchema: {
+			type: 'object',
+			properties: {
+				target_id: id,
+				max_seconds: {
+					type: 'integer',
+					minimum: 1,
+					maximum: RECORDING_LIMITS.seconds,
+					default: RECORDING_LIMITS.defaultSeconds
+				},
+				fps: {
+					type: 'integer',
+					minimum: 1,
+					maximum: RECORDING_LIMITS.fps,
+					default: RECORDING_LIMITS.defaultFps
+				},
+				crop: DISPLAY_PROPERTIES.crop
+			},
+			required: ['target_id'],
+			additionalProperties: false
+		},
+		annotations: { destructiveHint: false, openWorldHint: false }
+	},
+	...([false, true] as const).map((stop) => ({
+		name: stop ? 'stop_display_recording' : 'get_display_recording',
+		title: stop ? 'Stop a display recording' : 'Check a display recording',
+		description: stop
+			? 'Stop capturing and begin finalizing the MP4. Poll get_display_recording until ready or failed.'
+			: 'Check a recording. When ready, the result includes the authenticated path to download the silent MP4.',
+		inputSchema: {
+			type: 'object',
+			properties: { recording_id: id },
+			required: ['recording_id'],
+			additionalProperties: false
+		},
+		annotations: {
+			readOnlyHint: !stop,
+			idempotentHint: true,
+			destructiveHint: false,
+			openWorldHint: false
+		}
+	})),
 	{
 		name: 'open_shell',
 		title: 'Open a persistent shell',
@@ -719,6 +767,55 @@ function deliverCapture(
 	};
 }
 
+/** Start or inspect a recording on the authenticated listener that owns it. */
+async function recordingTool(
+	name: string,
+	input: unknown,
+	describe: (target: string | undefined, detail: string) => void,
+	links: AuditLinks
+): Promise<ToolResult> {
+	const recordings = recordingScope.getStore();
+	if (!recordings)
+		throw new ToolInputError('Display recording requires the authenticated MCP listener.');
+	if (name !== 'start_display_recording') {
+		const args = argumentsOf(input, ['recording_id']);
+		const id = text(args, 'recording_id', true, 64);
+		describe(
+			undefined,
+			name === 'stop_display_recording' ? 'Stop display recording' : 'Check display recording'
+		);
+		return success(await recordings.status(id, name === 'stop_display_recording'));
+	}
+	const args = argumentsOf(input, ['target_id', 'max_seconds', 'fps', 'crop']);
+	const id = text(args, 'target_id', true, 64);
+	const seconds =
+		integer(args, 'max_seconds', RECORDING_LIMITS.seconds) ?? RECORDING_LIMITS.defaultSeconds;
+	const fps = integer(args, 'fps', RECORDING_LIMITS.fps) ?? RECORDING_LIMITS.defaultFps;
+	if (!seconds || !fps) throw new ToolInputError('max_seconds and fps must be at least 1.');
+	const crop = parseCrop(args.crop);
+	const grant = await liveGrant(id);
+	links.grantId = grant.id;
+	describe(grant.containerName, `Record display for up to ${seconds}s at ${fps} fps`);
+	if (!screenshotGrantIsCurrent(grant))
+		throw new BrainAccessError(
+			'The operator did not allow screenshots for this grant or access ended.',
+			403
+		);
+	const info = await brainDocker().getContainer(grant.containerId).inspect();
+	if (
+		info.Id !== grant.containerId ||
+		!info.State.Running ||
+		info.State.StartedAt !== grant.startedAt
+	)
+		throw new BrainAccessError('The container run changed. Ask the operator for a new grant.', 410);
+	return success(
+		recordings.start(grant, info, { seconds, fps, crop }, async () => {
+			if ((await liveGrant(id)) !== grant || !screenshotGrantIsCurrent(grant))
+				throw new BrainAccessError('Display recording access ended.', 410);
+		})
+	);
+}
+
 async function runTool(
 	name: string,
 	input: unknown,
@@ -727,6 +824,8 @@ async function runTool(
 ): Promise<ToolResult> {
 	if (name === 'capture_screenshot' || name === 'interact_display')
 		return displayTool(name === 'interact_display', input, describe, links);
+	if (['start_display_recording', 'get_display_recording', 'stop_display_recording'].includes(name))
+		return recordingTool(name, input, describe, links);
 	if (name === 'list_targets') {
 		argumentsOf(input, []);
 		pruneExpiredGrants();
