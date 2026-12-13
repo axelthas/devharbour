@@ -6,8 +6,8 @@ An operator can let Brain click, scroll and type on the VNC display of one grant
 
 ## Permission
 
-- The access dialog must show **Also allow Brain to click, scroll and type on this display** below the screenshot option for a container with a VNC display. The option starts unchecked. It is available only when the screenshot option is checked. Clearing the screenshot option clears it.
-- The [grant API](../../src/routes/api/brain/grants/+server.ts) must refuse `allowInput: true` without `allowScreenshot: true` with status 400. A grant view reports `allowInput` only together with `allowScreenshot`.
+- When the operator selects **Grant Brain** for a container with a supported display, the regular grant includes screenshots and pointer and keyboard input. The review dialog shows this before approval. There is no separate checkbox.
+- The [grant API](../../src/routes/api/brain/grants/+server.ts) derives display access from live Docker metadata. A container without a supported display receives neither display permission. Automatic web app draft grants do not receive display access.
 - `list_targets` must report `input_allowed: true` only for a grant with both permissions. `interact_display` must refuse a grant without screenshot permission or without input permission.
 - The server must check the grant again after the VNC handshake and before it sends the first input event. If the grant ended, expired or the container run changed, no input is sent. The grant is checked again before the image is returned.
 
@@ -42,4 +42,4 @@ Password-protected VNC, clipboard transfer, file transfer, continuous remote con
 
 - Run [display input tests](../../scripts/tests/display-input.test.mjs). A local fake RFB server records client messages. The tests verify limits, encoding, bounds, crop, authorization before input, and that a refused or out-of-display call sends no input.
 - Run the Brain MCP tests. They verify the permission combinations and `input_allowed` in `list_targets`.
-- On a disposable test display, grant screenshots and input. Click a harmless control, type into a text field, and confirm the returned screenshot shows the result. Revoke the grant and confirm that the next call is refused.
+- On a disposable test display, approve a regular grant and verify that both display capabilities are listed. Click a harmless control, type into a text field, and confirm the returned screenshot shows the result. Revoke the grant and confirm that the next call is refused.

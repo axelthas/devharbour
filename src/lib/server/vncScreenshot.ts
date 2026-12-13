@@ -102,6 +102,17 @@ function endpoint(info: ContainerInspectInfo): string {
 	return address;
 }
 
+/** Derive display permissions for a regular operator grant, without opening a socket. */
+export function displayGrantPermissions(info: ContainerInspectInfo) {
+	try {
+		endpoint(info);
+		return { allowScreenshot: true, allowInput: true } as const;
+	} catch (cause) {
+		if (cause instanceof ScreenshotError) return {};
+		throw cause;
+	}
+}
+
 /** Read exactly the requested number of bytes, including across TCP chunk boundaries. */
 function reader(socket: net.Socket): Read {
 	const chunks = socket[Symbol.asyncIterator]();
