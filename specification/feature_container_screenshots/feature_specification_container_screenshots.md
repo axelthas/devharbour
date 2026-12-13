@@ -25,3 +25,10 @@ Password-protected VNC, noVNC browser screenshots, recording, and interactive re
 ## Verification
 
 Use a disposable test display with known colours. Verify the viewer, download and failure state. Verify that shell-only grants cannot capture and that ending a grant prevents further capture.
+
+## Connector file handoff
+
+- Refresh tool discovery after deploying the update. For the original, call `capture_screenshot` with `quality: "native"` and `delivery: "file"`. The default `delivery: "inline"` still returns MCP image content within the existing size limit.
+- Read `structuredContent.file`: `path`, `filename`, `mimeType`, `sizeBytes`, and `expiresAt`. Resolve the path on the configured MCP origin and accept only `/mcp/screenshot-files/<48 lowercase hex digits>`. Fetch it through the same connection with its existing bearer credential. Do not pass the URL or credential to the browser, follow redirects, or forward credentials to another origin.
+- The listener returns JPEG bytes without an extra resize or encode. The reference is single-use and expires after at most two minutes. The listener rechecks the grant and container run before handing over bytes. The listener never writes the file to disk.
+- The connector must stage the downloaded bytes and attach them to the reply. DevHarbour supplies the file but does not have workspace attachment credentials. Verify by opening the inline image and downloading the original, then checking that a 3840 × 2160 source remains 3840 × 2160.

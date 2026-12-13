@@ -8,7 +8,7 @@ import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, before, test } from 'node:test';
-import { loadBrain } from './brain-harness.mjs';
+import { fakeDocker, loadBrain, runningContainer, target } from './brain-harness.mjs';
 
 const TOKEN = 'a'.repeat(40);
 let brain;
@@ -193,4 +193,74 @@ test('local AI listener enables grant controls without enabling an external endp
 		await local.close();
 	}
 	assert.equal(brain.access.brainStatus().enabled, false);
+});
+
+/** Issue one file through the authenticated request context with a fake Docker target. */
+async function screenshotFixture(t) {
+	const id = '2'.repeat(64);
+	const info = runningContainer(id);
+	brain.state.resetBrainStateForTesting(fakeDocker(new Map([[id, info]])));
+	const grant = brain.access.createGrant(target(id, { allowScreenshot: true }), 60);
+	const bytes = Buffer.alloc(800_000, 123); // Above the inline MCP cap.
+	const base = await listen(t, async ({ id: requestId, expired }) => {
+		const store = brain.screenshotFiles.screenshotFileScope.getStore();
+		const file = store.issue(grant, bytes, expired ? Date.now() - 121_000 : Date.now());
+		return { jsonrpc: '2.0', id: requestId, result: { structuredContent: { file } } };
+	});
+	return { base, bytes, grant, info };
+}
+
+/** Request file metadata via MCP, not through an unauthenticated download. */
+async function issueScreenshot(base, expired = false) {
+	const reply = await post(base, { jsonrpc: '2.0', id: 1, expired });
+	assert.equal(reply.status, 200);
+	return (await reply.json()).result.structuredContent.file;
+}
+
+const fileHeaders = { Authorization: `Bearer ${TOKEN}` };
+
+test('screenshot references are private, listener-scoped and usable only once', async (t) => {
+	const { base, bytes } = await screenshotFixture(t);
+	const peer = await listen(t, async () => null);
+	const file = await issueScreenshot(base);
+	const url = base + file.path;
+	assert.match(file.path, /^\/mcp\/screenshot-files\/[0-9a-f]{48}$/);
+	assert.equal(file.sizeBytes, bytes.length);
+	assert.equal((await fetch(url)).status, 401);
+	assert.equal((await fetch(url, { headers: { Authorization: 'Bearer wrong' } })).status, 401);
+	assert.equal(
+		(await fetch(url, { headers: { ...fileHeaders, Origin: 'https://example.test' } })).status,
+		403
+	);
+	assert.equal((await fetch(peer + file.path, { headers: fileHeaders })).status, 404);
+	const results = await Promise.all([
+		fetch(url, { headers: fileHeaders }),
+		fetch(url, { headers: fileHeaders })
+	]);
+	assert.deepEqual(results.map((response) => response.status).sort(), [200, 404]);
+	const image = results.find((response) => response.ok);
+	assert.equal(image.headers.get('content-type'), file.mimeType);
+	assert.equal(image.headers.get('cache-control'), 'no-store');
+	assert.match(image.headers.get('content-disposition'), /container-screenshot\.jpg/);
+	assert.deepEqual(Buffer.from(await image.arrayBuffer()), bytes);
+});
+
+test('expired screenshot references and restarted or revoked grants cannot release bytes', async (t) => {
+	const { base, grant, info } = await screenshotFixture(t);
+	const checkDenied = async (file) => {
+		const response = await fetch(base + file.path, { headers: fileHeaders });
+		assert.equal(response.status, 404);
+		assert.deepEqual(await response.json(), { error: 'Screenshot unavailable' });
+	};
+	await checkDenied(await issueScreenshot(base, true));
+	const restarted = await issueScreenshot(base);
+	info.State.StartedAt = 'changed';
+	await checkDenied(restarted);
+	assert.equal(brain.state.brainState.grants.has(grant.id), false);
+	info.State.StartedAt = grant.startedAt;
+	const next = brain.access.createGrant(target(grant.containerId, { allowScreenshot: true }), 60);
+	const files = new brain.screenshotFiles.ScreenshotFiles();
+	const revoked = files.issue(next, Buffer.from('private'));
+	brain.access.revokeGrant(next.id, 'Test revocation');
+	assert.equal(await files.redeem(revoked.path.split('/').at(-1)), undefined);
 });
