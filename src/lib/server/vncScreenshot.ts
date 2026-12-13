@@ -1,6 +1,9 @@
 /** Read one shared, view-only RFB 3.8 framebuffer and encode it as a JPEG. */
 import net from 'node:net';
 import type { ContainerInspectInfo } from 'dockerode';
+import type { ScreenshotQuality } from '../screenshotQuality.js';
+
+const PRESETS = { compact: [960, 65], balanced: [1920, 85], native: [Infinity, 96] } as const;
 
 export const VNC_PORT = 5904;
 const MAX_PIXELS = 9_000_000;
@@ -173,7 +176,7 @@ function scaleFrame(frame: Frame, maxWidth: number, boost: boolean): Frame {
 /** Capture only the declared display on an already authorized container. Keep no screenshot on disk. */
 export async function containerScreenshot(
 	info: ContainerInspectInfo,
-	options: { boost?: boolean; compact?: boolean; signal?: AbortSignal } = {}
+	options: { boost?: boolean; quality?: ScreenshotQuality; signal?: AbortSignal } = {}
 ) {
 	const host = endpoint(info);
 	if (active >= MAX_ACTIVE)
@@ -182,10 +185,14 @@ export async function containerScreenshot(
 	try {
 		const frame = await capture(host, options.signal);
 		const { default: jpeg } = await import('jpeg-js');
-		const scaled = scaleFrame(frame, options.compact ? 960 : 1920, options.boost ?? false);
+		const [maxEdge, jpegQuality] = PRESETS[options.quality ?? 'balanced'];
+		const scaled =
+			maxEdge === Infinity && !options.boost
+				? frame
+				: scaleFrame(frame, maxEdge, options.boost ?? false);
 		return jpeg.encode(
 			{ data: scaled.pixels, width: scaled.width, height: scaled.height },
-			options.compact ? 65 : 85
+			jpegQuality
 		).data;
 	} catch {
 		throw new ScreenshotError(

@@ -6,13 +6,15 @@ A DevHarbour operator can capture one view-only image of a running development o
 
 ## Behavior
 
-- The dashboard must show **Screenshot** on supported running container rows when Docker reports TCP port 5904. This includes an exposed but unpublished port.
-- **Screenshot** must open a viewer and request one frame. The operator can recapture, brighten or download the image. If capture fails, the viewer must show an error and offer a retry.
+- The dashboard must show **Screenshot** on supported running container rows when Docker reports TCP port 5904. This includes an exposed but unpublished port. A matching devcontainer also shows the action in Local Workspaces.
+- **Screenshot** must open a viewer and request one frame. The operator can change quality, recapture, brighten or download the image. The viewer must show image dimensions and offer an actual-size view. If capture fails, the viewer must show an error and offer a retry.
 - Brain must receive a screenshot only if the operator opted in when granting access to that container. The option starts unchecked. The grant must still cover the same container run when the image is returned.
 
 ## Interfaces and constraints
 
 - The [operator endpoint](../../src/routes/api/containers/%5Bid%5D/screenshot/+server.ts) requires an authenticated same-origin POST. The [Brain tool](../../src/lib/server/brain/tools.ts) accepts a grant ID, not an address or port, and returns a JPEG image result.
+- **Compact** limits the longest edge to 960 pixels (JPEG quality 65). **Balanced** limits it to 1920 pixels (quality 85, dashboard default). **Full resolution** preserves the source dimensions (quality 96, API value `native`). The existing framebuffer size limit still applies.
+- Brain defaults to `compact`. If the selected image exceeds the MCP size limit, the tool must report the limit without silently reducing quality. Use the dashboard download for larger images.
 - The server uses the target's Docker IPv4 endpoint and fixed TCP port 5904. The VNC server must support RFB 3.8 and offer security type None. DevHarbour does not publish or open any ports as part of capture.
 - Capture uses a shared session and sends no keyboard, pointer or clipboard events. DevHarbour does not persist the image. Brain's image result can be retained by the MCP client.
 

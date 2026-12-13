@@ -3,6 +3,7 @@
 	import { Camera, Download, RefreshCw, X } from 'lucide-svelte';
 	import { onDestroy } from 'svelte';
 	import type { ContainerData } from '$lib/types';
+	import type { ScreenshotQuality } from '$lib/screenshotQuality';
 
 	interface Props {
 		container: ContainerData;
@@ -13,6 +14,9 @@
 	let busy = $state(false);
 	let failure = $state('');
 	let brighten = $state(false);
+	let quality = $state<ScreenshotQuality>('balanced');
+	let dimensions = $state('');
+	let actualSize = $state(false);
 	let pending: AbortController | undefined;
 	const uid = $props.id();
 	const name = $derived(container.composeService ?? container.projectName);
@@ -25,12 +29,13 @@
 		pending = undefined;
 		if (image) URL.revokeObjectURL(image);
 		image = '';
+		dimensions = '';
 		busy = false;
 		failure = '';
 	}
 	onDestroy(clear);
 
-	/** Request one fresh image with the selected brightness. */
+	/** Request one fresh image with the selected quality and brightness. */
 	async function capture() {
 		clear();
 		const attempt = new AbortController();
@@ -38,7 +43,9 @@
 		busy = true;
 		try {
 			const path = resolve('/api/containers/[id]/screenshot', { id: container.id });
-			const response = await fetch(`${path}${brighten ? '?boost=1' : ''}`, {
+			const query = new URLSearchParams({ quality });
+			if (brighten) query.set('boost', '1');
+			const response = await fetch(`${path}?${query}`, {
 				method: 'POST',
 				signal: attempt.signal
 			});
@@ -64,6 +71,7 @@
 	/** Open the modal without activating the surrounding row. */
 	function open(event: MouseEvent) {
 		event.stopPropagation();
+		actualSize = false;
 		dialog.showModal();
 		void capture();
 	}
@@ -89,7 +97,9 @@
 	<header class="flex items-start justify-between gap-4 px-5 py-4">
 		<div class="min-w-0">
 			<h2 id={`${uid}-title`} class="text-lg font-bold">Container screenshot</h2>
-			<p class="truncate text-sm opacity-75">{name} · View only</p>
+			<p class="truncate text-sm opacity-75">
+				{name} · View only{dimensions ? ` · ${dimensions}` : ''}
+			</p>
 		</div>
 		<button
 			type="button"
@@ -98,17 +108,37 @@
 			onclick={() => dialog.close()}><X size={18} /></button
 		>
 	</header>
-	<div class="grid min-h-40 place-items-center bg-[#242933] text-[#eceff4]">
+	<div
+		class="grid max-h-[68dvh] min-h-40 overflow-auto bg-[#242933] text-[#eceff4]"
+		class:place-items-center={!actualSize || !image}
+	>
 		{#if busy}<p class="p-5 text-sm" role="status">Capturing display…</p>
 		{:else if failure}<p class="p-5 text-center text-sm text-[#ebcb8b]" role="alert">{failure}</p>
 		{:else if image}<img
 				src={image}
 				alt={`Screenshot of ${name}`}
-				class="max-h-[68dvh] w-full object-contain"
+				class={actualSize ? 'max-w-none' : 'max-h-[68dvh] w-full object-contain'}
+				onload={({ currentTarget }) => {
+					if (currentTarget instanceof HTMLImageElement)
+						dimensions = `${currentTarget.naturalWidth} × ${currentTarget.naturalHeight}`;
+				}}
 			/>
 		{/if}
 	</div>
 	<footer class="flex flex-wrap items-center gap-2 px-4 py-3">
+		<label class="flex items-center gap-2 px-1 text-sm">
+			Quality
+			<select
+				bind:value={quality}
+				disabled={busy}
+				onchange={() => void capture()}
+				class="rounded-md border border-[#d8dee9] px-2 py-1 dark:border-[#4c566a] dark:bg-[#3b4252]"
+			>
+				<option value="compact">Compact</option>
+				<option value="balanced">Balanced</option>
+				<option value="native">Full resolution</option>
+			</select>
+		</label>
 		<label class="mr-auto flex items-center gap-2 px-1 text-sm">
 			<input
 				type="checkbox"
@@ -120,7 +150,14 @@
 		<button type="button" class={control} disabled={busy} onclick={() => void capture()}
 			><RefreshCw size={15} /> Capture again</button
 		>
-		{#if image}<a class={control} href={image} download={`${name}-screenshot.jpg`}
+		{#if image}
+			<button
+				type="button"
+				class={control}
+				aria-pressed={actualSize}
+				onclick={() => (actualSize = !actualSize)}>Actual size</button
+			>
+			<a class={control} href={image} download={`${name}-screenshot.jpg`}
 				><Download size={15} /> Download</a
 			>{/if}
 	</footer>
