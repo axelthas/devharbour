@@ -100,6 +100,50 @@ test('tool failures become tool errors, and unexpected failures stay internal', 
 	assert.match(input.result.content[0].text, /Unknown arguments: extra/);
 });
 
+test('regular operator grant derives both permissions from eligible Docker metadata', async () => {
+	const id = '7'.repeat(64);
+	const base = runningContainer(id);
+	const display = {
+		...base,
+		Config: { ...base.Config, ExposedPorts: { '5904/tcp': {} } },
+		NetworkSettings: { Networks: { bridge: { IPAddress: '172.20.0.2' } } }
+	};
+	const permissions = brain.vnc.displayGrantPermissions;
+	assert.deepEqual(permissions(base), {});
+	assert.deepEqual(permissions({ ...display, HostConfig: { NetworkMode: 'host' } }), {});
+	assert.deepEqual(
+		permissions({
+			...display,
+			Config: { ...display.Config, Labels: { 'devharbour.artifact.role': 'draft' } }
+		}),
+		{}
+	);
+	assert.deepEqual(permissions({ ...display, NetworkSettings: {} }), {});
+	brain.state.resetBrainStateForTesting(fakeDocker(new Map([[id, display]])));
+	const grant = brain.access.createGrant(
+		{
+			containerId: id,
+			containerName: 'sample-display',
+			kind: 'service',
+			startedAt: display.State.StartedAt,
+			user: 'node',
+			userSource: 'container',
+			exposure: [],
+			...permissions(display)
+		},
+		60
+	);
+	try {
+		const listed = await brain.tools.callTool('list_targets', {});
+		const [target] = listed.structuredContent.targets;
+		assert.equal(target.target_id, grant.id);
+		assert.equal(target.screenshot_allowed, true);
+		assert.equal(target.input_allowed, true);
+	} finally {
+		brain.access.revokeGrant(grant.id, 'Test cleanup');
+	}
+});
+
 test('display input requires its own permission on top of screenshots', async () => {
 	const ids = ['4', '5', '6'].map((digit) => digit.repeat(64));
 	const infos = new Map(ids.map((id) => [id, runningContainer(id)]));

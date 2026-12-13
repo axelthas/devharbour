@@ -8,7 +8,7 @@ A DevHarbour operator can capture one view-only image of a running development o
 
 - The dashboard must show **Screenshot** on supported running container rows when Docker reports TCP port 5904. This includes an exposed but unpublished port. A matching devcontainer also shows the action in Local Workspaces.
 - **Screenshot** must open a viewer and request one frame. The operator can change quality, recapture, brighten or download the image. The viewer must show image dimensions and offer an actual-size view. If capture fails, the viewer must show an error and offer a retry.
-- Brain must receive a screenshot only if the operator opted in when granting access to that container. The option starts unchecked. The grant must still cover the same container run when the image is returned.
+- A regular operator grant includes screenshots when the container has a supported display. The grant dialog shows this before approval. The grant must still cover the same container run when the image is returned.
 
 ## Interfaces and constraints
 
@@ -21,7 +21,7 @@ A DevHarbour operator can capture one view-only image of a running development o
 
 ## Out of scope
 
-Password-protected VNC, noVNC browser screenshots, and recording. Pointer and key input is a separate permission: see [display input](../feature_display_input/feature_specification_display_input.md).
+Password-protected VNC, noVNC browser screenshots, and recording. For pointer and key input, see [display input](../feature_display_input/feature_specification_display_input.md).
 
 ## Verification
 

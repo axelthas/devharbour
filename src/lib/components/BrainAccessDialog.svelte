@@ -14,7 +14,7 @@
 
 	interface Props {
 		access: BrainAccess;
-		container: Pick<ContainerData, 'id' | 'projectName' | 'hasVnc'>;
+		container: Pick<ContainerData, 'id' | 'projectName'>;
 		/** Present when Brain already has access: the dialog shows it and offers revocation */
 		grant?: BrainGrantView;
 		onClose: () => void;
@@ -36,8 +36,6 @@
 	let failure = $state('');
 	let minutes = $state<BrainGrantMinutes>(60);
 	let acceptRisks = $state(false);
-	let allowScreenshot = $state(false);
-	let allowInput = $state(false);
 
 	const shown = $derived<BrainTargetPreview | BrainGrantView | null>(grant ?? preview);
 	const needsAcceptance = $derived(
@@ -77,10 +75,7 @@
 				containerId: container.id,
 				startedAt: preview.startedAt,
 				minutes,
-				acceptRisks,
-				allowScreenshot: container.hasVnc === true && allowScreenshot,
-				// Input is only possible together with screenshots.
-				allowInput: container.hasVnc === true && allowScreenshot && allowInput
+				acceptRisks
 			});
 			dialog?.close();
 		} catch (cause) {
@@ -123,7 +118,7 @@
 	>
 		<h2 id={`${uid}-title`} class="flex items-center gap-2 text-base font-bold">
 			<BrainCircuit size={18} class="text-[#b48ead]" />
-			{grant ? 'Brain has shell access' : 'Grant Brain shell access'}
+			{grant ? 'Brain has access' : 'Grant Brain access'}
 		</h2>
 		<button
 			type="button"
@@ -211,41 +206,14 @@
 			{#if grant?.allowScreenshot}
 				<p class="text-xs">
 					{grant.allowInput
-						? 'Display screenshots and display input are allowed for this grant.'
-						: 'Display screenshots are allowed for this grant.'}
+						? 'This grant includes display screenshots, clicks, scrolling and typing.'
+						: 'This grant includes display screenshots.'}
 				</p>
-			{:else if !grant && container.hasVnc}
-				<div class="space-y-2">
-					<label class="flex items-start gap-2 text-xs font-medium">
-						<input
-							type="checkbox"
-							bind:checked={allowScreenshot}
-							onchange={() => {
-								if (!allowScreenshot) allowInput = false;
-							}}
-							class="rounded"
-						/>
-						Allow Brain to capture and see screenshots of this container’s display.
-					</label>
-					<label
-						class="flex items-start gap-2 pl-5 text-xs font-medium {allowScreenshot
-							? ''
-							: 'opacity-50'}"
-					>
-						<input
-							type="checkbox"
-							bind:checked={allowInput}
-							disabled={!allowScreenshot}
-							class="rounded"
-						/>
-						<span>
-							Also allow Brain to click, scroll and type on this display.
-							<span class="block font-normal text-[#4c566a] dark:text-[#d8dee9]/70">
-								Brain can then operate every application that the display shows.
-							</span>
-						</span>
-					</label>
-				</div>
+			{:else if !grant && preview?.displayAccess}
+				<p class="text-xs">
+					This grant includes display screenshots, clicks, scrolling and typing. Brain can operate
+					any application on this display.
+				</p>
 			{/if}
 			{#if !grant}
 				<fieldset>

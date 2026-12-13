@@ -9,6 +9,7 @@ import { resolveContainerWorkspaceFolder } from '$lib/server/workspaces';
 import type { BrainTargetPreview } from '$lib/brainTypes';
 import { BrainAccessError, type BrainGrantTarget } from './access.js';
 import { analyzeExposure } from './exposure.js';
+import { displayGrantPermissions } from '../vncScreenshot.js';
 
 const CONTAINER_ID = /^[a-f0-9]{12,64}$/;
 
@@ -63,7 +64,8 @@ export async function inspectBrainTarget(id: string): Promise<InspectedTarget> {
 		composeProject: labels['com.docker.compose.project'] || undefined,
 		composeService: labels['com.docker.compose.service'] || undefined,
 		localFolder,
-		exposure: analyzeExposure(info, user)
+		exposure: analyzeExposure(info, user),
+		...displayGrantPermissions(info)
 	};
 	return { target, preview: previewOf(target) };
 }
@@ -81,6 +83,7 @@ function previewOf(target: BrainGrantTarget): BrainTargetPreview {
 		composeProject: target.composeProject,
 		composeService: target.composeService,
 		localFolder: target.localFolder,
-		exposure: target.exposure
+		exposure: target.exposure,
+		...(target.allowScreenshot && target.allowInput ? { displayAccess: true } : {})
 	};
 }
