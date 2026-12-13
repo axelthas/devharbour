@@ -146,13 +146,13 @@ export const BRAIN_TOOLS: ToolDefinition[] = [
 					type: 'array',
 					minItems: 1,
 					maxItems: INPUT_LIMITS.actions,
-					description: `Up to ${INPUT_LIMITS.actions} actions. type sends at most ${INPUT_LIMITS.textLength} characters; newline is Return and tab is Tab. key accepts one character or ${KEY_NAMES.join(', ')}. wait actions total at most ${INPUT_LIMITS.totalWaitMs} ms.`,
+					description: `Up to ${INPUT_LIMITS.actions} actions. hold must be last: it presses the selected button without moving, captures while held, then releases. type sends at most ${INPUT_LIMITS.textLength} characters; newline is Return and tab is Tab. key accepts one character or ${KEY_NAMES.join(', ')}. wait actions total at most ${INPUT_LIMITS.totalWaitMs} ms.`,
 					items: {
 						type: 'object',
 						properties: {
 							type: {
 								type: 'string',
-								enum: ['move', 'click', 'drag', 'scroll', 'type', 'key', 'wait']
+								enum: ['move', 'click', 'hold', 'drag', 'scroll', 'type', 'key', 'wait']
 							},
 							x: pixel,
 							y: pixel,
@@ -179,12 +179,18 @@ export const BRAIN_TOOLS: ToolDefinition[] = [
 						additionalProperties: false
 					}
 				},
+				capture_while_dragging: {
+					type: 'boolean',
+					description:
+						'Capture at the endpoint of the final drag before releasing the selected mouse button. Requires the last action to be a drag.'
+				},
 				settle_ms: {
 					type: 'integer',
 					minimum: 0,
 					maximum: INPUT_LIMITS.settleMs,
 					default: DEFAULT_SETTLE_MS,
-					description: 'Wait after the last action before the capture'
+					description:
+						'Wait before capture. For hold or capture_while_dragging, the button stays down during this wait.'
 				},
 				...DISPLAY_PROPERTIES
 			},
@@ -583,7 +589,9 @@ async function displayTool(
 ): Promise<ToolResult> {
 	const args = argumentsOf(
 		input,
-		interact ? [...DISPLAY_ARGUMENTS, 'actions', 'settle_ms'] : DISPLAY_ARGUMENTS
+		interact
+			? [...DISPLAY_ARGUMENTS, 'actions', 'settle_ms', 'capture_while_dragging']
+			: DISPLAY_ARGUMENTS
 	);
 	const origin = screenshotDashboardOrigin();
 	const publicShare = publicScreenshotScope.getStore();
@@ -599,6 +607,9 @@ async function displayTool(
 	const boost = flag(args, 'brighten');
 	const crop = parseCrop(args.crop);
 	const actions = interact ? parseActions(args.actions) : undefined;
+	const captureWhileDragging = flag(args, 'capture_while_dragging');
+	if (captureWhileDragging && actions?.at(-1)?.type !== 'drag')
+		throw new ToolInputError('capture_while_dragging requires a final drag action');
 	const settleMs = integer(args, 'settle_ms', INPUT_LIMITS.settleMs) ?? DEFAULT_SETTLE_MS;
 	const grant = await liveGrant(targetId);
 	links.grantId = grant.id;
@@ -629,6 +640,7 @@ async function displayTool(
 		input: actions && {
 			actions,
 			settleMs,
+			captureWhileDragging,
 			authorize: async () => {
 				const current = await liveGrant(targetId);
 				if (current !== grant || !current.allowInput || !screenshotGrantIsCurrent(current))

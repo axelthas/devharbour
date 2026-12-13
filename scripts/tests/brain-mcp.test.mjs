@@ -205,6 +205,19 @@ test('display input requires its own permission on top of screenshots', async ()
 	}
 });
 
+test('capture during drag is refused before target lookup unless the last action is a drag', async () => {
+	const reply = await brain.tools.callTool('interact_display', {
+		target_id: 'missing',
+		actions: [
+			{ type: 'drag', x: 0, y: 0, to_x: 2, to_y: 2 },
+			{ type: 'wait', ms: 1 }
+		],
+		capture_while_dragging: true
+	});
+	assert.equal(reply.isError, true);
+	assert.match(reply.content[0].text, /requires a final drag action/);
+});
+
 test('screenshots require explicit permission for the current container run', async () => {
 	const id = '1'.repeat(64);
 	const info = runningContainer(id);

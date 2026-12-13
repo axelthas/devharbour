@@ -17,12 +17,14 @@ An operator can let Brain click, scroll and type on the VNC display of one grant
 - An action is one of:
   - `move` with `x`, `y`.
   - `click` with `x`, `y`, optional `button` (`left`, `middle`, `right`) and `count` (1 or 2).
-  - `drag` with `x`, `y`, `to_x`, `to_y`, using the left button.
+  - `hold` with `x`, `y`, and optional `button` (`left`, `middle`, or `right`; defaults to `left`). Use it as the final action. The server presses without moving, waits for `settle_ms`, captures while held, then releases even if the frame read fails and the connection is still open. Do not set `capture_while_dragging` for a `hold`.
+  - `drag` with `x`, `y`, `to_x`, `to_y`, and optional `button` (`left`, `middle`, or `right`; defaults to `left`).
   - `scroll` with `x`, `y`, `direction` (`up`, `down`, `left`, `right`) and `amount` (1 to 20).
   - `type` with `text` of 1 to 200 characters. Newline sends Return and tab sends Tab. Other control characters are refused.
   - `key` with one character or a named key (Return, Escape, Tab, BackSpace, Delete, Insert, Home, End, page keys, arrow keys, Space, F1 to F12), and optional `modifiers` (`ctrl`, `shift`, `alt`, `super`).
   - `wait` with `ms` of at most 2000.
 - A call contains 1 to 20 actions, and its `wait` actions total at most 5000 ms. `settle_ms` (0 to 3000, default 500) is the wait after the last action and before the capture.
+- `capture_while_dragging: true` requires a final `drag` action. The server holds the selected button at the endpoint during `settle_ms` and frame capture. It releases the button after the frame read, including when the read fails. With the option off, the server releases it before capture.
 - Coordinates are full display pixels. The server refuses a position or crop outside the display before it sends any input. Both display tools report `display`, `region` and `image_size`, so Brain can convert image pixels to display pixels.
 - `crop` (`x`, `y`, `width`, `height`) captures one region of the display. The quality preset applies to the region, so a small region keeps full detail at a small size.
 
