@@ -201,6 +201,7 @@ export function grantView(grant: BrainGrant): BrainGrantView {
 	return {
 		id: grant.id,
 		...(grant.allowScreenshot ? { allowScreenshot: true } : {}),
+		...(grant.allowScreenshot && grant.allowInput ? { allowInput: true } : {}),
 		intent: grant.intent,
 		...(grant.timeRequest?.status === 'pending'
 			? { timeRequest: { ...grant.timeRequest, at: new Date(grant.timeRequest.at).toISOString() } }

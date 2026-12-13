@@ -31,6 +31,7 @@ test('the tool set is fixed and offers no grant, Docker or host tools', async ()
 		[
 			'list_targets',
 			'capture_screenshot',
+			'interact_display',
 			'open_shell',
 			'execute',
 			'read_output',
@@ -97,6 +98,67 @@ test('tool failures become tool errors, and unexpected failures stay internal', 
 	);
 	assert.equal(input.result.isError, true);
 	assert.match(input.result.content[0].text, /Unknown arguments: extra/);
+});
+
+test('display input requires its own permission on top of screenshots', async () => {
+	const ids = ['4', '5', '6'].map((digit) => digit.repeat(64));
+	const infos = new Map(ids.map((id) => [id, runningContainer(id)]));
+	brain.state.resetBrainStateForTesting(fakeDocker(infos));
+	/** A display service grant with the given permissions. */
+	const display = (id, permissions) =>
+		brain.access.createGrant(
+			{
+				containerId: id,
+				containerName: 'sample-display',
+				kind: 'service',
+				startedAt: infos.get(id).State.StartedAt,
+				user: 'node',
+				userSource: 'container',
+				exposure: [],
+				...permissions
+			},
+			60
+		);
+	const viewOnly = display(ids[0], { allowScreenshot: true });
+	const inputOnly = display(ids[1], { allowInput: true });
+	const both = display(ids[2], { allowScreenshot: true, allowInput: true });
+	const actions = [{ type: 'click', x: 1, y: 1 }];
+	try {
+		assert.equal(brain.access.grantView(inputOnly).allowInput, undefined);
+		assert.equal(brain.access.grantView(both).allowInput, true);
+		const listed = await brain.tools.callTool('list_targets', {});
+		const flags = Object.fromEntries(
+			listed.structuredContent.targets.map((t) => [t.target_id, t.input_allowed === true])
+		);
+		assert.deepEqual(flags, { [viewOnly.id]: false, [inputOnly.id]: false, [both.id]: true });
+		const refused = await brain.tools.callTool('interact_display', {
+			target_id: viewOnly.id,
+			actions
+		});
+		assert.equal(refused.isError, true);
+		assert.match(refused.content[0].text, /did not allow display input/);
+		const noScreenshot = await brain.tools.callTool('interact_display', {
+			target_id: inputOnly.id,
+			actions
+		});
+		assert.match(noScreenshot.content[0].text, /did not allow screenshots/);
+		const invalid = await brain.tools.callTool('interact_display', {
+			target_id: both.id,
+			actions: [{ type: 'click', x: -1, y: 0 }]
+		});
+		assert.match(invalid.content[0].text, /x must be an integer/);
+		const unknown = await brain.tools.callTool('capture_screenshot', {
+			target_id: both.id,
+			actions
+		});
+		assert.match(unknown.content[0].text, /Unknown arguments: actions/);
+		brain.access.revokeGrant(both.id, 'Test revocation');
+		const ended = await brain.tools.callTool('interact_display', { target_id: both.id, actions });
+		assert.match(ended.content[0].text, /Unknown or expired/);
+	} finally {
+		for (const grant of [viewOnly, inputOnly, both])
+			brain.access.revokeGrant(grant.id, 'Test cleanup');
+	}
 });
 
 test('screenshots require explicit permission for the current container run', async () => {
