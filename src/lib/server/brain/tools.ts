@@ -11,6 +11,7 @@ import { BRAIN_GRANT_MINUTES, type BrainGrantMinutes } from '../../brainTypes.js
 import type { BrainExecution, BrainGrant } from './state.js';
 import { GOAL_LIMIT, brainDocker, brainState, recordAudit } from './state.js';
 import { containerScreenshot, ScreenshotError } from '../vncScreenshot.js';
+import { isScreenshotQuality, SCREENSHOT_QUALITIES } from '../../screenshotQuality.js';
 import {
 	BrainAccessError,
 	grantView,
@@ -83,7 +84,17 @@ export const BRAIN_TOOLS: ToolDefinition[] = [
 			'Return a view-only JPEG of the granted container display. Requires a target_id from list_targets with screenshot_allowed true. No input goes to the display.',
 		inputSchema: {
 			type: 'object',
-			properties: { target_id: id, brighten: { type: 'boolean' } },
+			properties: {
+				target_id: id,
+				brighten: { type: 'boolean' },
+				quality: {
+					type: 'string',
+					enum: SCREENSHOT_QUALITIES,
+					default: 'compact',
+					description:
+						'Image quality. Use balanced or native for fine detail. Large images may exceed the MCP size limit.'
+				}
+			},
 			required: ['target_id'],
 			additionalProperties: false
 		},
@@ -456,7 +467,10 @@ async function runTool(
 	links: AuditLinks
 ): Promise<ToolResult> {
 	if (name === 'capture_screenshot') {
-		const args = argumentsOf(input, ['target_id', 'brighten']);
+		const args = argumentsOf(input, ['target_id', 'brighten', 'quality']);
+		const quality = args.quality === undefined ? 'compact' : args.quality;
+		if (!isScreenshotQuality(quality))
+			throw new ToolInputError('quality must be compact, balanced, or native');
 		const targetId = text(args, 'target_id', true, 64);
 		const boost = flag(args, 'brighten');
 		const grant = await liveGrant(targetId);
@@ -470,10 +484,13 @@ async function runTool(
 				'The container run changed. Ask the operator for a new grant.',
 				410
 			);
-		const image = await containerScreenshot(info, { boost, compact: true });
+		const image = await containerScreenshot(info, { boost, quality });
 		await liveGrant(targetId); // Do not release an image if the grant ended during capture.
 		if (image.length > 750_000)
-			throw new ScreenshotError('Screenshot exceeds the MCP image size limit.', 502);
+			throw new ScreenshotError(
+				'Screenshot exceeds the MCP image size limit. Choose a lower quality or download the full image from the dashboard.',
+				502
+			);
 		return { content: [{ type: 'image', data: image.toString('base64'), mimeType: 'image/jpeg' }] };
 	}
 	if (name === 'list_targets') {

@@ -34,6 +34,7 @@
 	import BootstrapStatus from './BootstrapStatus.svelte';
 	import LogViewer from './LogViewer.svelte';
 	import ServiceButton from './ServiceButton.svelte';
+	import ContainerScreenshot from './ContainerScreenshot.svelte';
 	import SandboxServicesMenu from './SandboxServicesMenu.svelte';
 	import type { ServiceAccess, ServicePortPolicy } from '$lib/types';
 	import OpenWithMenu from './OpenWithMenu.svelte';
@@ -750,6 +751,9 @@
 
 									<!-- Action column: devcontainer actions, then Open with pinned to the right edge -->
 									<div class="ml-auto flex shrink-0 items-center justify-end gap-2">
+										{#if matchedContainer?.hasVnc && matchedContainer.state === 'running'}
+											<ContainerScreenshot container={matchedContainer} />
+										{/if}
 										{#if repo.composeFiles?.length}
 											<!-- Compose sandbox controls; no devcontainer is required -->
 											<button
