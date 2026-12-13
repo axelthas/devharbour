@@ -264,3 +264,34 @@ test('expired screenshot references and restarted or revoked grants cannot relea
 	brain.access.revokeGrant(next.id, 'Test revocation');
 	assert.equal(await files.redeem(revoked.path.split('/').at(-1)), undefined);
 });
+
+test('dashboard screenshot links allow repeat views only while their grant is current', async () => {
+	const { screenshotDashboardOrigin, screenshotViews } = brain.screenshotFiles;
+	assert.equal(
+		screenshotDashboardOrigin('https://dashboard.example:8443/'),
+		'https://dashboard.example:8443'
+	);
+	assert.equal(screenshotDashboardOrigin('https://dashboard.example/mcp'), undefined);
+	assert.equal(screenshotDashboardOrigin('https://user:secret@dashboard.example'), undefined);
+	const id = '3'.repeat(64);
+	const info = runningContainer(id);
+	brain.state.resetBrainStateForTesting(fakeDocker(new Map([[id, info]])));
+	const grant = brain.access.createGrant(target(id, { allowScreenshot: true }), 60);
+	const bytes = Buffer.from('screenshot fixture');
+	try {
+		const { path } = screenshotViews.issue(grant, bytes);
+		assert.match(path, /^\/screenshots\/[a-f0-9]{48}$/);
+		const ref = path.split('/').at(-1);
+		assert.deepEqual(await screenshotViews.redeem(ref), bytes);
+		assert.deepEqual(await screenshotViews.redeem(ref), bytes);
+		const expired = screenshotViews
+			.issue(grant, bytes, Date.now() - 301_000)
+			.path.split('/')
+			.at(-1);
+		assert.equal(await screenshotViews.redeem(expired), undefined);
+		brain.access.revokeGrant(grant.id, 'Test revocation');
+		assert.equal(await screenshotViews.redeem(ref), undefined);
+	} finally {
+		screenshotViews.clear();
+	}
+});

@@ -10,7 +10,12 @@
 import { BRAIN_GRANT_MINUTES, type BrainGrantMinutes } from '../../brainTypes.js';
 import type { BrainExecution, BrainGrant } from './state.js';
 import { GOAL_LIMIT, brainDocker, brainState, recordAudit } from './state.js';
-import { screenshotFileScope, screenshotGrantIsCurrent } from './screenshotFiles.js';
+import {
+	screenshotDashboardOrigin,
+	screenshotFileScope,
+	screenshotGrantIsCurrent,
+	screenshotViews
+} from './screenshotFiles.js';
 import { containerScreenshot, ScreenshotError } from '../vncScreenshot.js';
 import { isScreenshotQuality, SCREENSHOT_QUALITIES } from '../../screenshotQuality.js';
 import {
@@ -82,7 +87,7 @@ export const BRAIN_TOOLS: ToolDefinition[] = [
 		name: 'capture_screenshot',
 		title: 'Capture a granted container display',
 		description:
-			'Return a view-only JPEG of the granted container display. Requires a target_id from list_targets with screenshot_allowed true. No input goes to the display.',
+			'Capture the granted display and return a private dashboard link when configured. Requires a target_id from list_targets with screenshot_allowed true. No input goes to the display.',
 		inputSchema: {
 			type: 'object',
 			properties: {
@@ -90,16 +95,15 @@ export const BRAIN_TOOLS: ToolDefinition[] = [
 				brighten: { type: 'boolean' },
 				delivery: {
 					type: 'string',
-					enum: ['inline', 'file'],
-					default: 'inline',
-					description: 'Use file when the connector supports authenticated screenshot downloads.'
+					enum: ['link', 'inline', 'file'],
+					description:
+						'Defaults to link when a dashboard origin is configured, otherwise inline. Use file for authenticated connector downloads.'
 				},
 				quality: {
 					type: 'string',
 					enum: SCREENSHOT_QUALITIES,
-					default: 'compact',
 					description:
-						'Image quality. Use balanced or native for fine detail. Large images may exceed the MCP size limit.'
+						'Defaults to native for a browser link and compact otherwise. Large images may exceed the inline size limit.'
 				}
 			},
 			required: ['target_id'],
@@ -475,14 +479,16 @@ async function runTool(
 ): Promise<ToolResult> {
 	if (name === 'capture_screenshot') {
 		const args = argumentsOf(input, ['target_id', 'brighten', 'quality', 'delivery']);
-		const quality = args.quality === undefined ? 'compact' : args.quality;
+		const origin = screenshotDashboardOrigin();
+		const delivery = args.delivery ?? (origin ? 'link' : 'inline');
+		const quality =
+			args.quality === undefined ? (delivery === 'link' ? 'native' : 'compact') : args.quality;
 		if (!isScreenshotQuality(quality))
 			throw new ToolInputError('quality must be compact, balanced, or native');
 		const targetId = text(args, 'target_id', true, 64);
 		const boost = flag(args, 'brighten');
-		const delivery = args.delivery === undefined ? 'inline' : args.delivery;
-		if (delivery !== 'inline' && delivery !== 'file')
-			throw new ToolInputError('delivery must be inline or file');
+		if (delivery !== 'link' && delivery !== 'inline' && delivery !== 'file')
+			throw new ToolInputError('delivery must be link, inline, or file');
 		const files = screenshotFileScope.getStore();
 		const grant = await liveGrant(targetId);
 		links.grantId = grant.id;
@@ -497,9 +503,27 @@ async function runTool(
 			);
 		if (delivery === 'file' && !files)
 			throw new ScreenshotError('File delivery requires the authenticated MCP listener.', 502);
+		if (delivery === 'link' && !origin)
+			throw new ScreenshotError(
+				'Set the DevHarbour dashboard ORIGIN to create browser links.',
+				502
+			);
 		const image = await containerScreenshot(info, { boost, quality });
 		if ((await liveGrant(targetId)) !== grant || !screenshotGrantIsCurrent(grant))
 			throw new BrainAccessError('Screenshot access ended.', 410);
+		if (delivery === 'link' && origin) {
+			const view = screenshotViews.issue(grant, image);
+			const url = new URL(view.path, origin).href;
+			return {
+				content: [
+					{
+						type: 'text',
+						text: `Open screenshot in DevHarbour: ${url} (expires ${view.expiresAt})`
+					}
+				],
+				structuredContent: { url, expiresAt: view.expiresAt }
+			};
+		}
 		if (delivery === 'file' && files) {
 			const file = files.issue(grant, image);
 			return {
