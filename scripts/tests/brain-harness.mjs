@@ -38,6 +38,7 @@ export async function loadBrain() {
 	await writeFile(join(root, 'server/docker.js'), 'export default {};\n');
 	await copyStripped('src/lib/brainTypes.ts', join(root, 'brainTypes.js'));
 	await copyStripped('src/lib/server/tailscaleServe.ts', join(root, 'server/tailscaleServe.js'));
+	await copyStripped('src/lib/server/vncScreenshot.ts', join(root, 'server/vncScreenshot.js'));
 	const modules = {};
 	for (const name of BRAIN_MODULES)
 		await copyStripped(`src/lib/server/brain/${name}.ts`, join(root, `server/brain/${name}.js`));

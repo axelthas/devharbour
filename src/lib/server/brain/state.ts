@@ -35,6 +35,7 @@ export interface BrainGrant {
 	composeService?: string;
 	localFolder?: string;
 	exposure: BrainExposure[];
+	allowScreenshot?: boolean;
 	createdAt: number;
 	/** The operator can move this later with an extension; Brain cannot. */
 	expiresAt: number;

@@ -14,7 +14,7 @@
 
 	interface Props {
 		access: BrainAccess;
-		container: Pick<ContainerData, 'id' | 'projectName'>;
+		container: Pick<ContainerData, 'id' | 'projectName' | 'hasVnc'>;
 		/** Present when Brain already has access: the dialog shows it and offers revocation */
 		grant?: BrainGrantView;
 		onClose: () => void;
@@ -36,6 +36,7 @@
 	let failure = $state('');
 	let minutes = $state<BrainGrantMinutes>(60);
 	let acceptRisks = $state(false);
+	let allowScreenshot = $state(false);
 
 	const shown = $derived<BrainTargetPreview | BrainGrantView | null>(grant ?? preview);
 	const needsAcceptance = $derived(
@@ -75,7 +76,8 @@
 				containerId: container.id,
 				startedAt: preview.startedAt,
 				minutes,
-				acceptRisks
+				acceptRisks,
+				allowScreenshot: container.hasVnc === true && allowScreenshot
 			});
 			dialog?.close();
 		} catch (cause) {
@@ -203,6 +205,14 @@
 				{/if}
 			</section>
 
+			{#if grant?.allowScreenshot}
+				<p class="text-xs">Display screenshots are allowed for this grant.</p>
+			{:else if !grant && container.hasVnc}
+				<label class="flex items-start gap-2 text-xs font-medium">
+					<input type="checkbox" bind:checked={allowScreenshot} class="rounded" />
+					Allow Brain to capture and see screenshots of this container’s display.
+				</label>
+			{/if}
 			{#if !grant}
 				<fieldset>
 					<legend class="mb-1 text-xs font-semibold">Expires after</legend>
