@@ -24,6 +24,10 @@ uses the display eligibility and screenshot permissions in
   A repeated stop does not restart the job or create another file.
 - `ready` returns a download reference for a silent H.264 MP4. An encoder,
   display, or size-limit failure must not expose a partial file.
+- Authenticated delivery is the default. `get_display_recording` with
+  `delivery: "public"` returns a one-time HTTPS link for a ready MP4 on an
+  enabled external listener. Redeem it into a chat attachment instead of
+  posting the temporary link.
 
 ## Interfaces and constraints
 
@@ -36,12 +40,18 @@ uses the display eligibility and screenshot permissions in
   two minutes or at grant expiry, whichever comes first. Revocation or target
   restart removes download access and cancels any active recording. An authorized
   download in progress stops when access is revoked.
+- Public links are off by default. Set `settings["brain-public-recordings"]`
+  to `true` in managed JSON, or enable **One-time public recording links** in
+  Settings with public MCP access on. Recreate the listener to apply the change.
+  This setting is separate from public screenshot links. A recording link
+  expires after at most 60 seconds and is consumed by its first authorized GET.
+  The server checks the same grant and container run before streaming.
 - Use [display input](../feature_display_input/feature_specification_display_input.md)
   separately if the operator asked for input. Recording does not add input permission.
 
 ## Out of scope
 
-Audio, public links, permanent storage, and resuming a recording after a DevHarbour restart.
+Audio, permanent storage in DevHarbour, and resuming a recording after a DevHarbour restart.
 
 ## Verification
 
@@ -51,3 +61,6 @@ Audio, public links, permanent storage, and resuming a recording after a DevHarb
 - On a disposable VNC display, start a recording, wait for `recording`, and
   perform a harmless hold or drag. Stop, wait for `ready`, download the MP4, and
   verify that it plays and shows the complete gesture.
+
+- With public recording links enabled, redeem the MP4 into a chat attachment.
+  Verify playback in chat and confirm a second GET fails.

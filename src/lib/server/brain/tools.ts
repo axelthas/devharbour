@@ -8,7 +8,7 @@
  * it. Without `shell_id`, `execute` starts one process per call, as before.
  */
 import { BRAIN_GRANT_MINUTES, type BrainGrantMinutes } from '../../brainTypes.js';
-import { RECORDING_LIMITS, recordingScope } from './recordings.js';
+import { publicRecordingOrigin, RECORDING_LIMITS, recordingScope } from './recordings.js';
 import type { BrainExecution, BrainGrant } from './state.js';
 import { GOAL_LIMIT, brainDocker, brainState, recordAudit } from './state.js';
 import {
@@ -233,10 +233,13 @@ export const BRAIN_TOOLS: ToolDefinition[] = [
 		title: stop ? 'Stop a display recording' : 'Check a display recording',
 		description: stop
 			? 'Stop capturing and begin finalizing the MP4. Poll get_display_recording until ready or failed.'
-			: 'Check a recording. When ready, the result includes the authenticated path to download the silent MP4.',
+			: 'Check a recording. When ready, download its silent MP4 through the authenticated path, or request public delivery to attach it in chat when the operator enables one-time recording links.',
 		inputSchema: {
 			type: 'object',
-			properties: { recording_id: id },
+			properties: {
+				recording_id: id,
+				...(!stop && { delivery: { type: 'string', enum: ['file', 'public'], default: 'file' } })
+			},
 			required: ['recording_id'],
 			additionalProperties: false
 		},
@@ -778,13 +781,31 @@ async function recordingTool(
 	if (!recordings)
 		throw new ToolInputError('Display recording requires the authenticated MCP listener.');
 	if (name !== 'start_display_recording') {
-		const args = argumentsOf(input, ['recording_id']);
+		const stop = name === 'stop_display_recording';
+		const args = argumentsOf(input, stop ? ['recording_id'] : ['recording_id', 'delivery']);
+		const delivery = args.delivery ?? 'file';
+		if (delivery !== 'file' && delivery !== 'public')
+			throw new ToolInputError('delivery must be file or public');
+		const origin = publicRecordingOrigin.getStore();
+		if (delivery === 'public' && !origin)
+			throw new ToolInputError(
+				'The operator has not enabled public recording links on this listener.'
+			);
 		const id = text(args, 'recording_id', true, 64);
 		describe(
 			undefined,
 			name === 'stop_display_recording' ? 'Stop display recording' : 'Check display recording'
 		);
-		return success(await recordings.status(id, name === 'stop_display_recording'));
+		const status = await recordings.status(id, stop);
+		if (delivery !== 'public' || !origin || status.status !== 'ready') return success(status);
+		const file = recordings.publicFile(id);
+		const url = new URL(file.path, origin).href;
+		return {
+			content: [
+				{ type: 'text', text: `One-time recording download: ${url} (expires ${file.expiresAt}).` }
+			],
+			structuredContent: { ...status, file: { ...file, url } }
+		};
 	}
 	const args = argumentsOf(input, ['target_id', 'max_seconds', 'fps', 'crop']);
 	const id = text(args, 'target_id', true, 64);

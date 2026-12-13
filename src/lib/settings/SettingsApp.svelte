@@ -122,6 +122,7 @@
 				'tailscale-socket',
 				'brain-funnel',
 				'brain-public-screenshots',
+				'brain-public-recordings',
 				'tailscale-allow-wildcard-bindings'
 			].includes(key)
 		)
@@ -174,12 +175,14 @@
 				'brain-token-file',
 				'brain-funnel',
 				'brain-funnel-port',
-				'brain-public-screenshots'
+				'brain-public-screenshots',
+				'brain-public-recordings'
 			])
 				delete draft.settings[key];
 		if (name === 'brain-funnel' && value !== true) {
 			delete draft.settings['brain-funnel-port'];
 			delete draft.settings['brain-public-screenshots'];
+			delete draft.settings['brain-public-recordings'];
 		}
 		message = '';
 	}
@@ -201,7 +204,9 @@
 			return (
 				mcpEnabled &&
 				(!name.startsWith('brain-funnel') || accessMode === 'tailscale') &&
-				(!['brain-funnel-port', 'brain-public-screenshots'].includes(name) ||
+				(!['brain-funnel-port', 'brain-public-screenshots', 'brain-public-recordings'].includes(
+					name
+				) ||
 					Boolean(draft?.settings['brain-funnel']))
 			);
 		return true;
@@ -222,6 +227,7 @@
 			'brain-funnel',
 			'brain-funnel-port',
 			'brain-public-screenshots',
+			'brain-public-recordings',
 			'origin'
 		])
 			delete draft.settings[name];
