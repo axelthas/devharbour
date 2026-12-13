@@ -121,6 +121,7 @@
 				'origin',
 				'tailscale-socket',
 				'brain-funnel',
+				'brain-public-screenshots',
 				'tailscale-allow-wildcard-bindings'
 			].includes(key)
 		)
@@ -168,9 +169,18 @@
 		if (value === undefined) delete draft.settings[name];
 		else draft.settings[name] = value;
 		if (name === 'brain' && value === false)
-			for (const key of ['brain-port', 'brain-token-file', 'brain-funnel', 'brain-funnel-port'])
+			for (const key of [
+				'brain-port',
+				'brain-token-file',
+				'brain-funnel',
+				'brain-funnel-port',
+				'brain-public-screenshots'
+			])
 				delete draft.settings[key];
-		if (name === 'brain-funnel' && value === false) delete draft.settings['brain-funnel-port'];
+		if (name === 'brain-funnel' && value !== true) {
+			delete draft.settings['brain-funnel-port'];
+			delete draft.settings['brain-public-screenshots'];
+		}
 		message = '';
 	}
 	/** Hide controls that cannot affect the selected access or listener mode. */
@@ -191,7 +201,8 @@
 			return (
 				mcpEnabled &&
 				(!name.startsWith('brain-funnel') || accessMode === 'tailscale') &&
-				(name !== 'brain-funnel-port' || Boolean(draft?.settings['brain-funnel']))
+				(!['brain-funnel-port', 'brain-public-screenshots'].includes(name) ||
+					Boolean(draft?.settings['brain-funnel']))
 			);
 		return true;
 	}
@@ -210,6 +221,7 @@
 			'local-allow-wildcard-bindings',
 			'brain-funnel',
 			'brain-funnel-port',
+			'brain-public-screenshots',
 			'origin'
 		])
 			delete draft.settings[name];
