@@ -2,6 +2,7 @@
 	import { resolve } from '$app/paths';
 	import { Camera, Download, RefreshCw, X } from 'lucide-svelte';
 	import { onDestroy } from 'svelte';
+	import { SvelteURLSearchParams } from 'svelte/reactivity';
 	import type { ContainerData } from '$lib/types';
 	import type { ScreenshotQuality } from '$lib/screenshotQuality';
 
@@ -43,7 +44,7 @@
 		busy = true;
 		try {
 			const path = resolve('/api/containers/[id]/screenshot', { id: container.id });
-			const query = new URLSearchParams({ quality });
+			const query = new SvelteURLSearchParams({ quality });
 			if (brighten) query.set('boost', '1');
 			const response = await fetch(`${path}?${query}`, {
 				method: 'POST',
@@ -157,6 +158,7 @@
 				aria-pressed={actualSize}
 				onclick={() => (actualSize = !actualSize)}>Actual size</button
 			>
+			<!-- eslint-disable-next-line svelte/no-navigation-without-resolve -- the browser-generated blob URL is not an app route -->
 			<a class={control} href={image} download={`${name}-screenshot.jpg`}
 				><Download size={15} /> Download</a
 			>{/if}
