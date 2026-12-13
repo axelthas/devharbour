@@ -66,10 +66,12 @@ export interface BrainGrantRequest {
 	minutes: BrainGrantMinutes;
 	/** Required when the preview lists a `danger` exposure */
 	acceptRisks: boolean;
+	allowScreenshot?: boolean;
 }
 
 export interface BrainGrantView extends BrainTargetPreview {
 	id: string;
+	allowScreenshot?: boolean;
 	/** The broader task Brain last supplied for this grant. */
 	intent?: string;
 	/** Brain's pending request for more time; a dismissed request is not shown */

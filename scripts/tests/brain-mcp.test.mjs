@@ -4,7 +4,7 @@
  */
 import assert from 'node:assert/strict';
 import { after, before, test } from 'node:test';
-import { loadBrain } from './brain-harness.mjs';
+import { fakeDocker, loadBrain, runningContainer } from './brain-harness.mjs';
 
 let brain;
 before(async () => {
@@ -30,6 +30,7 @@ test('the tool set is fixed and offers no grant, Docker or host tools', async ()
 		reply.result.tools.map((tool) => tool.name),
 		[
 			'list_targets',
+			'capture_screenshot',
 			'open_shell',
 			'execute',
 			'read_output',
@@ -96,4 +97,34 @@ test('tool failures become tool errors, and unexpected failures stay internal', 
 	);
 	assert.equal(input.result.isError, true);
 	assert.match(input.result.content[0].text, /Unknown arguments: extra/);
+});
+
+test('screenshots require explicit permission for the current container run', async () => {
+	const id = '1'.repeat(64);
+	const info = runningContainer(id);
+	brain.state.resetBrainStateForTesting(fakeDocker(new Map([[id, info]])));
+	const grant = brain.access.createGrant(
+		{
+			containerId: id,
+			containerName: 'sample-display',
+			kind: 'service',
+			startedAt: info.State.StartedAt,
+			user: 'node',
+			userSource: 'container',
+			exposure: []
+		},
+		60
+	);
+	try {
+		const args = { target_id: grant.id };
+		const noPermission = await brain.tools.callTool('capture_screenshot', args);
+		assert.equal(noPermission.isError, true);
+		assert.match(noPermission.content[0].text, /did not allow screenshots/);
+		brain.access.revokeGrant(grant.id, 'Test revocation');
+		const ended = await brain.tools.callTool('capture_screenshot', args);
+		assert.equal(ended.isError, true);
+		assert.match(ended.content[0].text, /Unknown or expired/);
+	} finally {
+		brain.access.revokeGrant(grant.id, 'Test cleanup');
+	}
 });

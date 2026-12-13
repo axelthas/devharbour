@@ -1,324 +1,198 @@
+/** Read one shared, view-only RFB 3.8 framebuffer and encode it as a JPEG. */
 import net from 'node:net';
-import zlib from 'node:zlib';
-import * as jpeg from "jpeg-js";
+import type { ContainerInspectInfo } from 'dockerode';
 
-/**
- * Capture a single frame from a VNC server (RFB 003.008) and return it
- * as raw RGBA pixel data. Uses security type None (1) and shared session.
- *
- * The connection is view-only: no input events are sent.
- */
-export interface VncFrame {
-	width: number;
-	height: number;
-	/** RGBA pixel data, row-major, 4 bytes per pixel. */
-	pixels: Buffer;
+export const VNC_PORT = 5904;
+const MAX_PIXELS = 9_000_000;
+const MAX_ACTIVE = 2;
+let active = 0;
+
+type Frame = { width: number; height: number; pixels: Buffer };
+
+export class ScreenshotError extends Error {
+	readonly status: 409 | 429 | 502;
+	constructor(message: string, status: 409 | 429 | 502) {
+		super(message);
+		this.status = status;
+	}
 }
 
-export interface VncScreenshotOptions {
-	/** VNC server hostname or IP. */
-	host: string;
-	/** VNC server port (default 5904). */
-	port?: number;
-	/** Timeout in milliseconds (default 10000). */
-	timeoutMs?: number;
+/** Resolve the fixed port from Docker metadata, not a caller-supplied address or DNS name. */
+function endpoint(info: ContainerInspectInfo): string {
+	const mode = info.HostConfig?.NetworkMode ?? '';
+	const labels = info.Config?.Labels ?? {};
+	if (!info.State?.Running) throw new ScreenshotError('Container is not running.', 409);
+	if (
+		mode === 'host' ||
+		mode === 'none' ||
+		mode.startsWith('container:') ||
+		labels['devharbour.artifact.role'] ||
+		labels['devharbour.editor']
+	)
+		throw new ScreenshotError('This container does not support screenshot capture.', 409);
+	const port = `${VNC_PORT}/tcp`;
+	if (
+		!Object.prototype.hasOwnProperty.call(info.Config?.ExposedPorts ?? {}, port) &&
+		!Object.prototype.hasOwnProperty.call(info.NetworkSettings?.Ports ?? {}, port)
+	)
+		throw new ScreenshotError('This container does not declare TCP port 5904.', 409);
+	const address = Object.values(info.NetworkSettings?.Networks ?? {})
+		.map((network) => network.IPAddress)
+		.find(
+			(ip) =>
+				net.isIPv4(ip) && !/^(?:0\.|127\.|169\.254\.|22[4-9]\.|23\d\.|24\d\.|25[0-5]\.)/.test(ip)
+		);
+	if (!address) throw new ScreenshotError('This container has no usable Docker IPv4 address.', 409);
+	return address;
 }
 
-/**
- * Capture a screenshot from a VNC server.
- *
- * Connects with RFB 003.008, security type None, shared session, and
- * requests one full framebuffer update. Returns when the full frame
- * has been received or the timeout expires.
- */
-export async function captureVncFrame(options: VncScreenshotOptions): Promise<VncFrame> {
-	const { host, port = 5904, timeoutMs = 10_000 } = options;
-
-	return new Promise((resolve, reject) => {
-		const socket = net.connect({ host, port, timeout: timeoutMs });
-		let buf = Buffer.alloc(0);
-		let step = 0;
-		let fbWidth = 0;
-		let fbHeight = 0;
-		let pixelFormat: Buffer;
-		let pixels: Buffer;
-		let bytesPerPixel = 4;
-		let receivedBytes = 0;
-		let totalBytes = 0;
-
-		const timer = setTimeout(() => {
-			socket.destroy();
-			reject(new Error(`VNC screenshot timed out after ${timeoutMs}ms`));
-		}, timeoutMs);
-
-		function cleanup() {
-			clearTimeout(timer);
-			socket.destroy();
+/** Read exactly the requested number of bytes, including across TCP chunk boundaries. */
+function reader(socket: net.Socket) {
+	const chunks = socket[Symbol.asyncIterator]();
+	let pending: Buffer = Buffer.alloc(0);
+	return async (size: number): Promise<Buffer> => {
+		const result = Buffer.allocUnsafe(size);
+		for (let offset = 0; offset < size; ) {
+			if (!pending.length) {
+				const next = await chunks.next();
+				if (next.done) throw new Error('VNC connection closed before a complete frame');
+				pending = next.value;
+			}
+			const count = Math.min(pending.length, size - offset);
+			pending.copy(result, offset, 0, count);
+			pending = pending.subarray(count);
+			offset += count;
 		}
-
-		socket.on('error', (err) => {
-			cleanup();
-			reject(err);
-		});
-
-		socket.on('data', (chunk) => {
-			buf = Buffer.concat([buf, chunk]);
-			process();
-		});
-
-		function consume(n: number): Buffer {
-			const slice = buf.subarray(0, n);
-			buf = buf.subarray(n);
-			return slice;
-		}
-
-		function process(): void {
-			// Step 0: Read the server version string (12 bytes).
-			if (step === 0 && buf.length >= 12) {
-				consume(12);
-				socket.write('RFB 003.008\n');
-				step = 1;
-			}
-
-			// Step 1: Read the security type count and types.
-			if (step === 1 && buf.length >= 1) {
-				const count = buf[0];
-				if (buf.length < 1 + count) return;
-				const types = [...consume(1 + count).subarray(1)];
-				if (!types.includes(1)) {
-					cleanup();
-					reject(new Error('VNC server does not support None authentication'));
-					return;
-				}
-				// Select security type None.
-				socket.write(Buffer.from([1]));
-				step = 2;
-			}
-
-			// Step 2: Read SecurityResult (4 bytes).
-			if (step === 2 && buf.length >= 4) {
-				const result = consume(4).readUInt32BE(0);
-				if (result !== 0) {
-					cleanup();
-					reject(new Error(`VNC security failed with code ${result}`));
-					return;
-				}
-				// Send ClientInit: shared=1 (view-only, shared session).
-				socket.write(Buffer.from([1]));
-				step = 3;
-			}
-
-			// Step 3: Read ServerInit (24 bytes + name).
-			if (step === 3 && buf.length >= 24) {
-				const nameLen = buf.readUInt32BE(20);
-				if (buf.length < 24 + nameLen) return;
-				fbWidth = buf.readUInt16BE(0);
-				fbHeight = buf.readUInt16BE(2);
-				pixelFormat = buf.subarray(4, 20);
-				bytesPerPixel = pixelFormat[3] / 8;
-				consume(24 + nameLen);
-
-				totalBytes = fbWidth * fbHeight * bytesPerPixel;
-				pixels = Buffer.alloc(totalBytes);
-				receivedBytes = 0;
-
-				// Set pixel format to 32-bit RGBA for consistency.
-				const setPixelFormat = Buffer.alloc(20);
-				setPixelFormat[0] = 0; // SetPixelFormat message type
-				// Pixel format at offset 4:
-				setPixelFormat[4] = 32; // bits-per-pixel
-				setPixelFormat[5] = 24; // depth
-				setPixelFormat[6] = 0; // big-endian
-				setPixelFormat[7] = 1; // true-colour
-				setPixelFormat.writeUInt16BE(255, 8); // red-max
-				setPixelFormat.writeUInt16BE(255, 10); // green-max
-				setPixelFormat.writeUInt16BE(255, 12); // blue-max
-				setPixelFormat[14] = 16; // red-shift
-				setPixelFormat[15] = 8; // green-shift
-				setPixelFormat[16] = 0; // blue-shift
-				socket.write(setPixelFormat);
-
-				bytesPerPixel = 4;
-				totalBytes = fbWidth * fbHeight * 4;
-				pixels = Buffer.alloc(totalBytes);
-
-				// Set encodings: Raw only.
-				const setEncodings = Buffer.alloc(8);
-				setEncodings[0] = 2; // SetEncodings message type
-				setEncodings.writeUInt16BE(1, 2); // number of encodings
-				setEncodings.writeInt32BE(0, 4); // Raw encoding
-				socket.write(setEncodings);
-
-				// Request a full framebuffer update.
-				const fbUpdateReq = Buffer.alloc(10);
-				fbUpdateReq[0] = 3; // FramebufferUpdateRequest
-				fbUpdateReq[1] = 0; // incremental=0 (full)
-				fbUpdateReq.writeUInt16BE(0, 2); // x
-				fbUpdateReq.writeUInt16BE(0, 4); // y
-				fbUpdateReq.writeUInt16BE(fbWidth, 6);
-				fbUpdateReq.writeUInt16BE(fbHeight, 8);
-				socket.write(fbUpdateReq);
-
-				step = 4;
-			}
-
-			// Step 4: Read FramebufferUpdate rectangles.
-			if (step === 4) {
-				processFramebufferUpdate();
-			}
-		}
-
-		let pendingRects = 0;
-		let rectState: 'header' | 'pixels' = 'header';
-		let rectX = 0;
-		let rectY = 0;
-		let rectW = 0;
-		let rectH = 0;
-		let rectBytesLeft = 0;
-
-		function processFramebufferUpdate(): void {
-			while (buf.length > 0) {
-				if (pendingRects === 0) {
-					// Expect a FramebufferUpdate message header (4 bytes).
-					if (buf.length < 4) return;
-					const msgType = buf[0];
-					if (msgType !== 0) {
-						// Skip non-update messages.
-						if (msgType === 1 && buf.length >= 10) {
-							// SetColourMapEntries.
-							const n = buf.readUInt16BE(4);
-							const skip = 6 + n * 6;
-							if (buf.length < skip) return;
-							consume(skip);
-							continue;
-						} else if (msgType === 2) {
-							// Bell.
-							consume(1);
-							continue;
-						} else if (msgType === 3 && buf.length >= 8) {
-							// ServerCutText.
-							const len = buf.readUInt32BE(4);
-							const skip = 8 + len;
-							if (buf.length < skip) return;
-							consume(skip);
-							continue;
-						}
-						return;
-					}
-					pendingRects = buf.readUInt16BE(2);
-					consume(4);
-					rectState = 'header';
-					if (pendingRects === 0) {
-						// Empty update: done.
-						cleanup();
-						resolve({ width: fbWidth, height: fbHeight, pixels });
-						return;
-					}
-				}
-
-				if (rectState === 'header') {
-					if (buf.length < 12) return;
-					rectX = buf.readUInt16BE(0);
-					rectY = buf.readUInt16BE(2);
-					rectW = buf.readUInt16BE(4);
-					rectH = buf.readUInt16BE(6);
-					const encoding = buf.readInt32BE(8);
-					consume(12);
-
-					if (encoding !== 0) {
-						cleanup();
-						reject(new Error(`Unsupported VNC encoding ${encoding}`));
-						return;
-					}
-
-					rectBytesLeft = rectW * rectH * 4;
-					rectState = 'pixels';
-				}
-
-				if (rectState === 'pixels') {
-					const available = Math.min(buf.length, rectBytesLeft);
-					if (available === 0) return;
-
-					// Copy rectangle pixels into the framebuffer at the correct position.
-					const done = rectW * rectH * 4 - rectBytesLeft;
-					for (let i = 0; i < available; i++) {
-						const pixelIndex = done + i;
-						const px = Math.floor(pixelIndex / 4) % rectW;
-						const py = Math.floor(pixelIndex / (rectW * 4));
-						const fbOffset = ((rectY + py) * fbWidth + rectX + px) * 4 + (pixelIndex % 4);
-						if (fbOffset < totalBytes) {
-							pixels[fbOffset] = buf[i];
-						}
-					}
-
-					consume(available);
-					rectBytesLeft -= available;
-
-					if (rectBytesLeft === 0) {
-						pendingRects--;
-						rectState = 'header';
-
-						if (pendingRects === 0) {
-							cleanup();
-							resolve({ width: fbWidth, height: fbHeight, pixels });
-							return;
-						}
-					}
-				}
-			}
-		}
-	});
+		return result;
+	};
 }
 
-/**
- * Encode a VNC frame as a JPEG buffer.
- *
- * Downscales by `scale` using a max filter (preserves thin bright lines),
- * then optionally applies a contrast boost for dark Polaris displays.
- */
-export function encodeFrameAsJpeg(
-	frame: VncFrame,
-	options?: { scale?: number; quality?: number; contrastGain?: number; contrastFloor?: number }
-): Buffer {
-	// jpeg-js is imported at the top.
-	
-
-	const { scale = 1, quality = 55, contrastGain = 1, contrastFloor = 0 } = options ?? {};
-	const { width: W, height: H, pixels: src } = frame;
-	const ow = Math.floor(W / scale);
-	const oh = Math.floor(H / scale);
-	const data = Buffer.alloc(ow * oh * 4);
-
-	for (let y = 0; y < oh; y++) {
-		for (let x = 0; x < ow; x++) {
-			let r = 0,
-				g = 0,
-				b = 0,
-				best = -1;
-			// Max filter: pick the brightest pixel in the downscale block.
-			for (let dy = 0; dy < scale; dy++) {
-				for (let dx = 0; dx < scale; dx++) {
-					const i = ((y * scale + dy) * W + (x * scale + dx)) * 4;
-					const l = src[i] + src[i + 1] + src[i + 2];
-					if (l > best) {
-						best = l;
-						r = src[i];
-						g = src[i + 1];
-						b = src[i + 2];
-					}
-				}
-			}
-
-			// Contrast boost.
-			const st = (v: number) =>
-				Math.max(0, Math.min(255, Math.round((v - contrastFloor) * contrastGain)));
-			const o = (y * ow + x) * 4;
-			data[o] = st(r);
-			data[o + 1] = st(g);
-			data[o + 2] = st(b);
-			data[o + 3] = 255;
+/** Negotiate shared mode, then request an uncompressed frame with RGBX byte order. */
+async function readFrame(socket: net.Socket): Promise<Frame> {
+	const read = reader(socket);
+	if ((await read(12)).toString('ascii') !== 'RFB 003.008\n')
+		throw new Error('Unsupported RFB version');
+	socket.write('RFB 003.008\n');
+	const count = (await read(1))[0];
+	if (!(await read(count)).includes(1)) throw new Error('VNC security type None is not offered');
+	socket.write(Buffer.from([1]));
+	if ((await read(4)).readUInt32BE() !== 0) throw new Error('VNC security negotiation failed');
+	socket.write(Buffer.from([1])); // Shared session; no keyboard, pointer, or clipboard messages.
+	const init = await read(24);
+	const width = init.readUInt16BE(0);
+	const height = init.readUInt16BE(2);
+	const nameSize = init.readUInt32BE(20);
+	if (!width || !height || width * height > MAX_PIXELS || nameSize > 4096)
+		throw new Error('VNC frame exceeds size limits');
+	await read(nameSize);
+	// Little-endian, 32 bpp, 24-bit true colour. The least-significant byte is red.
+	socket.write(Buffer.from([0, 0, 0, 0, 32, 24, 0, 1, 0, 255, 0, 255, 0, 255, 0, 8, 16, 0, 0, 0]));
+	socket.write(Buffer.from([2, 0, 0, 1, 0, 0, 0, 0])); // Raw rectangles only.
+	const request = Buffer.alloc(10);
+	request[0] = 3;
+	request.writeUInt16BE(width, 6);
+	request.writeUInt16BE(height, 8);
+	socket.write(request);
+	let message = (await read(1))[0];
+	while (message === 2) message = (await read(1))[0]; // Ignore the bell.
+	if (message !== 0) throw new Error('Expected a VNC framebuffer update');
+	const rectangles = (await read(3)).readUInt16BE(1);
+	if (!rectangles || rectangles > 4096) throw new Error('Invalid VNC rectangle count');
+	const pixels = Buffer.alloc(width * height * 4);
+	let remaining = width * height;
+	for (let i = 0; i < rectangles; i++) {
+		const header = await read(12);
+		const x = header.readUInt16BE(0);
+		const y = header.readUInt16BE(2);
+		const w = header.readUInt16BE(4);
+		const h = header.readUInt16BE(6);
+		if (
+			!w ||
+			!h ||
+			x + w > width ||
+			y + h > height ||
+			w * h > remaining ||
+			header.readInt32BE(8) !== 0
+		)
+			throw new Error('Invalid VNC rectangle');
+		remaining -= w * h;
+		for (let row = 0; row < h; row++) {
+			(await read(w * 4)).copy(pixels, ((y + row) * width + x) * 4);
 		}
 	}
+	if (remaining) throw new Error('VNC returned an incomplete frame');
+	return { width, height, pixels };
+}
 
-	return jpeg.encode({ data, width: ow, height: oh }, quality).data;
+/** Capture one frame with a wall-clock deadline, including the connection and handshake. */
+async function capture(host: string, signal?: AbortSignal): Promise<Frame> {
+	const deadline = AbortSignal.timeout(10_000);
+	const socket = net.connect({
+		host,
+		port: VNC_PORT,
+		signal: signal ? AbortSignal.any([signal, deadline]) : deadline
+	});
+	try {
+		return await readFrame(socket);
+	} finally {
+		socket.destroy();
+	}
+}
+
+/** Preserve bright thin lines when downsampling; optionally brighten dark displays. */
+function scaleFrame(frame: Frame, maxWidth: number, boost: boolean): Frame {
+	const factor = Math.max(1, Math.ceil(Math.max(frame.width, frame.height) / maxWidth));
+	const width = Math.ceil(frame.width / factor);
+	const height = Math.ceil(frame.height / factor);
+	const pixels = Buffer.alloc(width * height * 4);
+	for (let y = 0; y < height; y++) {
+		for (let x = 0; x < width; x++) {
+			let best = -1;
+			let source = 0;
+			for (let j = y * factor; j < Math.min(frame.height, (y + 1) * factor); j++) {
+				for (let i = x * factor; i < Math.min(frame.width, (x + 1) * factor); i++) {
+					const n = (j * frame.width + i) * 4;
+					const light = frame.pixels[n] + frame.pixels[n + 1] + frame.pixels[n + 2];
+					if (light > best) {
+						best = light;
+						source = n;
+					}
+				}
+			}
+			const out = (y * width + x) * 4;
+			for (let channel = 0; channel < 3; channel++) {
+				const value = frame.pixels[source + channel];
+				pixels[out + channel] = boost ? Math.min(255, Math.round(value * 1.7)) : value;
+			}
+			pixels[out + 3] = 255;
+		}
+	}
+	return { width, height, pixels };
+}
+
+/** Capture only the declared display on an already authorized container. Keep no screenshot on disk. */
+export async function containerScreenshot(
+	info: ContainerInspectInfo,
+	options: { boost?: boolean; compact?: boolean; signal?: AbortSignal } = {}
+) {
+	const host = endpoint(info);
+	if (active >= MAX_ACTIVE)
+		throw new ScreenshotError('Screenshot capture is busy. Try again.', 429);
+	active++;
+	try {
+		const frame = await capture(host, options.signal);
+		const { default: jpeg } = await import('jpeg-js');
+		const scaled = scaleFrame(frame, options.compact ? 960 : 1920, options.boost ?? false);
+		return jpeg.encode(
+			{ data: scaled.pixels, width: scaled.width, height: scaled.height },
+			options.compact ? 65 : 85
+		).data;
+	} catch {
+		throw new ScreenshotError(
+			'Could not capture a shared VNC 3.8 frame on TCP port 5904. Check that the display is reachable and accepts connections without a password.',
+			502
+		);
+	} finally {
+		active--;
+	}
 }

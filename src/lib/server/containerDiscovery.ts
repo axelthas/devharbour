@@ -196,14 +196,9 @@ export async function listDashboardContainers(): Promise<ContainerData[]> {
 			networks: containerNetworks(c.NetworkSettings?.Networks),
 			networkPresets: resolveNetworkPresets(labels),
 			hasVnc:
-				ports["5904"] !== undefined ||
-				ports["6904"] !== undefined ||
-				portBindings?.some(
-					(b) =>
-						(b.containerPort === "5904" || b.containerPort === "6904") &&
-						b.protocol === "tcp"
-				) ||
-				false
+				c.State === 'running' &&
+				!labels['devharbour.artifact.role'] &&
+				(c.Ports ?? []).some((port) => port.PrivatePort === 5904 && port.Type === 'tcp')
 		});
 	}
 
