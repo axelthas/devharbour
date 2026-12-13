@@ -112,6 +112,14 @@
 					"x-apply": "recreate",
 					"default": false
 				},
+				"brain-public-recordings": {
+					"type": "boolean",
+					"title": "One-time public recording links",
+					"description": "When public MCP access is on, allow anyone holding a recording link to download that MP4 once within 60 seconds. Brain still needs a screenshot grant.",
+					"x-section": "ai",
+					"x-apply": "recreate",
+					"default": false
+				},
 				"brain-token-file": {
 					"type": "string",
 					"title": "MCP token file",

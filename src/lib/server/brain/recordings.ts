@@ -13,6 +13,9 @@ import { brainState, type BrainGrant } from './state.js';
 
 export const RECORDING_FILE_ROUTE = /^\/mcp\/recording-files\/(r_[a-f0-9]{48})$/;
 export const RECORDING_LIMITS = { seconds: 300, defaultSeconds: 60, fps: 10, defaultFps: 5 };
+export const PUBLIC_RECORDING_ROUTE = /^\/mcp\/recording-download\/([a-f0-9]{48})$/;
+export const publicRecordingOrigin = new AsyncLocalStorage<string>();
+const PUBLIC_TTL_MS = 60_000;
 const FILE_BYTES = 64 * 1024 * 1024;
 const RETENTION_MS = 120_000;
 const ENCODER_MS = 10_000;
@@ -36,6 +39,7 @@ type Job = {
 	path?: string;
 	size?: number;
 	expires?: number;
+	publicLink?: { token: string; expires: number };
 	error?: string;
 };
 
@@ -314,6 +318,40 @@ export class DisplayRecordings {
 			timeout.unref();
 		}
 		return this.view(job);
+	}
+
+	/** Create one live, one-time download reference for this completed recording. */
+	publicFile(id: string) {
+		this.sweep();
+		const job = this.jobs.get(id);
+		if (job?.status !== 'ready' || !job.expires || !job.size)
+			throw new ScreenshotError('Recording unavailable or expired.', 409);
+		const now = Date.now();
+		if (!job.publicLink || job.publicLink.expires <= now)
+			job.publicLink = {
+				token: randomBytes(24).toString('hex'),
+				expires: Math.min(job.expires, now + PUBLIC_TTL_MS)
+			};
+		return {
+			path: `/mcp/recording-download/${job.publicLink.token}`,
+			filename: 'display.mp4',
+			mimeType: 'video/mp4',
+			sizeBytes: job.size,
+			expiresAt: new Date(job.publicLink.expires).toISOString()
+		};
+	}
+
+	/** Check the container run and consume the exact token before returning the file. */
+	async redeemPublic(token: string) {
+		this.sweep();
+		const job = [...this.jobs.values()].find((entry) => entry.publicLink?.token === token);
+		const link = job?.publicLink;
+		if (!job || !link || link.expires <= Date.now()) return undefined;
+		const video = await this.download(job.id);
+		if (!video || video.signal.aborted || job.publicLink !== link || link.expires <= Date.now())
+			return undefined;
+		job.publicLink = undefined;
+		return video;
 	}
 
 	/** Resolve a completed file only on the same listener and after a fresh live-run check. */

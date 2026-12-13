@@ -183,3 +183,36 @@ test('duplicate starts are refused and a container restart ends an active record
 	assert.equal(await store.download(recording_id), undefined);
 	assert.equal((await call('get_display_recording', { recording_id })).isError, true);
 });
+
+test('public delivery requires a configured origin; a ready link has one successful redemption', async (t) => {
+	const { call, grant, store, seen } = setup(t);
+	const started = await call('start_display_recording', { target_id: grant.id });
+	const { recording_id } = started.structuredContent;
+	const args = { recording_id, delivery: 'public' };
+	const getPublic = () =>
+		brain.recordings.publicRecordingOrigin.run('https://devharbour.example:10000', () =>
+			call('get_display_recording', args)
+		);
+	assert.equal((await call('get_display_recording', args)).isError, true);
+	assert.equal((await getPublic()).structuredContent.file, undefined);
+	await until(() => seen.writes > 0);
+	await call('stop_display_recording', { recording_id });
+	const ready = await waitForStatus(call, recording_id, 'ready');
+	const { file } = (await getPublic()).structuredContent;
+	const token = brain.recordings.PUBLIC_RECORDING_ROUTE.exec(file.path)[1];
+	assert.equal(file.url, `https://devharbour.example:10000${file.path}`);
+	assert.notEqual(file.path, ready.file.path);
+	assert.ok(Date.parse(file.expiresAt) <= Date.parse(ready.file.expiresAt));
+	assert.ok(Date.parse(file.expiresAt) <= Date.now() + 60_000);
+	assert.equal((await getPublic()).structuredContent.file.url, file.url);
+	const downloads = await Promise.all([store.redeemPublic(token), store.redeemPublic(token)]);
+	assert.equal(downloads.filter(Boolean).length, 1);
+	const nextPath = (await getPublic()).structuredContent.file.path;
+	assert.notEqual(nextPath, file.path);
+	brain.access.revokeGrant(grant.id, 'operator revoked');
+	assert.equal(
+		await store.redeemPublic(brain.recordings.PUBLIC_RECORDING_ROUTE.exec(nextPath)[1]),
+		undefined
+	);
+	assert.equal(downloads.find(Boolean).signal.aborted, true);
+});

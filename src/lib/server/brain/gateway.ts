@@ -1,12 +1,18 @@
 /**
  * Dedicated HTTP listener for the Brain MCP endpoint. It is separate from the dashboard
  * listener, so publishing it (for example with Tailscale Funnel) never exposes the dashboard
- * UI or its cookies. Only opt-in, single-use screenshot downloads omit bearer authentication.
+ * UI or its cookies. Only opt-in, single-use display downloads omit bearer authentication.
  */
 import { createHash, timingSafeEqual } from 'node:crypto';
 import { createReadStream, readFileSync } from 'node:fs';
 import { pipeline } from 'node:stream/promises';
-import { DisplayRecordings, RECORDING_FILE_ROUTE, recordingScope } from './recordings.js';
+import {
+	DisplayRecordings,
+	PUBLIC_RECORDING_ROUTE,
+	publicRecordingOrigin,
+	RECORDING_FILE_ROUTE,
+	recordingScope
+} from './recordings.js';
 import { createServer } from 'node:http';
 import type { IncomingMessage, Server, ServerResponse } from 'node:http';
 import { pruneExpiredGrants } from './access.js';
@@ -27,6 +33,7 @@ export interface BrainSettings {
 	port: number;
 	publicUrl?: string;
 	publicScreenshotLinks?: boolean;
+	publicRecordingLinks?: boolean;
 }
 
 export const MCP_PATH = '/mcp';
@@ -71,16 +78,21 @@ export function brainSettings(env: Record<string, string | undefined>): BrainSet
 		token,
 		port,
 		publicUrl,
-		...(publicScreenshotsConfigured(env.DEVHARBOUR_CONFIG) ? { publicScreenshotLinks: true } : {})
+		...(publicLinksConfigured(env.DEVHARBOUR_CONFIG, 'brain-public-screenshots')
+			? { publicScreenshotLinks: true }
+			: {}),
+		...(publicLinksConfigured(env.DEVHARBOUR_CONFIG, 'brain-public-recordings')
+			? { publicRecordingLinks: true }
+			: {})
 	};
 }
 
 /** Read the managed JSON setting at startup. Missing, unreadable or invalid config stays off. */
-function publicScreenshotsConfigured(path: string | undefined): boolean {
+function publicLinksConfigured(path: string | undefined, setting: string): boolean {
 	if (!path?.startsWith('/')) return false;
 	try {
 		const config = JSON.parse(readFileSync(path, 'utf8'));
-		return config?.schemaVersion === 1 && config?.settings?.['brain-public-screenshots'] === true;
+		return config?.schemaVersion === 1 && config?.settings?.[setting] === true;
 	} catch {
 		return false;
 	}
@@ -162,10 +174,20 @@ export function createBrainServer(
 		const publicFile =
 			publicFiles && !requestUrl.search ? PUBLIC_SCREENSHOT_ROUTE.exec(path) : null;
 		const file = SCREENSHOT_FILE_ROUTE.exec(path);
+		const recordingOrigin =
+			settings.publicRecordingLinks && !localOnly
+				? screenshotPublicOrigin(gateway.publicUrl)
+				: undefined;
+		const publicRecording =
+			recordingOrigin && !requestUrl.search ? PUBLIC_RECORDING_ROUTE.exec(path) : null;
 		const recording = RECORDING_FILE_ROUTE.exec(path);
-		if (path !== MCP_PATH && !file && !publicFile && !recording)
+		if (path !== MCP_PATH && !file && !publicFile && !recording && !publicRecording)
 			return send(response, 404, { error: 'Not found' });
-		if (!publicFile && !bearerMatches(request.headers.authorization, settings.token))
+		if (
+			!publicFile &&
+			!publicRecording &&
+			!bearerMatches(request.headers.authorization, settings.token)
+		)
 			return send(
 				response,
 				401,
@@ -175,14 +197,16 @@ export function createBrainServer(
 		// Brain calls server to server. A browser origin indicates a cross-site request.
 		if (request.headers.origin)
 			return send(response, 403, { error: 'Browser requests are not accepted' });
-		if (recording) {
+		if (recording || publicRecording) {
 			if (request.method !== 'GET')
 				return send(response, 405, { error: 'Use GET' }, { Allow: 'GET' });
 			if (active >= MAX_CONCURRENT_REQUESTS)
 				return send(response, 503, { error: 'Too many concurrent requests' });
 			active++;
 			try {
-				const video = await recordings.download(recording[1]);
+				const video = publicRecording
+					? await recordings.redeemPublic(publicRecording[1])
+					: await recordings.download(recording![1]);
 				if (!video || video.signal.aborted)
 					return send(response, 404, { error: 'Recording unavailable' });
 				if (response.destroyed) return;
@@ -191,6 +215,7 @@ export function createBrainServer(
 					'Content-Type': 'video/mp4',
 					'Content-Length': video.size,
 					'Content-Disposition': 'attachment; filename="display.mp4"',
+					'X-Robots-Tag': 'noindex, nofollow',
 					'X-Content-Type-Options': 'nosniff',
 					'Referrer-Policy': 'no-referrer'
 				});
@@ -265,13 +290,17 @@ export function createBrainServer(
 				});
 			}
 			const origin = publicFiles && screenshotPublicOrigin(gateway.publicUrl);
-			const reply = await recordingScope.run(recordings, () =>
-				screenshotFileScope.run(files, () =>
-					publicFiles && origin
-						? publicScreenshotScope.run({ files: publicFiles, origin }, () => handle(message))
-						: handle(message)
-				)
-			);
+			const dispatch = () =>
+				recordingScope.run(recordings, () =>
+					screenshotFileScope.run(files, () =>
+						publicFiles && origin
+							? publicScreenshotScope.run({ files: publicFiles, origin }, () => handle(message))
+							: handle(message)
+					)
+				);
+			const reply = await (recordingOrigin
+				? publicRecordingOrigin.run(recordingOrigin, dispatch)
+				: dispatch());
 			if (!reply) return send(response, 202);
 			send(response, 200, reply);
 		} finally {
