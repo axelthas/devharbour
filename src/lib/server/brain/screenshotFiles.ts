@@ -6,6 +6,7 @@ import { brainState, type BrainGrant } from './state.js';
 import { ScreenshotError } from '../vncScreenshot.js';
 
 const TTL_MS = 120_000;
+const VIEW_TTL_MS = 300_000;
 const MAX_FILE_BYTES = 12 * 1024 * 1024;
 const MAX_TOTAL_BYTES = 32 * 1024 * 1024;
 const MAX_FILES = 16;
@@ -25,6 +26,12 @@ export function screenshotGrantIsCurrent(grant: BrainGrant, now = Date.now()): b
 }
 
 export class ScreenshotFiles {
+	private readonly dashboardView: boolean;
+
+	constructor(dashboardView = false) {
+		this.dashboardView = dashboardView;
+	}
+
 	private readonly entries = new Map<string, Entry>();
 
 	/** Drop expired and revoked entries without reading Docker. */
@@ -49,10 +56,10 @@ export class ScreenshotFiles {
 		if (this.entries.size >= MAX_FILES || used + image.length > MAX_TOTAL_BYTES)
 			throw new ScreenshotError('Screenshot transfers are busy. Try again shortly.', 429);
 		const id = randomBytes(24).toString('hex');
-		const expires = Math.min(now + TTL_MS, grant.expiresAt);
+		const expires = Math.min(now + (this.dashboardView ? VIEW_TTL_MS : TTL_MS), grant.expiresAt);
 		this.entries.set(id, { image, grant, expires });
 		return {
-			path: `/mcp/screenshot-files/${id}`,
+			path: this.dashboardView ? `/screenshots/${id}` : `/mcp/screenshot-files/${id}`,
 			filename: FILENAME,
 			mimeType: 'image/jpeg',
 			sizeBytes: image.length,
@@ -60,7 +67,7 @@ export class ScreenshotFiles {
 		};
 	}
 
-	/** Revalidate the container run and consume the reference before returning any bytes. */
+	/** Revalidate the grant and run. Only connector downloads consume the reference. */
 	async redeem(id: string): Promise<Buffer | undefined> {
 		this.sweep();
 		const entry = this.entries.get(id);
@@ -68,7 +75,7 @@ export class ScreenshotFiles {
 		const grant = await liveGrant(entry.grant.id).catch(() => undefined);
 		this.sweep();
 		if (grant !== entry.grant || this.entries.get(id) !== entry) return undefined;
-		this.entries.delete(id);
+		if (!this.dashboardView) this.entries.delete(id);
 		return entry.image;
 	}
 
@@ -76,4 +83,30 @@ export class ScreenshotFiles {
 	clear(): void {
 		this.entries.clear();
 	}
+}
+
+// The dashboard and MCP listener run in separate bundles within one Node process.
+const shared = globalThis as typeof globalThis & {
+	__devharbourScreenshotViews?: ScreenshotFiles;
+};
+export const screenshotViews = (shared.__devharbourScreenshotViews ??= new ScreenshotFiles(true));
+
+/** Use only the operator-configured dashboard origin, never the MCP host or request headers. */
+export function screenshotDashboardOrigin(value = process.env.ORIGIN): string | undefined {
+	if (!value) return undefined;
+	try {
+		const url = new URL(value);
+		if (
+			['http:', 'https:'].includes(url.protocol) &&
+			!url.username &&
+			!url.password &&
+			url.pathname === '/' &&
+			!url.search &&
+			!url.hash
+		)
+			return url.origin;
+	} catch {
+		// The dashboard has no configured link origin.
+	}
+	return undefined;
 }

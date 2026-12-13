@@ -10,7 +10,12 @@ import type { IncomingMessage, Server, ServerResponse } from 'node:http';
 import { pruneExpiredGrants } from './access.js';
 import { handleMcpMessage, type JsonRpcResponse } from './mcp.js';
 import { brainState } from './state.js';
-import { SCREENSHOT_FILE_ROUTE, ScreenshotFiles, screenshotFileScope } from './screenshotFiles.js';
+import {
+	SCREENSHOT_FILE_ROUTE,
+	ScreenshotFiles,
+	screenshotFileScope,
+	screenshotViews
+} from './screenshotFiles.js';
 
 export interface BrainSettings {
 	token: string;
@@ -119,6 +124,7 @@ export function createBrainServer(
 	const sweep = setInterval(() => {
 		pruneExpiredGrants();
 		files.sweep();
+		screenshotViews.sweep();
 	}, 5000);
 	sweep.unref();
 
