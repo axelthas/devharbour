@@ -6,12 +6,18 @@ import { brainState, type BrainGrant } from './state.js';
 import { ScreenshotError } from '../vncScreenshot.js';
 
 const TTL_MS = 120_000;
+const PUBLIC_TTL_MS = 60_000;
 const VIEW_TTL_MS = 300_000;
 const MAX_FILE_BYTES = 12 * 1024 * 1024;
 const MAX_TOTAL_BYTES = 32 * 1024 * 1024;
 const MAX_FILES = 16;
 const FILENAME = 'container-screenshot.jpg';
 export const SCREENSHOT_FILE_ROUTE = /^\/mcp\/screenshot-files\/([a-f0-9]{48})$/;
+export const PUBLIC_SCREENSHOT_ROUTE = /^\/mcp\/screenshot-download\/([a-f0-9]{48})$/;
+export const publicScreenshotScope = new AsyncLocalStorage<{
+	files: ScreenshotFiles;
+	origin: string;
+}>();
 export const screenshotFileScope = new AsyncLocalStorage<ScreenshotFiles>();
 
 type Entry = { image: Buffer; grant: BrainGrant; expires: number };
@@ -27,9 +33,11 @@ export function screenshotGrantIsCurrent(grant: BrainGrant, now = Date.now()): b
 
 export class ScreenshotFiles {
 	private readonly dashboardView: boolean;
+	private readonly publicDownload: boolean;
 
-	constructor(dashboardView = false) {
+	constructor(dashboardView = false, publicDownload = false) {
 		this.dashboardView = dashboardView;
+		this.publicDownload = publicDownload;
 	}
 
 	private readonly entries = new Map<string, Entry>();
@@ -56,10 +64,17 @@ export class ScreenshotFiles {
 		if (this.entries.size >= MAX_FILES || used + image.length > MAX_TOTAL_BYTES)
 			throw new ScreenshotError('Screenshot transfers are busy. Try again shortly.', 429);
 		const id = randomBytes(24).toString('hex');
-		const expires = Math.min(now + (this.dashboardView ? VIEW_TTL_MS : TTL_MS), grant.expiresAt);
+		const expires = Math.min(
+			now + (this.dashboardView ? VIEW_TTL_MS : this.publicDownload ? PUBLIC_TTL_MS : TTL_MS),
+			grant.expiresAt
+		);
 		this.entries.set(id, { image, grant, expires });
 		return {
-			path: this.dashboardView ? `/screenshots/${id}` : `/mcp/screenshot-files/${id}`,
+			path: this.dashboardView
+				? `/screenshots/${id}`
+				: this.publicDownload
+					? `/mcp/screenshot-download/${id}`
+					: `/mcp/screenshot-files/${id}`,
 			filename: FILENAME,
 			mimeType: 'image/jpeg',
 			sizeBytes: image.length,
@@ -107,6 +122,26 @@ export function screenshotDashboardOrigin(value = process.env.ORIGIN): string | 
 			return url.origin;
 	} catch {
 		// The dashboard has no configured link origin.
+	}
+	return undefined;
+}
+
+/** Accept only the configured HTTPS MCP endpoint, not request headers or dashboard URLs. */
+export function screenshotPublicOrigin(value: string | undefined): string | undefined {
+	if (!value) return undefined;
+	try {
+		const url = new URL(value);
+		if (
+			url.protocol === 'https:' &&
+			!url.username &&
+			!url.password &&
+			url.pathname === '/mcp' &&
+			!url.search &&
+			!url.hash
+		)
+			return url.origin;
+	} catch {
+		// Without an exact public MCP endpoint, public delivery is not available.
 	}
 	return undefined;
 }

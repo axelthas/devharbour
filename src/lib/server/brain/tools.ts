@@ -11,6 +11,7 @@ import { BRAIN_GRANT_MINUTES, type BrainGrantMinutes } from '../../brainTypes.js
 import type { BrainExecution, BrainGrant } from './state.js';
 import { GOAL_LIMIT, brainDocker, brainState, recordAudit } from './state.js';
 import {
+	publicScreenshotScope,
 	screenshotDashboardOrigin,
 	screenshotFileScope,
 	screenshotGrantIsCurrent,
@@ -95,15 +96,15 @@ export const BRAIN_TOOLS: ToolDefinition[] = [
 				brighten: { type: 'boolean' },
 				delivery: {
 					type: 'string',
-					enum: ['link', 'inline', 'file'],
+					enum: ['link', 'inline', 'file', 'public'],
 					description:
-						'Defaults to link when a dashboard origin is configured, otherwise inline. Use file for authenticated connector downloads.'
+						'Use link for a signed-in dashboard view, file for an authenticated connector download, or public for a one-time link when the operator enables it.'
 				},
 				quality: {
 					type: 'string',
 					enum: SCREENSHOT_QUALITIES,
 					description:
-						'Defaults to native for a browser link and compact otherwise. Large images may exceed the inline size limit.'
+						'Defaults to native for dashboard and one-time links, and compact otherwise. Large images may exceed the inline size limit.'
 				}
 			},
 			required: ['target_id'],
@@ -480,15 +481,25 @@ async function runTool(
 	if (name === 'capture_screenshot') {
 		const args = argumentsOf(input, ['target_id', 'brighten', 'quality', 'delivery']);
 		const origin = screenshotDashboardOrigin();
-		const delivery = args.delivery ?? (origin ? 'link' : 'inline');
+		const publicShare = publicScreenshotScope.getStore();
+		const delivery = args.delivery ?? (publicShare ? 'public' : origin ? 'link' : 'inline');
 		const quality =
-			args.quality === undefined ? (delivery === 'link' ? 'native' : 'compact') : args.quality;
+			args.quality === undefined
+				? delivery === 'link' || delivery === 'public'
+					? 'native'
+					: 'compact'
+				: args.quality;
 		if (!isScreenshotQuality(quality))
 			throw new ToolInputError('quality must be compact, balanced, or native');
 		const targetId = text(args, 'target_id', true, 64);
 		const boost = flag(args, 'brighten');
-		if (delivery !== 'link' && delivery !== 'inline' && delivery !== 'file')
-			throw new ToolInputError('delivery must be link, inline, or file');
+		if (
+			delivery !== 'link' &&
+			delivery !== 'inline' &&
+			delivery !== 'file' &&
+			delivery !== 'public'
+		)
+			throw new ToolInputError('delivery must be link, inline, file, or public');
 		const files = screenshotFileScope.getStore();
 		const grant = await liveGrant(targetId);
 		links.grantId = grant.id;
@@ -501,6 +512,11 @@ async function runTool(
 				'The container run changed. Ask the operator for a new grant.',
 				410
 			);
+		if (delivery === 'public' && !publicShare)
+			throw new ScreenshotError(
+				'The operator has not enabled public screenshot links on this listener.',
+				502
+			);
 		if (delivery === 'file' && !files)
 			throw new ScreenshotError('File delivery requires the authenticated MCP listener.', 502);
 		if (delivery === 'link' && !origin)
@@ -511,6 +527,16 @@ async function runTool(
 		const image = await containerScreenshot(info, { boost, quality });
 		if ((await liveGrant(targetId)) !== grant || !screenshotGrantIsCurrent(grant))
 			throw new BrainAccessError('Screenshot access ended.', 410);
+		if (delivery === 'public' && publicShare) {
+			const file = publicShare.files.issue(grant, image);
+			const url = new URL(file.path, publicShare.origin).href;
+			return {
+				content: [
+					{ type: 'text', text: `One-time screenshot download: ${url} (expires ${file.expiresAt})` }
+				],
+				structuredContent: { ...file, url }
+			};
+		}
 		if (delivery === 'link' && origin) {
 			const view = screenshotViews.issue(grant, image);
 			const url = new URL(view.path, origin).href;

@@ -499,7 +499,8 @@ prepare_arguments() {
     # Explicit flags win over old env-file settings, including PUBLIC_URL and token values.
     ARGS+=(--env BRAIN_MCP_ENABLED=1 --env BRAIN_MCP_TOKEN= --env BRAIN_MCP_PUBLIC_URL=
       --env "BRAIN_MCP_PORT=$BRAIN_PORT" --env "BRAIN_MCP_FUNNEL=$BRAIN_FUNNEL"
-      --env "BRAIN_MCP_FUNNEL_PORT=${BRAIN_FUNNEL_PORT:-10000}")
+      --env "BRAIN_MCP_FUNNEL_PORT=${BRAIN_FUNNEL_PORT:-10000}"
+      --env "BRAIN_MCP_PUBLIC_SCREENSHOTS=${BRAIN_MCP_PUBLIC_SCREENSHOTS:-0}")
     if [[ -n "$BRAIN_TOKEN_FILE" ]]; then
       ARGS+=(--env BRAIN_MCP_TOKEN_FILE=/run/brain-mcp-token
         --mount "type=bind,source=$BRAIN_TOKEN_FILE,target=/run/brain-mcp-token,readonly")
