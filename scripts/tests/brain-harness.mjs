@@ -40,6 +40,7 @@ export async function loadBrain() {
 	await copyStripped('src/lib/brainTypes.ts', join(root, 'brainTypes.js'));
 	await copyStripped('src/lib/server/tailscaleServe.ts', join(root, 'server/tailscaleServe.js'));
 	await copyStripped('src/lib/server/vncScreenshot.ts', join(root, 'server/vncScreenshot.js'));
+	await copyStripped('src/lib/server/displayInput.ts', join(root, 'server/displayInput.js'));
 	await copyStripped('src/lib/screenshotQuality.ts', join(root, 'screenshotQuality.js'));
 	const modules = {};
 	for (const name of BRAIN_MODULES)
@@ -47,6 +48,8 @@ export async function loadBrain() {
 	for (const name of BRAIN_MODULES)
 		modules[name] = await import(pathToFileURL(join(root, `server/brain/${name}.js`)).href);
 	modules.serve = await import(pathToFileURL(join(root, 'server/tailscaleServe.js')).href);
+	modules.vnc = await import(pathToFileURL(join(root, 'server/vncScreenshot.js')).href);
+	modules.displayInput = await import(pathToFileURL(join(root, 'server/displayInput.js')).href);
 	modules.cleanup = () => rm(root, { recursive: true, force: true });
 	return modules;
 }

@@ -37,6 +37,7 @@
 	let minutes = $state<BrainGrantMinutes>(60);
 	let acceptRisks = $state(false);
 	let allowScreenshot = $state(false);
+	let allowInput = $state(false);
 
 	const shown = $derived<BrainTargetPreview | BrainGrantView | null>(grant ?? preview);
 	const needsAcceptance = $derived(
@@ -77,7 +78,9 @@
 				startedAt: preview.startedAt,
 				minutes,
 				acceptRisks,
-				allowScreenshot: container.hasVnc === true && allowScreenshot
+				allowScreenshot: container.hasVnc === true && allowScreenshot,
+				// Input is only possible together with screenshots.
+				allowInput: container.hasVnc === true && allowScreenshot && allowInput
 			});
 			dialog?.close();
 		} catch (cause) {
@@ -206,12 +209,43 @@
 			</section>
 
 			{#if grant?.allowScreenshot}
-				<p class="text-xs">Display screenshots are allowed for this grant.</p>
+				<p class="text-xs">
+					{grant.allowInput
+						? 'Display screenshots and display input are allowed for this grant.'
+						: 'Display screenshots are allowed for this grant.'}
+				</p>
 			{:else if !grant && container.hasVnc}
-				<label class="flex items-start gap-2 text-xs font-medium">
-					<input type="checkbox" bind:checked={allowScreenshot} class="rounded" />
-					Allow Brain to capture and see screenshots of this container’s display.
-				</label>
+				<div class="space-y-2">
+					<label class="flex items-start gap-2 text-xs font-medium">
+						<input
+							type="checkbox"
+							bind:checked={allowScreenshot}
+							onchange={() => {
+								if (!allowScreenshot) allowInput = false;
+							}}
+							class="rounded"
+						/>
+						Allow Brain to capture and see screenshots of this container’s display.
+					</label>
+					<label
+						class="flex items-start gap-2 pl-5 text-xs font-medium {allowScreenshot
+							? ''
+							: 'opacity-50'}"
+					>
+						<input
+							type="checkbox"
+							bind:checked={allowInput}
+							disabled={!allowScreenshot}
+							class="rounded"
+						/>
+						<span>
+							Also allow Brain to click, scroll and type on this display.
+							<span class="block font-normal text-[#4c566a] dark:text-[#d8dee9]/70">
+								Brain can then operate every application that the display shows.
+							</span>
+						</span>
+					</label>
+				</div>
 			{/if}
 			{#if !grant}
 				<fieldset>

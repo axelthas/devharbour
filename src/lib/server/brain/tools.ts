@@ -17,7 +17,15 @@ import {
 	screenshotGrantIsCurrent,
 	screenshotViews
 } from './screenshotFiles.js';
-import { containerScreenshot, ScreenshotError } from '../vncScreenshot.js';
+import { captureDisplay, ScreenshotError, type CapturedDisplay } from '../vncScreenshot.js';
+import {
+	DisplayInputError,
+	INPUT_LIMITS,
+	KEY_NAMES,
+	parseActions,
+	parseCrop,
+	summarizeActions
+} from '../displayInput.js';
 import { isScreenshotQuality, SCREENSHOT_QUALITIES } from '../../screenshotQuality.js';
 import {
 	BrainAccessError,
@@ -75,6 +83,34 @@ const waitSeconds = (fallback: number) => ({
 	description: `Seconds to wait for output or completion (0 to ${MAX_WAIT_SECONDS})`
 });
 
+const DEFAULT_SETTLE_MS = 500;
+const pixel = { type: 'integer', minimum: 0, maximum: INPUT_LIMITS.coordinate };
+/** Options that both display tools share: delivery, quality and an optional region. */
+const DISPLAY_PROPERTIES = {
+	brighten: { type: 'boolean' },
+	delivery: {
+		type: 'string',
+		enum: ['link', 'inline', 'file', 'public'],
+		description:
+			'Use link for a signed-in dashboard view, file for an authenticated connector download, or public for a one-time link when the operator enables it.'
+	},
+	quality: {
+		type: 'string',
+		enum: SCREENSHOT_QUALITIES,
+		description:
+			'Defaults to native for dashboard and one-time links, and compact otherwise. Large images may exceed the inline size limit.'
+	},
+	crop: {
+		type: 'object',
+		description:
+			'Capture only this region, in full display pixels. Quality limits apply to the region.',
+		properties: { x: pixel, y: pixel, width: pixel, height: pixel },
+		required: ['x', 'y', 'width', 'height'],
+		additionalProperties: false
+	}
+};
+const DISPLAY_ARGUMENTS = ['target_id', 'brighten', 'quality', 'delivery', 'crop'];
+
 export const BRAIN_TOOLS: ToolDefinition[] = [
 	{
 		name: 'list_targets',
@@ -88,29 +124,74 @@ export const BRAIN_TOOLS: ToolDefinition[] = [
 		name: 'capture_screenshot',
 		title: 'Capture a granted container display',
 		description:
-			'Capture the granted display and return a private dashboard link when configured. Requires a target_id from list_targets with screenshot_allowed true. No input goes to the display.',
+			'Capture the granted display and return a private dashboard link when configured. Requires a target_id from list_targets with screenshot_allowed true. No input goes to the display. Use crop to read one region of the display in full detail. The result reports the display size and the captured region, so image pixels map to display pixels.',
 		inputSchema: {
 			type: 'object',
-			properties: {
-				target_id: id,
-				brighten: { type: 'boolean' },
-				delivery: {
-					type: 'string',
-					enum: ['link', 'inline', 'file', 'public'],
-					description:
-						'Use link for a signed-in dashboard view, file for an authenticated connector download, or public for a one-time link when the operator enables it.'
-				},
-				quality: {
-					type: 'string',
-					enum: SCREENSHOT_QUALITIES,
-					description:
-						'Defaults to native for dashboard and one-time links, and compact otherwise. Large images may exceed the inline size limit.'
-				}
-			},
+			properties: { target_id: id, ...DISPLAY_PROPERTIES },
 			required: ['target_id'],
 			additionalProperties: false
 		},
 		annotations: { readOnlyHint: true, openWorldHint: false }
+	},
+	{
+		name: 'interact_display',
+		title: 'Click and type on a granted display',
+		description:
+			'Send pointer and key actions to the granted display, wait for it to settle, then capture it like capture_screenshot. Requires a target_id from list_targets with input_allowed true. Coordinates are full display pixels: convert from a scaled or cropped image with the reported display size and region. Actions run in order in one shared VNC session; every button and modifier is released at the end. Input can change or start operations in the applications on the display. Do not send input that the user did not ask for.',
+		inputSchema: {
+			type: 'object',
+			properties: {
+				target_id: id,
+				actions: {
+					type: 'array',
+					minItems: 1,
+					maxItems: INPUT_LIMITS.actions,
+					description: `Up to ${INPUT_LIMITS.actions} actions. type sends at most ${INPUT_LIMITS.textLength} characters; newline is Return and tab is Tab. key accepts one character or ${KEY_NAMES.join(', ')}. wait actions total at most ${INPUT_LIMITS.totalWaitMs} ms.`,
+					items: {
+						type: 'object',
+						properties: {
+							type: {
+								type: 'string',
+								enum: ['move', 'click', 'drag', 'scroll', 'type', 'key', 'wait']
+							},
+							x: pixel,
+							y: pixel,
+							to_x: { ...pixel, description: 'drag end' },
+							to_y: { ...pixel, description: 'drag end' },
+							button: { type: 'string', enum: ['left', 'middle', 'right'], default: 'left' },
+							count: { type: 'integer', enum: [1, 2], default: 1 },
+							direction: { type: 'string', enum: ['up', 'down', 'left', 'right'], default: 'down' },
+							amount: {
+								type: 'integer',
+								minimum: 1,
+								maximum: INPUT_LIMITS.scrollAmount,
+								default: 1
+							},
+							text: { type: 'string', minLength: 1, maxLength: INPUT_LIMITS.textLength },
+							key: { type: 'string', minLength: 1 },
+							modifiers: {
+								type: 'array',
+								items: { type: 'string', enum: ['ctrl', 'shift', 'alt', 'super'] }
+							},
+							ms: { type: 'integer', minimum: 0, maximum: INPUT_LIMITS.waitMs }
+						},
+						required: ['type'],
+						additionalProperties: false
+					}
+				},
+				settle_ms: {
+					type: 'integer',
+					minimum: 0,
+					maximum: INPUT_LIMITS.settleMs,
+					default: DEFAULT_SETTLE_MS,
+					description: 'Wait after the last action before the capture'
+				},
+				...DISPLAY_PROPERTIES
+			},
+			required: ['target_id', 'actions'],
+			additionalProperties: false
+		},
+		annotations: { readOnlyHint: false, destructiveHint: true, openWorldHint: false }
 	},
 	{
 		name: 'open_shell',
@@ -434,6 +515,7 @@ export async function callTool(name: string, input: unknown): Promise<ToolResult
 			cause instanceof ToolInputError ||
 			cause instanceof BrainAccessError ||
 			cause instanceof ScreenshotError ||
+			cause instanceof DisplayInputError ||
 			cause instanceof BrainExecutionError;
 		const message = known ? (cause as Error).message : 'The tool failed unexpectedly';
 		const denied =
@@ -472,103 +554,167 @@ function goalOf(args: Arguments): string {
 	return goal;
 }
 
+type Delivery = 'link' | 'inline' | 'file' | 'public';
+
+/** Image geometry for Brain: display size, captured region and encoded image size. */
+function geometry(captured: CapturedDisplay) {
+	return {
+		display: captured.display,
+		region: captured.region,
+		image_size: captured.imageSize
+	};
+}
+
+/** One line that tells Brain how image pixels map to display pixels. */
+function geometryText({ display, region, imageSize }: CapturedDisplay): string {
+	return `Display ${display.width} x ${display.height}; image shows region x ${region.x}, y ${region.y}, ${region.width} x ${region.height} at ${imageSize.width} x ${imageSize.height}.`;
+}
+
+/**
+ * Capture, or send input and then capture, on a granted display. Screenshot permission is
+ * required for both; input also requires the separate input permission. The grant is checked
+ * again after the VNC handshake, before any input, and again before the image is returned.
+ */
+async function displayTool(
+	interact: boolean,
+	input: unknown,
+	describe: (target: string | undefined, detail: string) => void,
+	links: AuditLinks
+): Promise<ToolResult> {
+	const args = argumentsOf(
+		input,
+		interact ? [...DISPLAY_ARGUMENTS, 'actions', 'settle_ms'] : DISPLAY_ARGUMENTS
+	);
+	const origin = screenshotDashboardOrigin();
+	const publicShare = publicScreenshotScope.getStore();
+	const files = screenshotFileScope.getStore();
+	const delivery = args.delivery ?? (publicShare ? 'public' : origin ? 'link' : 'inline');
+	if (delivery !== 'link' && delivery !== 'inline' && delivery !== 'file' && delivery !== 'public')
+		throw new ToolInputError('delivery must be link, inline, file, or public');
+	const quality =
+		args.quality ?? (delivery === 'link' || delivery === 'public' ? 'native' : 'compact');
+	if (!isScreenshotQuality(quality))
+		throw new ToolInputError('quality must be compact, balanced, or native');
+	const targetId = text(args, 'target_id', true, 64);
+	const boost = flag(args, 'brighten');
+	const crop = parseCrop(args.crop);
+	const actions = interact ? parseActions(args.actions) : undefined;
+	const settleMs = integer(args, 'settle_ms', INPUT_LIMITS.settleMs) ?? DEFAULT_SETTLE_MS;
+	const grant = await liveGrant(targetId);
+	links.grantId = grant.id;
+	describe(
+		grant.containerName,
+		actions ? `Display input: ${summarizeActions(actions)}` : 'Capture container display'
+	);
+	if (!grant.allowScreenshot)
+		throw new BrainAccessError('The operator did not allow screenshots for this grant.', 403);
+	if (actions && !grant.allowInput)
+		throw new BrainAccessError('The operator did not allow display input for this grant.', 403);
+	const info = await brainDocker().getContainer(grant.containerId).inspect();
+	if (info.Id !== grant.containerId || info.State.StartedAt !== grant.startedAt)
+		throw new BrainAccessError('The container run changed. Ask the operator for a new grant.', 410);
+	if (delivery === 'public' && !publicShare)
+		throw new ScreenshotError(
+			'The operator has not enabled public screenshot links on this listener.',
+			502
+		);
+	if (delivery === 'file' && !files)
+		throw new ScreenshotError('File delivery requires the authenticated MCP listener.', 502);
+	if (delivery === 'link' && !origin)
+		throw new ScreenshotError('Set the DevHarbour dashboard ORIGIN to create browser links.', 502);
+	const captured = await captureDisplay(info, {
+		boost,
+		quality,
+		crop,
+		input: actions && {
+			actions,
+			settleMs,
+			authorize: async () => {
+				const current = await liveGrant(targetId);
+				if (current !== grant || !current.allowInput || !screenshotGrantIsCurrent(current))
+					throw new BrainAccessError('Display input access ended.', 410);
+			}
+		}
+	});
+	if ((await liveGrant(targetId)) !== grant || !screenshotGrantIsCurrent(grant))
+		throw new BrainAccessError('Screenshot access ended.', 410);
+	return deliverCapture(grant, captured, delivery, { origin, publicShare, files });
+}
+
+/** Return a capture in the requested delivery mode, with its geometry. */
+function deliverCapture(
+	grant: BrainGrant,
+	captured: CapturedDisplay,
+	delivery: Delivery,
+	sinks: {
+		origin?: string;
+		publicShare?: ReturnType<typeof publicScreenshotScope.getStore>;
+		files?: ReturnType<typeof screenshotFileScope.getStore>;
+	}
+): ToolResult {
+	const { image } = captured;
+	const shape = geometry(captured);
+	const where = geometryText(captured);
+	if (delivery === 'public' && sinks.publicShare) {
+		const file = sinks.publicShare.files.issue(grant, image);
+		const url = new URL(file.path, sinks.publicShare.origin).href;
+		return {
+			content: [
+				{
+					type: 'text',
+					text: `One-time screenshot download: ${url} (expires ${file.expiresAt}). ${where}`
+				}
+			],
+			structuredContent: { ...file, url, ...shape }
+		};
+	}
+	if (delivery === 'link' && sinks.origin) {
+		const view = screenshotViews.issue(grant, image);
+		const url = new URL(view.path, sinks.origin).href;
+		return {
+			content: [
+				{
+					type: 'text',
+					text: `Open screenshot in DevHarbour: ${url} (expires ${view.expiresAt}). ${where}`
+				}
+			],
+			structuredContent: { url, expiresAt: view.expiresAt, ...shape }
+		};
+	}
+	if (delivery === 'file' && sinks.files) {
+		const file = sinks.files.issue(grant, image);
+		return {
+			content: [
+				{
+					type: 'text',
+					text: `Screenshot captured. Download it with the authenticated DevHarbour connection. ${where}`
+				}
+			],
+			structuredContent: { file, ...shape }
+		};
+	}
+	if (image.length > 750_000)
+		throw new ScreenshotError(
+			'Screenshot exceeds the MCP image size limit. Use authenticated file delivery, choose a lower quality or a crop, or download from the dashboard.',
+			502
+		);
+	return {
+		content: [
+			{ type: 'text', text: where },
+			{ type: 'image', data: image.toString('base64'), mimeType: 'image/jpeg' }
+		],
+		structuredContent: shape
+	};
+}
+
 async function runTool(
 	name: string,
 	input: unknown,
 	describe: (target: string | undefined, detail: string) => void,
 	links: AuditLinks
 ): Promise<ToolResult> {
-	if (name === 'capture_screenshot') {
-		const args = argumentsOf(input, ['target_id', 'brighten', 'quality', 'delivery']);
-		const origin = screenshotDashboardOrigin();
-		const publicShare = publicScreenshotScope.getStore();
-		const delivery = args.delivery ?? (publicShare ? 'public' : origin ? 'link' : 'inline');
-		const quality =
-			args.quality === undefined
-				? delivery === 'link' || delivery === 'public'
-					? 'native'
-					: 'compact'
-				: args.quality;
-		if (!isScreenshotQuality(quality))
-			throw new ToolInputError('quality must be compact, balanced, or native');
-		const targetId = text(args, 'target_id', true, 64);
-		const boost = flag(args, 'brighten');
-		if (
-			delivery !== 'link' &&
-			delivery !== 'inline' &&
-			delivery !== 'file' &&
-			delivery !== 'public'
-		)
-			throw new ToolInputError('delivery must be link, inline, file, or public');
-		const files = screenshotFileScope.getStore();
-		const grant = await liveGrant(targetId);
-		links.grantId = grant.id;
-		describe(grant.containerName, 'Capture container display');
-		if (!grant.allowScreenshot)
-			throw new BrainAccessError('The operator did not allow screenshots for this grant.', 403);
-		const info = await brainDocker().getContainer(grant.containerId).inspect();
-		if (info.Id !== grant.containerId || info.State.StartedAt !== grant.startedAt)
-			throw new BrainAccessError(
-				'The container run changed. Ask the operator for a new grant.',
-				410
-			);
-		if (delivery === 'public' && !publicShare)
-			throw new ScreenshotError(
-				'The operator has not enabled public screenshot links on this listener.',
-				502
-			);
-		if (delivery === 'file' && !files)
-			throw new ScreenshotError('File delivery requires the authenticated MCP listener.', 502);
-		if (delivery === 'link' && !origin)
-			throw new ScreenshotError(
-				'Set the DevHarbour dashboard ORIGIN to create browser links.',
-				502
-			);
-		const image = await containerScreenshot(info, { boost, quality });
-		if ((await liveGrant(targetId)) !== grant || !screenshotGrantIsCurrent(grant))
-			throw new BrainAccessError('Screenshot access ended.', 410);
-		if (delivery === 'public' && publicShare) {
-			const file = publicShare.files.issue(grant, image);
-			const url = new URL(file.path, publicShare.origin).href;
-			return {
-				content: [
-					{ type: 'text', text: `One-time screenshot download: ${url} (expires ${file.expiresAt})` }
-				],
-				structuredContent: { ...file, url }
-			};
-		}
-		if (delivery === 'link' && origin) {
-			const view = screenshotViews.issue(grant, image);
-			const url = new URL(view.path, origin).href;
-			return {
-				content: [
-					{
-						type: 'text',
-						text: `Open screenshot in DevHarbour: ${url} (expires ${view.expiresAt})`
-					}
-				],
-				structuredContent: { url, expiresAt: view.expiresAt }
-			};
-		}
-		if (delivery === 'file' && files) {
-			const file = files.issue(grant, image);
-			return {
-				content: [
-					{
-						type: 'text',
-						text: 'Screenshot captured. Download it with the authenticated DevHarbour connection.'
-					}
-				],
-				structuredContent: { file }
-			};
-		}
-		if (image.length > 750_000)
-			throw new ScreenshotError(
-				'Screenshot exceeds the MCP image size limit. Use authenticated file delivery, choose a lower quality, or download from the dashboard.',
-				502
-			);
-		return { content: [{ type: 'image', data: image.toString('base64'), mimeType: 'image/jpeg' }] };
-	}
+	if (name === 'capture_screenshot' || name === 'interact_display')
+		return displayTool(name === 'interact_display', input, describe, links);
 	if (name === 'list_targets') {
 		argumentsOf(input, []);
 		pruneExpiredGrants();
@@ -577,6 +723,7 @@ async function runTool(
 			return {
 				target_id: view.id,
 				...(view.allowScreenshot ? { screenshot_allowed: true } : {}),
+				...(view.allowInput ? { input_allowed: true } : {}),
 				name: view.containerName,
 				kind: view.kind,
 				...(view.composeProject ? { compose_project: view.composeProject } : {}),

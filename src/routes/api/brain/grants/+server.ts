@@ -20,15 +20,18 @@ export const POST: RequestHandler = async ({ request }) => {
 		throw error(400, 'Invalid JSON body');
 	}
 	const fields = (body && typeof body === 'object' ? body : {}) as Record<string, unknown>;
-	const { containerId, startedAt, minutes, acceptRisks, allowScreenshot } = fields;
+	const { containerId, startedAt, minutes, acceptRisks, allowScreenshot, allowInput } = fields;
 	if (
 		typeof containerId !== 'string' ||
 		typeof startedAt !== 'string' ||
 		typeof acceptRisks !== 'boolean' ||
 		(allowScreenshot !== undefined && typeof allowScreenshot !== 'boolean') ||
+		(allowInput !== undefined && typeof allowInput !== 'boolean') ||
 		!BRAIN_GRANT_MINUTES.includes(minutes as BrainGrantMinutes)
 	)
 		throw error(400, 'Send containerId, startedAt, minutes and acceptRisks');
+	if (allowInput === true && allowScreenshot !== true)
+		throw error(400, 'Display input requires screenshot access.');
 	try {
 		const { target } = await inspectBrainTarget(containerId);
 		if (target.startedAt !== startedAt)
@@ -36,7 +39,7 @@ export const POST: RequestHandler = async ({ request }) => {
 		if (requiresAcceptance(target.exposure) && !acceptRisks)
 			throw error(400, 'Accept the listed risks to grant access to this container.');
 		const grant = createGrant(
-			{ ...target, allowScreenshot: allowScreenshot === true },
+			{ ...target, allowScreenshot: allowScreenshot === true, allowInput: allowInput === true },
 			minutes as BrainGrantMinutes
 		);
 		return json(grantView(grant), { status: 201 });
