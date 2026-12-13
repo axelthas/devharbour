@@ -65,10 +65,23 @@ export function brainSettings(env: Record<string, string | undefined>): BrainSet
 		if (parsed.protocol !== 'https:' || parsed.username || parsed.password)
 			throw new Error('BRAIN_MCP_PUBLIC_URL must be an HTTPS URL without credentials');
 	}
-	const sharing = env.BRAIN_MCP_PUBLIC_SCREENSHOTS;
-	if (sharing !== undefined && sharing !== '0' && sharing !== '1')
-		throw new Error('BRAIN_MCP_PUBLIC_SCREENSHOTS must be 0 or 1');
-	return { token, port, publicUrl, ...(sharing === '1' ? { publicScreenshotLinks: true } : {}) };
+	return {
+		token,
+		port,
+		publicUrl,
+		...(publicScreenshotsConfigured(env.DEVHARBOUR_CONFIG) ? { publicScreenshotLinks: true } : {})
+	};
+}
+
+/** Read the managed JSON setting at startup. Missing, unreadable or invalid config stays off. */
+function publicScreenshotsConfigured(path: string | undefined): boolean {
+	if (!path?.startsWith('/')) return false;
+	try {
+		const config = JSON.parse(readFileSync(path, 'utf8'));
+		return config?.schemaVersion === 1 && config?.settings?.['brain-public-screenshots'] === true;
+	} catch {
+		return false;
+	}
 }
 
 /** Compare fixed-length digests, so timing reveals neither content nor length. */

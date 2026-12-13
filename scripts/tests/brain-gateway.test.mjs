@@ -301,6 +301,30 @@ test('dashboard screenshot links allow repeat views only while their grant is cu
 	}
 });
 
+test('public screenshots only enable from an explicit true in managed JSON', async (t) => {
+	const { brainSettings } = brain.gateway;
+	const directory = await mkdtemp(join(tmpdir(), 'ddash-screenshot-settings-'));
+	t.after(() => rm(directory, { recursive: true, force: true }));
+	const path = join(directory, 'config.json');
+	const env = { BRAIN_MCP_TOKEN: TOKEN, BRAIN_MCP_PUBLIC_SCREENSHOTS: '1' };
+	assert.equal(brainSettings(env).publicScreenshotLinks, undefined);
+	assert.equal(brainSettings({ ...env, DEVHARBOUR_CONFIG: path }).publicScreenshotLinks, undefined);
+	for (const [value, enabled] of [
+		[undefined, undefined],
+		[false, undefined],
+		['true', undefined],
+		[true, true]
+	]) {
+		await writeFile(
+			path,
+			JSON.stringify({ schemaVersion: 1, settings: { 'brain-public-screenshots': value } })
+		);
+		assert.equal(brainSettings({ ...env, DEVHARBOUR_CONFIG: path }).publicScreenshotLinks, enabled);
+	}
+	await writeFile(path, '{');
+	assert.equal(brainSettings({ ...env, DEVHARBOUR_CONFIG: path }).publicScreenshotLinks, undefined);
+});
+
 /** Issue a public reference using the same request-local store as capture_screenshot. */
 async function publicFixture(t, enabled = true, localOnly = false) {
 	const id = '4'.repeat(64);

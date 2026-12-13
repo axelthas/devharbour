@@ -41,7 +41,7 @@ Use a disposable test display with known colours. Verify the viewer, download an
 
 ## One-time HTTPS links
 
-- Public delivery is off by default. Set `BRAIN_MCP_PUBLIC_SCREENSHOTS=1` only on an instance where the operator accepts bearer-by-link sharing and the existing public Brain HTTPS `/mcp` endpoint is configured. The setting does not create a Funnel or open a new port.
+- Public delivery is off by default. In the managed DevHarbour JSON config, set `settings["brain-public-screenshots"]` to `true`, or enable **One-time public screenshot links** in Settings and apply the change to recreate DevHarbour. This requires the existing public Brain HTTPS `/mcp` endpoint. An absent key, `false`, or an unreadable or malformed config leaves sharing off. There is no environment-variable override. The setting does not create a Funnel or open a new port.
 - With the setting enabled and a valid public endpoint, the screenshot tool defaults to `delivery: "public"` with native quality so older connectors can use it. Explicit `link`, `inline` and `file` modes retain their existing behavior.
 - The returned URL is a credential for one GET of this frame only. It expires after 60 seconds at most. Expiration, grant revocation or a container restart prevents download. The authenticated MCP route and private file route still require their bearer credential.
 - Fetch immediately from the intended attachment flow. Do not post the URL to chat, send it to a preview service, or log it. A preview GET can consume it. Store the resulting attachment only in the requested destination.

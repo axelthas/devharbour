@@ -502,7 +502,7 @@ def launch_argv(config, settings, owner, fingerprint, config_path=None):
     arguments = ['bash', str(ROOT / 'run-dashboard.sh'), '--non-interactive']
     skip_dock = default_dock_unsupported(config, settings)
     for key, value in settings.items():
-        if key == 'source-checkout' or (key == 'local-service-dock' and skip_dock):
+        if key in {'source-checkout', 'brain-public-screenshots'} or (key == 'local-service-dock' and skip_dock):
             continue
         # The implied all-interfaces default applies only where local app viewing runs.
         if key == 'local-allow-wildcard-bindings' and key not in config['settings'] and (skip_dock or not settings.get('local-service-dock')):
@@ -649,7 +649,7 @@ def print_summary(config, settings, path):
 
 def exposed(settings):
     """Identify settings widening access or granting host-network authority."""
-    return {key: settings.get(key) for key in ['bind-address', 'origin', 'tailscale-socket', 'brain-funnel', 'tailscale-allow-wildcard-bindings'] if settings.get(key) and not (key == 'bind-address' and settings[key] in {'127.0.0.1', '::1', 'localhost'})}
+    return {key: settings.get(key) for key in ['bind-address', 'origin', 'tailscale-socket', 'brain-funnel', 'brain-public-screenshots', 'tailscale-allow-wildcard-bindings'] if settings.get(key) and not (key == 'bind-address' and settings[key] in {'127.0.0.1', '::1', 'localhost'})}
 
 
 def manage(args, config, owner):
