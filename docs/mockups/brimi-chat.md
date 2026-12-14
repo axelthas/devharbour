@@ -8,12 +8,13 @@ The desktop Prompt direction is implemented on `feat/brimi-agent-chat`.
 
 ## Mobile
 
-[Explore the mobile mockup](https://app.clickup.com/9012329445/artifact/8cjuez5-136612?version=2). It shows four screens:
+[Explore the mobile mockup](https://app.clickup.com/9012329445/artifact/8cjuez5-136612?version=3). It shows five screens:
 
-1. Start a chat: Brimi is the first tab. A small Brimi sits on the composer. Sending opens the session full screen, without the tab bar.
+1. Start a chat: Brimi is the first tab. Sending opens the session full screen, without the tab bar.
 2. Choose where he works: Works in is a bottom sheet with a grant action on each row. Drag it down to close.
-3. Approve on the go: permission asks have 44 px targets for Allow once, For this session, and Deny.
-4. One Containers tab: devcontainers, Compose stacks and standalone containers are in one list, grouped by type. A stack expands to show its services and their ports.
+3. Brimi is thinking: an animated Brimi and thinking status appear inline in the conversation while he prepares an answer. Brimi no longer sits on the composer; running a command has a separate status.
+4. Approve on the go: permission asks have 44 px targets for Allow once, For this session, and Deny.
+5. One Containers tab: devcontainers, Compose stacks and standalone containers are in one list, grouped by type. A stack expands to show its services and their ports.
 
 The composer has soft corners and keeps only the mode and Works in. The model and tool settings move to the session menu.
 
