@@ -24,16 +24,7 @@
 		PinOff
 	} from 'lucide-svelte';
 	import { resolve } from '$app/paths';
-	import {
-		Bot,
-		Code,
-		Layers,
-		EyeOff as Unload,
-		Files,
-		Globe,
-		ListChecks,
-		Square
-	} from 'lucide-svelte';
+	import { Code, Layers, EyeOff as Unload, Files, Globe, ListChecks, Square } from 'lucide-svelte';
 	import EditorApp from '$lib/components/EditorApp.svelte';
 	import EditorSessions from '$lib/components/EditorSessions.svelte';
 	import { EditorStore, type EditorTarget } from '$lib/editor.svelte';
@@ -58,6 +49,7 @@
 	import SettingsBanner from '$lib/settings/SettingsBanner.svelte';
 	import { untrack, type Snippet, setContext } from 'svelte';
 	import brandIcon from '$lib/assets/favicon.svg';
+	import brimiIcon from '$lib/assets/brimi.svg';
 	import { SvelteMap, SvelteSet } from 'svelte/reactivity';
 	import type {
 		ContainerData,
@@ -1020,6 +1012,15 @@
 					data-sveltekit-noscroll
 					><House size={19} />{#if dockExpanded}<span>Home</span>{/if}</a
 				>
+				<a
+					href={resolve('/apps/devharbour/agent')}
+					class="dock-control"
+					aria-current={agentRoute ? 'page' : undefined}
+					title="Brimi"
+					aria-label="Brimi"
+					><img src={brimiIcon} alt="" width="22" height="19" />{#if dockExpanded}<span>Brimi</span
+						>{/if}</a
+				>
 				<div class="min-h-0 flex-1 overflow-auto">
 					<div class="dock-group space-y-1 border-t border-[#d8dee9] py-2 dark:border-[#434c5e]">
 						{#if dockExpanded}<p class="dock-section-label px-2">DevHarbour apps</p>{/if}
@@ -1041,15 +1042,6 @@
 							aria-label="Workspace Editor"
 							data-sveltekit-noscroll
 							><Files size={17} />{#if dockExpanded}<span>Editor</span>{/if}</a
-						>
-						<a
-							href={resolve('/apps/devharbour/agent')}
-							class="dock-control"
-							class:dock-app={dockExpanded}
-							aria-current={agentRoute ? 'page' : undefined}
-							title="Agent"
-							aria-label="Agent"
-							><Bot size={17} />{#if dockExpanded}<span>Agent</span>{/if}</a
 						>
 						<a
 							href={resolve('/apps/devharbour/artifacts')}
@@ -1288,9 +1280,9 @@
 							</p>
 						</div>
 					{:else if agentRoute}
-						<Bot size={19} />
+						<img src={brimiIcon} alt="" width="24" height="21" />
 						<div class="min-w-0">
-							<h1 class="font-semibold">Agent</h1>
+							<h1 class="font-semibold">Brimi</h1>
 							<p class="text-xs opacity-70">OpenCode in this instance</p>
 						</div>
 					{:else if artifactsRoute}

@@ -119,7 +119,7 @@ test('OpenCode launch is explicit and a failed launch can be dismissed', async (
 		return route.fulfill({ status: 503, json: { message: 'Fixture: OpenCode unavailable.' } });
 	});
 	await mockAgentSession(page);
-	await page.getByRole('link', { name: 'Agent' }).click();
+	await page.getByRole('link', { name: 'Brimi' }).click();
 	await page.getByRole('button', { name: /^TUI fixture/ }).click();
 	await page.getByRole('button', { name: 'TUI', exact: true }).click();
 	await expect(page.getByRole('heading', { name: 'OpenCode TUI' })).toBeVisible();
@@ -177,7 +177,7 @@ test('the Agent app shows the OpenCode TUI in wterm', async ({ page }) => {
 	try {
 		await page.route('**/api/ai/open', (route) => route.fulfill({ json: { terminalId: id } }));
 		await mockAgentSession(page);
-		await page.getByRole('link', { name: 'Agent' }).click();
+		await page.getByRole('link', { name: 'Brimi' }).click();
 		await page.getByRole('button', { name: /^TUI fixture/ }).click();
 		await page.getByRole('button', { name: 'TUI', exact: true }).click();
 		await page.getByRole('button', { name: 'Open in TUI' }).click();

@@ -4,12 +4,12 @@
 	MCP calls fold into one card per container.
 -->
 <script lang="ts">
+	import brimiIcon from '$lib/assets/brimi.svg';
 	/* eslint-disable svelte/no-at-html-tags -- markdown() sanitizes all rendered HTML. */
 	import { Marked } from 'marked';
 	import sanitizeHtml from 'sanitize-html';
 	import { withArtifactCsp } from '$lib/agentArtifactPreview';
 	import {
-		Bot,
 		Box,
 		Check,
 		ChevronRight,
@@ -264,12 +264,10 @@
 	</article>
 {:else if message.type === 'assistant'}
 	<!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_noninteractive_element_interactions -->
-	<article class="max-w-full space-y-3" aria-label="OpenCode response" onclick={copyCode}>
+	<article class="max-w-full space-y-3" aria-label="Brimi response" onclick={copyCode}>
 		{#if lead}
 			<div class="flex items-center gap-2 pt-1 text-sm font-medium">
-				<span class="grid size-6 place-items-center rounded-lg bg-[#b48ead]/20"
-					><Bot size={14} class="text-[#b48ead]" /></span
-				>OpenCode
+				<img src={brimiIcon} alt="" width="24" height="20" />Brimi
 			</div>
 		{/if}
 		{#each items as item (item.key)}
