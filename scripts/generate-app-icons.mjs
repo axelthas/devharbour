@@ -1,5 +1,5 @@
 /**
- * Generate the raster app icons from the DevHarbour puffin vector.
+ * Generate the raster app icons from the DevHarbour pixel puffin vector.
  *
  * iOS Safari ignores SVG icons for "Add to Home Screen". Without a PNG
  * apple-touch-icon it uses a page screenshot or a letter tile. This script

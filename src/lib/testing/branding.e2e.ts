@@ -4,17 +4,30 @@ import { expect, test } from '@playwright/test';
 import { SERVER_INFO } from '../server/brain/mcp';
 import { loginTerminalTest } from './terminalFixtures';
 
-const nordColours = new Set(['#2e3440', '#eceff4', '#88c0d0', '#d08770', '#ebcb8b']);
+/** Tile, puffin and lettering colours of the CLI banner (`scripts/devharbour_banner.py`). */
+const brandColours = new Set([
+	'#2e3440',
+	'#4c566a',
+	'#eceff4',
+	'#8f9aaf',
+	'#ebcb8b',
+	'#81a1c1',
+	'#bf616a',
+	'#d08770',
+	'#8fbcbb',
+	'#88c0d0',
+	'#5e81ac'
+]);
 
-test('brand assets are standalone Nord vectors and package metadata agrees', () => {
+test('brand assets are standalone banner-coloured vectors and package metadata agrees', () => {
 	for (const path of ['src/lib/assets/favicon.svg', 'static/devharbour-logo.svg']) {
 		const svg = readFileSync(path, 'utf8');
 		expect(svg).toContain('<svg');
 		expect(svg).toContain('DevHarbour');
 		expect(svg).not.toMatch(/<image\b|<script\b|<foreignObject\b|<text\b|href=/i);
-		const colours = [...svg.matchAll(/fill="(#[a-f0-9]{6})"/g)].map((match) => match[1]);
+		const colours = [...svg.matchAll(/(?:fill|stroke)="(#[a-f0-9]{6})"/g)].map((match) => match[1]);
 		expect(colours.length).toBeGreaterThan(0);
-		for (const colour of colours) expect(nordColours.has(colour)).toBe(true);
+		for (const colour of colours) expect(brandColours.has(colour)).toBe(true);
 	}
 	const manifest = JSON.parse(readFileSync('package.json', 'utf8'));
 	const lock = JSON.parse(readFileSync('package-lock.json', 'utf8'));
