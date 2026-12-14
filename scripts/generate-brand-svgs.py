@@ -31,7 +31,7 @@ FAVICON = ROOT / 'src/lib/assets/favicon.svg'
 LOGO = ROOT / 'static/devharbour-logo.svg'
 # Nord polar night, the full logo background.
 TILE = '#2e3440'
-BADGE = '#3b4252'
+BADGE = '#182338'
 SNOW = '#eceff4'
 FROST = '#88c0d0'
 # The H of HARBOUR begins in column 25 in the terminal wordmark.

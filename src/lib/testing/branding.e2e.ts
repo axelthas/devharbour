@@ -7,7 +7,7 @@ import { loginTerminalTest } from './terminalFixtures';
 /** Nord colours used by the badge, pixel puffin and two-tone lettering. */
 const brandColours = new Set([
 	'#2e3440',
-	'#3b4252',
+	'#182338',
 	'#4c566a',
 	'#eceff4',
 	'#8f9aaf',

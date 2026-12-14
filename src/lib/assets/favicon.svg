@@ -1,7 +1,7 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="244" height="244" viewBox="0 0 32 32" role="img" aria-labelledby="title">
 	<title id="title">DevHarbour puffin</title>
 	<g transform="translate(0 0)">
-		<circle cx="16" cy="16" r="15" fill="#3b4252" stroke="#88c0d0" stroke-width="1.5" />
+		<circle cx="16" cy="16" r="15" fill="#182338" stroke="#88c0d0" stroke-width="1.5" />
 		<g transform="translate(4 4) scale(.75)">
 			<path fill="#4c566a" d="M12 4h6v1h-6zM10 5h10v1h-10zM9 6h12v1h-12zM8 7h2v1h-2zM20 7h2v1h-2zM8 8h1v1h-1zM7 9h1v1h-1zM7 10h1v1h-1zM7 11h1v1h-1zM7 12h1v1h-1zM7 13h2v1h-2zM8 14h2v1h-2zM8 15h4v1h-4zM18 15h3v1h-3zM7 16h15v1h-15zM6 17h10v1h-10zM21 17h1v1h-1zM5 18h10v1h-10zM22 18h1v1h-1zM4 19h10v1h-10zM23 19h1v1h-1zM4 20h9v1h-9zM23 20h1v1h-1zM3 21h10v1h-10zM23 21h1v1h-1zM3 22h10v1h-10zM23 22h1v1h-1zM3 23h11v1h-11zM22 23h1v1h-1zM4 24h10v1h-10zM22 24h1v1h-1zM5 25h10v1h-10zM21 25h1v1h-1zM6 26h15v1h-15z" />
 			<path fill="#eceff4" d="M10 7h10v1h-10zM9 8h13v1h-13zM8 9h8v1h-8zM18 9h4v1h-4zM8 10h4v1h-4zM18 10h4v1h-4zM8 11h14v1h-14zM8 12h14v1h-14zM9 13h13v1h-13zM10 14h12v1h-12zM12 15h6v1h-6zM16 17h5v1h-5zM15 18h7v1h-7zM14 19h9v1h-9zM13 20h10v1h-10zM13 21h10v1h-10zM13 22h10v1h-10zM14 23h8v1h-8zM14 24h8v1h-8zM15 25h6v1h-6z" />
