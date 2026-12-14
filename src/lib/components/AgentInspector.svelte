@@ -28,6 +28,7 @@
 		/** True before the first send: usage and artifacts are empty */
 		draft: boolean;
 		disabled?: boolean;
+		embedded?: boolean;
 		onTools: (next: AgentTools) => void;
 		onOpenArtifact: (path: string) => void;
 		onClose: () => void;
@@ -41,6 +42,7 @@
 		artifacts,
 		draft,
 		disabled = false,
+		embedded = false,
 		onTools,
 		onOpenArtifact,
 		onClose
@@ -108,7 +110,9 @@
 </script>
 
 <aside
-	class="flex h-full w-80 shrink-0 flex-col overflow-y-auto border-l border-[#d8dee9] bg-[#f8f9fb] text-sm dark:border-[#434c5e] dark:bg-[#2e3440]"
+	class="flex shrink-0 flex-col text-sm {embedded
+		? 'w-full'
+		: 'h-full w-80 overflow-y-auto border-l border-[#d8dee9] bg-[#f8f9fb] dark:border-[#434c5e] dark:bg-[#2e3440]'}"
 	aria-label="Session"
 >
 	<header

@@ -57,7 +57,7 @@
 	}
 </script>
 
-<MNavBar back={{ href: resolve('/mobile/services'), label: 'Services' }} />
+<MNavBar back={{ href: resolve('/mobile/containers'), label: 'Containers' }} />
 
 {#if !stack}
 	<p class="px-8 py-12 text-center text-[16px] text-m-dim">This stack has no containers now.</p>

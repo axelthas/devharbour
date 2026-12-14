@@ -6,8 +6,14 @@
 	let {
 		mode,
 		disabled = false,
+		mobile = false,
 		onChange
-	}: { mode: AgentMode; disabled?: boolean; onChange: (mode: AgentMode) => void } = $props();
+	}: {
+		mode: AgentMode;
+		disabled?: boolean;
+		mobile?: boolean;
+		onChange: (mode: AgentMode) => void;
+	} = $props();
 	const modes = [
 		{
 			id: 'build',
@@ -36,7 +42,9 @@
 			aria-checked={mode === m.id}
 			title={m.title}
 			{disabled}
-			class="flex h-7 items-center gap-1.5 rounded-md px-2 text-sm transition {mode === m.id
+			class="flex {mobile
+				? 'min-h-11'
+				: 'h-7'} items-center gap-1.5 rounded-md px-2 text-sm transition {mode === m.id
 				? 'bg-white font-medium shadow-[0_1px_2px_#0002] dark:bg-[#434c5e]'
 				: 'opacity-70 hover:opacity-100'}"
 			onclick={() => onChange(m.id)}

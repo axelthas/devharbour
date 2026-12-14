@@ -131,7 +131,7 @@ test.describe('interface choice', () => {
 test.describe('screens fit a phone', () => {
 	test.beforeEach(async ({ page }) => login(page));
 
-	for (const tab of ['containers', 'workspaces', 'services', 'terminals'] as const) {
+	for (const tab of ['containers', 'workspaces', 'terminals'] as const) {
 		test(`${tab} tab`, async ({ page }) => {
 			await page.goto(`/mobile/${tab}`);
 			await expect(

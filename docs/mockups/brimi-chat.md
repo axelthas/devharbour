@@ -18,6 +18,6 @@ The desktop Prompt direction is implemented on `feat/brimi-agent-chat`.
 
 The composer has soft corners and keeps only the mode and Works in. The model and tool settings move to the session menu.
 
-The tab bar has five tabs: Brimi, Containers, Workspaces, Terminals and Brain. Services is merged into Containers. The mobile design is not implemented yet.
+The tab bar has five tabs: Brimi, Containers, Workspaces, Terminals and Brain. Services is merged into Containers. The mobile design is implemented on `feat/brimi-mobile`. Browser session navigation preserves the running turn.
 
 The earlier `lundi-agent.svg` is a historical concept and does not reflect the chosen name or navigation placement.
