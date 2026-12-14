@@ -89,7 +89,7 @@ def badge(left, top):
     return [
         '\t<g transform="translate(%d %d)">' % (left, top),
         '\t\t<circle cx="16" cy="16" r="15" fill="%s" stroke="%s" stroke-width="1.5" />' % (BADGE, FROST),
-        '\t\t<g transform="translate(1.92 1.92) scale(.88)">',
+        '\t\t<g transform="translate(3.2 3.2) scale(.80)">',
         *['\t\t' + path for path in puffin_paths(1, 4)],
         '\t\t</g>',
         '\t</g>',
