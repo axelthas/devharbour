@@ -343,9 +343,9 @@
 >
 	{#if !embedded}<header>
 			<div class="header-inner">
-				<img src={puffin} width="34" height="34" alt="" /><strong>DevHarbour</strong><span
-					class="dim">/ Settings</span
-				>
+				<img src={puffin} width="34" height="34" alt="" /><strong
+					>Dev<span class="brand-accent">Harbour</span></strong
+				><span class="dim">/ Settings</span>
 				<div class="header-actions">
 					<button
 						type="button"
@@ -844,6 +844,9 @@ devharbour reset-password</pre>
 		width: 100%;
 		margin: auto;
 		padding: 0.85rem 1.5rem;
+	}
+	.brand-accent {
+		color: var(--settings-accent);
 	}
 	.header-actions {
 		margin-left: auto;

@@ -4,9 +4,10 @@ import { expect, test } from '@playwright/test';
 import { SERVER_INFO } from '../server/brain/mcp';
 import { loginTerminalTest } from './terminalFixtures';
 
-/** Tile, puffin and lettering colours of the CLI banner (`scripts/devharbour_banner.py`). */
+/** Nord colours used by the badge, pixel puffin and two-tone lettering. */
 const brandColours = new Set([
 	'#2e3440',
+	'#3b4252',
 	'#4c566a',
 	'#eceff4',
 	'#8f9aaf',
@@ -14,9 +15,7 @@ const brandColours = new Set([
 	'#81a1c1',
 	'#bf616a',
 	'#d08770',
-	'#8fbcbb',
-	'#88c0d0',
-	'#5e81ac'
+	'#88c0d0'
 ]);
 
 test('brand assets are standalone banner-coloured vectors and package metadata agrees', () => {
@@ -24,6 +23,7 @@ test('brand assets are standalone banner-coloured vectors and package metadata a
 		const svg = readFileSync(path, 'utf8');
 		expect(svg).toContain('<svg');
 		expect(svg).toContain('DevHarbour');
+		expect(svg).toMatch(/<circle[^>]+stroke="#88c0d0"/);
 		expect(svg).not.toMatch(/<image\b|<script\b|<foreignObject\b|<text\b|href=/i);
 		const colours = [...svg.matchAll(/(?:fill|stroke)="(#[a-f0-9]{6})"/g)].map((match) => match[1]);
 		expect(colours.length).toBeGreaterThan(0);

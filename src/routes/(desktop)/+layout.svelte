@@ -1007,7 +1007,9 @@
 					class="dock-control"
 				>
 					<img src={brandIcon} alt="" width="28" height="28" />
-					{#if dockExpanded}<span>DevHarbour</span>{/if}
+					{#if dockExpanded}<span
+							>Dev<span class="text-[#41668d] dark:text-[#88c0d0]">Harbour</span></span
+						>{/if}
 				</button>
 				<a
 					href={resolve('/')}
