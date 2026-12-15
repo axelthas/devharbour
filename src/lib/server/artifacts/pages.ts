@@ -15,6 +15,7 @@ import {
 import { dirname, join } from 'node:path';
 import { promisify } from 'node:util';
 import { AGENT_ROOT, listArtifacts, MAX_ARTIFACT } from '../agentSessions.js';
+import { artifactDescription } from './manifest.js';
 
 const ARTIFACT_ROOT = process.env.DASHBOARD_ARTIFACT_ROOT ?? join(dirname(AGENT_ROOT), 'artifacts');
 const ID = /^[a-f0-9]{64}$/;
@@ -29,6 +30,8 @@ interface PageSource {
 	source: string;
 	path: string;
 	session?: string;
+	/** What the Page is for. Metadata only; it never enters the Page history. */
+	description?: string;
 }
 
 interface PageVersion {
@@ -120,7 +123,10 @@ export function createPageLibrary(root = ARTIFACT_ROOT, sessions = AGENT_ROOT) {
 				});
 				if (!old || (source.session && old.session !== source.session)) {
 					const tmp = join(path, `.page-${randomUUID()}`);
-					await writeFile(tmp, JSON.stringify(source), { mode: 0o600, flag: 'wx' });
+					// Keep a description that the operator wrote when an Agent session takes the Page over.
+					const description = source.description ?? old?.description;
+					const next = description ? { ...source, description } : source;
+					await writeFile(tmp, JSON.stringify(next), { mode: 0o600, flag: 'wx' });
 					await rename(tmp, join(path, 'page.json'));
 				}
 				await git(
@@ -254,6 +260,7 @@ export function createPageLibrary(root = ARTIFACT_ROOT, sessions = AGENT_ROOT) {
 				name: source.name,
 				kind: source.kind,
 				session: source.session,
+				description: source.description,
 				commit,
 				created,
 				updated
@@ -285,7 +292,27 @@ export function createPageLibrary(root = ARTIFACT_ROOT, sessions = AGENT_ROOT) {
 		return { html: await git(path, 'show', `${selected}:index.html`), selected, versions };
 	}
 
-	return { capture, create, discover, list, preview, remove, update };
+	/** Save or clear what a Page is for, serialized with the other writes of the same Page. */
+	async function describe(id: string, text: string) {
+		const description = artifactDescription(text);
+		const path = await directory(id);
+		if (!path) throw new Error('Page not found.');
+		const previous = queues.get(id) ?? Promise.resolve();
+		const next = previous
+			.catch(() => {})
+			.then(async () => {
+				const source = await metadata(path);
+				const value: PageSource = { ...source, description };
+				if (!description) delete value.description;
+				const tmp = join(path, `.page-${randomUUID()}`);
+				await writeFile(tmp, JSON.stringify(value), { mode: 0o600, flag: 'wx' });
+				await rename(tmp, join(path, 'page.json'));
+			});
+		queues.set(id, next);
+		await next;
+	}
+
+	return { capture, create, describe, discover, list, preview, remove, update };
 }
 
 export const pageLibrary = createPageLibrary();

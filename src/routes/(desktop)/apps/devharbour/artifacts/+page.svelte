@@ -4,6 +4,7 @@
 	import { page } from '$app/state';
 	import BrainAccessDialog from '$lib/components/BrainAccessDialog.svelte';
 	import ArtifactThumb from '$lib/components/artifacts/ArtifactThumb.svelte';
+	import Marketplace from '$lib/components/artifacts/Marketplace.svelte';
 	import { useBrainAccess } from '$lib/brainAccess.svelte';
 	import { btn, iconBtn, input, label, primary, segment, segments } from '$lib/artifactUi';
 	import {
@@ -16,10 +17,12 @@
 		KeyRound,
 		Layers,
 		Network,
+		Pencil,
 		Play,
 		Plus,
 		Search,
 		Square,
+		Store,
 		Trash2,
 		X
 	} from 'lucide-svelte';
@@ -41,6 +44,22 @@
 	let secretDialog = $state<HTMLDialogElement>();
 	let deleteDialog = $state<HTMLDialogElement>();
 	let deleteTarget = $state<{ id: string; kind: 'webapp' | 'page'; name: string } | null>(null);
+	let describeDialog = $state<HTMLDialogElement>();
+	let describeTarget = $state<{
+		id: string;
+		kind: 'webapp' | 'page';
+		name: string;
+		description?: string;
+	} | null>(null);
+	const view = $derived(
+		page.url.searchParams.get('view') === 'marketplace' ? 'marketplace' : 'library'
+	);
+
+	/** Open the description editor for one web app or Page. */
+	function askDescribe(target: NonNullable<typeof describeTarget>) {
+		describeTarget = target;
+		describeDialog?.showModal();
+	}
 
 	/** Ask the operator to confirm before an artifact and all its versions are removed. */
 	function askDelete(target: { id: string; kind: 'webapp' | 'page'; name: string }) {
@@ -61,6 +80,7 @@
 		created: string;
 		updated: string;
 		search: string;
+		description?: string;
 		status?: Status;
 		live: boolean;
 	};
@@ -89,7 +109,8 @@
 				date: app.updatedAt,
 				created: app.createdAt,
 				updated: app.updatedAt,
-				search: `${app.name} ${app.source?.remote ?? ''}`,
+				search: `${app.name} ${app.description ?? ''} ${app.source?.remote ?? ''}`,
+				description: app.description,
 				status: app.started ? 'running' : app.draft?.active ? 'draft' : 'stopped',
 				live: Boolean(app.started)
 			})
@@ -104,7 +125,8 @@
 				date: item.updated,
 				created: item.created,
 				updated: item.updated,
-				search: `${item.name} ${item.session ?? ''}`,
+				search: `${item.name} ${item.description ?? ''} ${item.session ?? ''}`,
+				description: item.description,
 				live: true
 			})
 		);
@@ -367,6 +389,103 @@
 						<p class="text-xs opacity-70">
 							Published revision <code title={app.commit}>{app.commit.slice(0, 12)}</code>
 						</p>
+						<section class="space-y-1.5">
+							<div class="flex items-center justify-between">
+								<h4 class="text-xs font-semibold tracking-wide uppercase opacity-60">
+									Description
+								</h4>
+								<button
+									type="button"
+									class={iconBtn}
+									aria-label="Edit description"
+									title="Edit description"
+									onclick={() =>
+										askDescribe({
+											id: app.id,
+											kind: 'webapp',
+											name: app.name,
+											description: app.description
+										})}><Pencil size={14} /></button
+								>
+							</div>
+							<p class="text-sm {app.description ? '' : 'italic opacity-60'}">
+								{app.description ?? 'No description yet. Publishing needs one.'}
+							</p>
+						</section>
+						<section class="space-y-2" aria-label="Marketplace">
+							<h4 class="text-xs font-semibold tracking-wide uppercase opacity-60">Marketplace</h4>
+							{#if page.url.searchParams.get('published')}<p
+									class="rounded-md bg-[#a3be8c]/15 px-2 py-1.5 text-xs"
+									role="status"
+								>
+									Listed as {page.url.searchParams.get('published')}.
+								</p>{/if}
+							{#if app.origin && !app.marketplace}
+								<p class="text-xs opacity-75">
+									Installed from <code class="break-all">{app.origin.path}</code>. Remix it in the
+									<a class="underline" href={`${library}?view=marketplace`}>Marketplace</a> to publish
+									your own variant.
+								</p>
+							{:else if !data.market.source || !data.market.hasToken}
+								<p class="text-xs opacity-75">
+									Set up the source in the
+									<a class="underline" href={`${library}?view=marketplace`}>Marketplace</a> to publish.
+								</p>
+							{:else}
+								<form
+									method="POST"
+									action={`?/marketplacePublish&app=${app.id}`}
+									use:enhance={submit}
+									class="space-y-2"
+								>
+									<input type="hidden" name="id" value={app.id} />
+									<label class={label}
+										>What is it for?<textarea
+											name="description"
+											rows="3"
+											minlength="20"
+											maxlength="280"
+											required
+											class="{input} h-auto py-1.5 leading-normal"
+											placeholder="What it shows or does, and when a colleague would use it."
+											value={app.description ?? ''}
+										></textarea></label
+									>
+									{#if app.marketplace}
+										<p class="text-xs break-all opacity-70">
+											Publishes the next version tag to <code>{app.marketplace.path}</code>.
+										</p>
+									{:else}
+										<label class={label}
+											>Project in {data.market.source.publishTo}<input
+												name="slug"
+												class="{input} font-mono"
+												pattern="[a-z0-9]([a-z0-9-]*[a-z0-9])?"
+												placeholder="From the app name"
+											/></label
+										>
+										<label class={label}
+											>Who can find it<select name="visibility" class={input}
+												><option value="internal">Everyone signed in to GitLab</option><option
+													value="private">Only members I add</option
+												></select
+											></label
+										>
+									{/if}
+									<p class="text-xs opacity-70">
+										Only this revision and its tag are pushed. Bindings, App secrets and drafts stay
+										here.
+									</p>
+									<button class="{primary} w-full justify-center" disabled={pending}
+										><Store size={14} />
+										{app.marketplace ? 'Publish new version' : 'Publish to marketplace'}</button
+									>
+									{#if form?.message}<p role="alert" class="text-xs text-[#bf616a]">
+											{form.message}
+										</p>{/if}
+								</form>
+							{/if}
+						</section>
 						<form
 							method="POST"
 							action={`?/share&app=${app.id}`}
@@ -589,6 +708,19 @@
 			</details>
 			<button
 				type="button"
+				class={iconBtn}
+				aria-label="Edit description"
+				title="Edit description"
+				onclick={() =>
+					askDescribe({
+						id: detail.id,
+						kind: 'page',
+						name: detail.name,
+						description: detail.description
+					})}><Pencil size={16} /></button
+			>
+			<button
+				type="button"
 				class="{iconBtn} hover:text-[#bf616a]"
 				aria-label="Delete Page"
 				title="Delete Page"
@@ -609,7 +741,25 @@
 		<header
 			class="flex h-12 shrink-0 items-center gap-3 border-b border-[#d8dee9] px-4 dark:border-[#434c5e]"
 		>
-			<div class={segments} role="group" aria-label="Show">
+			<nav class={segments} aria-label="Artifact source">
+				<a
+					class="{segment} inline-flex items-center gap-1.5"
+					href={library}
+					aria-current={view === 'library' ? 'page' : undefined}><Layers size={13} /> Library</a
+				>
+				<a
+					class="{segment} inline-flex items-center gap-1.5"
+					href={`${library}?view=marketplace`}
+					data-sveltekit-preload-data="off"
+					aria-current={view === 'marketplace' ? 'page' : undefined}
+					><Store size={13} /> Marketplace</a
+				>
+			</nav>
+			<div
+				class="{segments} {view === 'marketplace' ? 'hidden' : ''}"
+				role="group"
+				aria-label="Show"
+			>
 				{#each [['all', 'All'], ['webapp', 'Web apps'], ['page', 'Pages']] as [value, text] (value)}
 					<button
 						type="button"
@@ -649,77 +799,97 @@
 			>
 				App secret saved. No running app was changed.
 			</p>{/if}
-		<div class="min-h-0 flex-1 overflow-auto p-4">
-			{#if cards.length}
-				<ul class="grid grid-cols-[repeat(auto-fill,minmax(18rem,1fr))] gap-5">
-					{#each cards as card (card.kind + card.id)}
-						<li class="relative">
-							<a
-								href={card.href}
-								data-sveltekit-preload-data="off"
-								class="group block overflow-hidden rounded-xl border border-[#d8dee9] bg-white shadow-[0_1px_2px_rgb(46_52_64/0.06)] transition hover:-translate-y-0.5 hover:border-[#81a1c1] hover:shadow-[0_8px_24px_-8px_rgb(46_52_64/0.25)] focus-visible:ring-2 focus-visible:ring-[#5e81ac] focus-visible:outline-none dark:border-[#434c5e] dark:bg-[#3b4252]"
-							>
-								<ArtifactThumb kind={card.kind} id={card.id} name={card.name} live={card.live} />
-								<div class="flex items-center gap-2 px-3 pt-2.5">
-									{#if card.kind === 'webapp'}<Globe
-											size={14}
-											class="shrink-0 opacity-60"
-										/>{:else}<FileCode2 size={14} class="shrink-0 opacity-60" />{/if}
-									<h3 class="min-w-0 flex-1 truncate text-sm font-medium">{card.name}</h3>
-									{#if card.status}{@render status(card.status)}{/if}
-								</div>
-								<dl class="grid grid-cols-2 gap-x-3 px-3 pt-1.5 pb-2.5 text-xs">
-									<div class="min-w-0">
-										<dt class="opacity-60">Created</dt>
-										<dd class="truncate tabular-nums"><Timestamp value={card.created} /></dd>
-									</div>
-									<div class="min-w-0">
-										<dt class="opacity-60">Updated</dt>
-										<dd class="truncate tabular-nums"><Timestamp value={card.updated} /></dd>
-									</div>
-								</dl>
-							</a>
-							{#if card.kind === 'webapp' && card.status === 'stopped'}
-								<form
-									method="POST"
-									action={`?/start&app=${card.id}`}
-									use:enhance={submit}
-									class="pointer-events-none absolute inset-x-0 top-0 grid aspect-[16/10] place-items-center"
+		{#if view === 'marketplace'}
+			<Marketplace
+				listing={data.listing}
+				market={data.market}
+				apps={data.apps}
+				{query}
+				{pending}
+				{submit}
+				message={form?.message}
+			/>
+		{:else}
+			<div class="min-h-0 flex-1 overflow-auto p-4">
+				{#if cards.length}
+					<ul class="grid grid-cols-[repeat(auto-fill,minmax(18rem,1fr))] gap-5">
+						{#each cards as card (card.kind + card.id)}
+							<li class="relative">
+								<a
+									href={card.href}
+									data-sveltekit-preload-data="off"
+									class="group block overflow-hidden rounded-xl border border-[#d8dee9] bg-white shadow-[0_1px_2px_rgb(46_52_64/0.06)] transition hover:-translate-y-0.5 hover:border-[#81a1c1] hover:shadow-[0_8px_24px_-8px_rgb(46_52_64/0.25)] focus-visible:ring-2 focus-visible:ring-[#5e81ac] focus-visible:outline-none dark:border-[#434c5e] dark:bg-[#3b4252]"
 								>
-									<input type="hidden" name="id" value={card.id} />
-									<button class="{primary} pointer-events-auto shadow-md" disabled={pending}
-										><Play size={14} /> Start</button
+									<ArtifactThumb kind={card.kind} id={card.id} name={card.name} live={card.live} />
+									<div class="flex items-center gap-2 px-3 pt-2.5">
+										{#if card.kind === 'webapp'}<Globe
+												size={14}
+												class="shrink-0 opacity-60"
+											/>{:else}<FileCode2 size={14} class="shrink-0 opacity-60" />{/if}
+										<h3 class="min-w-0 flex-1 truncate text-sm font-medium">{card.name}</h3>
+										{#if card.status}{@render status(card.status)}{/if}
+									</div>
+									<p
+										class="line-clamp-2 h-8 px-3 pt-1 text-xs leading-4 {card.description
+											? 'opacity-80'
+											: 'italic opacity-50'}"
 									>
-								</form>
-							{/if}
-						</li>
-					{/each}
-				</ul>
-			{:else}
-				<div class="grid h-full place-content-center justify-items-center gap-3 text-center">
-					<span
-						class="grid size-12 place-items-center rounded-xl bg-[#e5e9f0] dark:bg-[#3b4252]"
-						aria-hidden="true"><Layers size={22} /></span
-					>
-					<p class="font-medium">
-						{query ? 'No artifacts match your search.' : 'No artifacts yet'}
-					</p>
-					{#if !query}
-						<p class="max-w-sm text-sm opacity-70">
-							Create a web app from the template, install one from Git, or ask the Agent for a Page.
+										{card.description ?? 'No description yet.'}
+									</p>
+									<dl class="grid grid-cols-2 gap-x-3 px-3 pt-1.5 pb-2.5 text-xs">
+										<div class="min-w-0">
+											<dt class="opacity-60">Created</dt>
+											<dd class="truncate tabular-nums"><Timestamp value={card.created} /></dd>
+										</div>
+										<div class="min-w-0">
+											<dt class="opacity-60">Updated</dt>
+											<dd class="truncate tabular-nums"><Timestamp value={card.updated} /></dd>
+										</div>
+									</dl>
+								</a>
+								{#if card.kind === 'webapp' && card.status === 'stopped'}
+									<form
+										method="POST"
+										action={`?/start&app=${card.id}`}
+										use:enhance={submit}
+										class="pointer-events-none absolute inset-x-0 top-0 grid aspect-[16/10] place-items-center"
+									>
+										<input type="hidden" name="id" value={card.id} />
+										<button class="{primary} pointer-events-auto shadow-md" disabled={pending}
+											><Play size={14} /> Start</button
+										>
+									</form>
+								{/if}
+							</li>
+						{/each}
+					</ul>
+				{:else}
+					<div class="grid h-full place-content-center justify-items-center gap-3 text-center">
+						<span
+							class="grid size-12 place-items-center rounded-xl bg-[#e5e9f0] dark:bg-[#3b4252]"
+							aria-hidden="true"><Layers size={22} /></span
+						>
+						<p class="font-medium">
+							{query ? 'No artifacts match your search.' : 'No artifacts yet'}
 						</p>
-						<div class="mt-1 flex gap-2">
-							<button type="button" class={primary} onclick={() => openCreate('template')}
-								><Plus size={16} /> New web app</button
-							>
-							<a class={btn} href={resolve('/apps/devharbour/agent')}
-								><Bot size={16} /> Open Agent</a
-							>
-						</div>
-					{/if}
-				</div>
-			{/if}
-		</div>
+						{#if !query}
+							<p class="max-w-sm text-sm opacity-70">
+								Create a web app from the template, install one from Git, or ask the Agent for a
+								Page.
+							</p>
+							<div class="mt-1 flex gap-2">
+								<button type="button" class={primary} onclick={() => openCreate('template')}
+									><Plus size={16} /> New web app</button
+								>
+								<a class={btn} href={resolve('/apps/devharbour/agent')}
+									><Bot size={16} /> Open Agent</a
+								>
+							</div>
+						{/if}
+					</div>
+				{/if}
+			</div>
+		{/if}
 	</section>
 {/if}
 
@@ -734,6 +904,42 @@
 			{form.message}
 		</p>{/if}
 {/snippet}
+
+<dialog
+	bind:this={describeDialog}
+	aria-labelledby="artifact-describe-title"
+	class="m-auto w-[min(28rem,calc(100vw-2rem))] rounded-xl border border-[#d8dee9] bg-[#eceff4] p-0 text-[#2e3440] shadow-2xl backdrop:bg-[#2e3440]/40 dark:border-[#434c5e] dark:bg-[#2e3440] dark:text-[#d8dee9]"
+>
+	{@render dialogHeader('artifact-describe-title', `Describe ${describeTarget?.name ?? ''}`)}
+	{#if describeTarget}
+		<form
+			method="POST"
+			action="?/describe"
+			use:enhance={closing(() => describeDialog)}
+			class="space-y-3 p-4"
+		>
+			<input type="hidden" name="id" value={describeTarget.id} />
+			<input type="hidden" name="kind" value={describeTarget.kind} />
+			<label class={label}
+				>What is it for?<textarea
+					name="description"
+					rows="3"
+					maxlength="280"
+					class="{input} h-auto py-1.5 leading-normal"
+					placeholder="What it shows or does, and when someone would use it."
+					value={describeTarget.description ?? ''}
+				></textarea></label
+			>
+			<p class="text-xs opacity-70">
+				Shown on the card. Publishing copies it to the GitLab project.
+			</p>
+			<div class="flex justify-end gap-2">
+				<button type="button" class={btn} onclick={() => describeDialog?.close()}>Cancel</button>
+				<button class={primary} disabled={pending}>Save</button>
+			</div>
+		</form>
+	{/if}
+</dialog>
 
 <dialog
 	bind:this={createDialog}

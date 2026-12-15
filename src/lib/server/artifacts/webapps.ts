@@ -21,7 +21,8 @@ import { artifactSecrets } from './secrets.js';
 import { artifactBridgeActivity, closeArtifactBridge, openArtifactBridge } from './bridge.js';
 import { planBindings, type AppBinding, type ServiceEndpoint } from './bindings.js';
 import { artifactRemote, newestAppTag, reviewAppCommit } from './gitCandidate.js';
-import { needsUpdateReview, type AppManifest } from './manifest.js';
+import { artifactDescription, needsUpdateReview, type AppManifest } from './manifest.js';
+import { MarketplaceError, marketplace, slugFor } from './marketplace.js';
 import {
 	buildApp,
 	DEFAULT_RUNNER_IMAGE,
@@ -57,6 +58,24 @@ interface AppSource {
 	remote: string;
 	ref: string;
 }
+/** A marketplace project that this app came from or publishes to. */
+interface ForgeLink {
+	projectId: number;
+	path: string;
+	webUrl: string;
+	forkOf?: number;
+}
+
+/** Optional metadata for a staged import. */
+interface ImportOrigin {
+	name?: string;
+	description?: string;
+	/** The listed project the operator installed. */
+	origin?: ForgeLink;
+	/** The operator's own fork, which publishing updates. */
+	marketplace?: ForgeLink;
+}
+
 interface Review {
 	id: string;
 	name: string;
@@ -64,6 +83,10 @@ interface Review {
 	manifest: AppManifest;
 	created: number;
 	source?: AppSource;
+	/** What the app is for. Local state; publishing copies it to the forge project. */
+	description?: string;
+	origin?: ForgeLink;
+	marketplace?: ForgeLink;
 	change?: {
 		appId: string;
 		from: string;
@@ -104,6 +127,9 @@ async function exclusive<T>(id: string, action: () => Promise<T>): Promise<T> {
 
 /** Do not let repository-controlled config, hooks, transports or submodules run on the dashboard. */
 async function git(cwd: string, ...args: string[]) {
+	// Only an HTTPS remote on the configured marketplace host receives the forge token.
+	const remote = args.find((arg) => arg.startsWith('https://'));
+	const auth = remote ? await marketplace.gitEnv(remote) : {};
 	const { stdout } = await exec(
 		'git',
 		[
@@ -132,7 +158,8 @@ async function git(cwd: string, ...args: string[]) {
 				GIT_AUTHOR_NAME: 'DevHarbour',
 				GIT_AUTHOR_EMAIL: 'devharbour@localhost',
 				GIT_COMMITTER_NAME: 'DevHarbour',
-				GIT_COMMITTER_EMAIL: 'devharbour@localhost'
+				GIT_COMMITTER_EMAIL: 'devharbour@localhost',
+				...auth
 			}
 		}
 	);
@@ -170,7 +197,7 @@ async function stamp(path: string, value: WebApp): Promise<WebApp> {
 }
 
 /** Allocate a stopped app or create a staged repository, without checking out remote code. */
-async function stage(name: string, source?: AppSource): Promise<Review> {
+async function stage(name: string, source?: AppSource, extra: ImportOrigin = {}): Promise<Review> {
 	const id = randomBytes(32).toString('hex');
 	const path = pathOf(id, true);
 	await mkdir(path, { recursive: true, mode: 0o700 });
@@ -215,7 +242,17 @@ async function stage(name: string, source?: AppSource): Promise<Review> {
 		}
 		const checked = await reviewAppCommit(join(path, 'repo.git'), commit, await template());
 		await git(path, '--git-dir=repo.git', 'update-ref', 'refs/devharbour/selected', checked.commit);
-		const review = { id, name, created: Date.now(), source, ...checked };
+		const description = extra.description ?? checked.manifest.description;
+		const review: Review = {
+			id,
+			name: extra.name?.trim().slice(0, 80) || name,
+			created: Date.now(),
+			source,
+			...checked,
+			...(description ? { description } : {}),
+			...(extra.origin ? { origin: extra.origin } : {}),
+			...(extra.marketplace ? { marketplace: extra.marketplace } : {})
+		};
 		await state(path, 'review.json', review);
 		return review;
 	} catch (cause) {
@@ -239,10 +276,33 @@ function requireRef(ref: string) {
 }
 
 /** Stage a user-selected Git revision. This does not install, build or start it. */
-export async function prepareAppImport(url: string, ref: string) {
+export async function prepareAppImport(url: string, ref: string, extra: ImportOrigin = {}) {
 	const remote = artifactRemote(url);
 	requireRef(ref);
-	return stage(basename(new URL(remote).pathname).replace(/\.git$/, ''), { remote, ref });
+	return stage(basename(new URL(remote).pathname).replace(/\.git$/, ''), { remote, ref }, extra);
+}
+
+/** Stage the newest tag of a listed marketplace project for the normal install review. */
+export async function prepareMarketplaceInstall(projectId: number) {
+	const listed = await marketplace.find(projectId);
+	const origin = { projectId, path: listed.path, webUrl: listed.webUrl, forkOf: listed.forkOf };
+	return prepareAppImport(listed.httpUrl, listed.tag, {
+		name: listed.name,
+		description: listed.description,
+		origin
+	});
+}
+
+/** Fork a listed project into the operator's namespace and stage the fork for install review. */
+export async function prepareMarketplaceRemix(projectId: number, slug: string) {
+	const { fork, listed } = await marketplace.fork(projectId, slug);
+	const link = { projectId: fork.id, path: fork.path, webUrl: fork.webUrl, forkOf: projectId };
+	return prepareAppImport(fork.httpUrl, listed.tag, {
+		name: listed.name,
+		description: listed.description,
+		origin: { projectId, path: listed.path, webUrl: listed.webUrl, forkOf: listed.forkOf },
+		marketplace: link
+	});
 }
 
 /** Read only the reviewed Git revision and only within the operator's review window. */
@@ -838,6 +898,73 @@ export async function shareWebApp(id: string, remoteValue: string, tag: string) 
 	});
 }
 
+/** Save what the app is for. The next publish copies it to the forge project. */
+export async function describeWebApp(id: string, text: string) {
+	const description = artifactDescription(text);
+	return exclusive(id, async () => {
+		const app = await requireWebApp(id);
+		const next: WebApp = { ...app, description };
+		if (!description) delete next.description;
+		await state(pathOf(id), 'webapp.json', next);
+	});
+}
+
+/**
+ * Publish the installed revision to the marketplace: reuse or create the project, push the next
+ * version tag (and main for an empty project), then list it with the description and topic.
+ * Each step is safe to repeat, so a retry after a failed push reuses the project.
+ */
+export async function publishWebApp(
+	id: string,
+	input: { description: string; slug?: string; visibility?: 'internal' | 'private' }
+) {
+	const description = artifactDescription(input.description);
+	if (!description || description.length < 20) {
+		throw new Error('Describe what the app is for in at least 20 characters.');
+	}
+	return exclusive(id, async () => {
+		const app = await requireWebApp(id);
+		if (app.origin && !app.marketplace) {
+			throw new Error('This app came from a colleague. Remix it to publish your own variant.');
+		}
+		const path = pathOf(id);
+		await reviewAppCommit(join(path, 'repo.git'), app.commit, await template());
+		const project = await marketplace.ensureProject({
+			existing: app.marketplace?.projectId,
+			name: app.name,
+			slug: input.slug || slugFor(app.name),
+			description,
+			visibility: input.visibility === 'private' ? 'private' : 'internal'
+		});
+		const remote = artifactRemote(project.httpUrl);
+		const { tag, pushed } = await marketplace.versionFor(project.id, app.commit);
+		const refs = [`${app.commit}:refs/tags/${tag}`];
+		if (project.empty) refs.unshift(`${app.commit}:refs/heads/main`);
+		if (!pushed) {
+			await git(path, '--git-dir=repo.git', 'push', '--', remote, ...refs).catch(() => {
+				throw new MarketplaceError(
+					`Could not push ${tag} to ${project.path}. The project exists; retry reuses it.`
+				);
+			});
+		}
+		await git(path, '--git-dir=repo.git', 'update-ref', `refs/tags/${tag}`, app.commit);
+		await marketplace.listProject(project.id, description);
+		const link = {
+			projectId: project.id,
+			path: project.path,
+			webUrl: project.webUrl,
+			forkOf: app.marketplace?.forkOf ?? project.forkOf
+		};
+		await state(path, 'webapp.json', {
+			...app,
+			description,
+			marketplace: link,
+			share: { remote, tag }
+		});
+		return { path: project.path, tag };
+	});
+}
+
 /** Stop exactly the recorded runner and keep the Git repository and bindings. */
 async function stop(app: WebApp) {
 	const recorded = app.running;
@@ -906,9 +1033,15 @@ export function appSummary({
 	draft,
 	createdAt,
 	updatedAt,
-	networks
+	networks,
+	description,
+	origin,
+	marketplace: published
 }: WebApp) {
 	return {
+		description,
+		origin,
+		marketplace: published,
 		networks: networks ?? [],
 		id,
 		name,

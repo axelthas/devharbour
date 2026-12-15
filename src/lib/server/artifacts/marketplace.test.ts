@@ -1,0 +1,270 @@
+import { mkdtemp, rm, stat } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import {
+	createMarketplace,
+	groupFamilies,
+	latestVersionTag,
+	ownerOf,
+	parseMarketplaceSource,
+	slugFor,
+	type GitLabProject,
+	type MarketplaceListing
+} from './marketplace';
+
+const source = {
+	host: 'gitlab.com',
+	browseRoot: 'TernDev/sandbox',
+	publishTo: 'TernDev/sandbox/axel',
+	topic: 'devharbour-artifact'
+};
+const manifest = (description?: string) =>
+	Buffer.from(
+		JSON.stringify({ kind: 'webapp', templateVersion: 1, needs: [], description })
+	).toString('base64');
+
+/** Build a GitLab project record. */
+function gitlabProject(
+	id: number,
+	path: string,
+	extra: Partial<GitLabProject> = {}
+): GitLabProject {
+	return {
+		id,
+		name: path.split('/').at(-1)!,
+		path_with_namespace: path,
+		web_url: `https://gitlab.com/${path}`,
+		http_url_to_repo: `https://gitlab.com/${path}.git`,
+		...extra
+	};
+}
+
+/** Build a listing for grouping tests. */
+function listed(projectId: number, forkOf?: number, updated = '2026-12-15'): MarketplaceListing {
+	return {
+		projectId,
+		name: `app-${projectId}`,
+		path: `TernDev/sandbox/p${projectId}/app`,
+		owner: `p${projectId}`,
+		webUrl: '',
+		httpUrl: '',
+		tag: 'v1',
+		commit: 'a'.repeat(40),
+		updated,
+		forkOf,
+		needs: []
+	};
+}
+
+type Route = (url: URL, init: RequestInit) => unknown;
+
+/** A fake fetch that records calls and answers from a route table. */
+function fakeFetch(routes: Record<string, Route>) {
+	const calls: { url: string; init: RequestInit }[] = [];
+	const fetcher = (async (input: string | URL, init: RequestInit = {}) => {
+		const url = new URL(String(input));
+		calls.push({ url: url.toString(), init });
+		const key = `${init.method ?? 'GET'} ${url.pathname}`;
+		const route = routes[key];
+		if (!route) return new Response('{}', { status: 404 });
+		const body = route(url, init);
+		if (body instanceof Response) return body;
+		return new Response(JSON.stringify(body), { status: 200 });
+	}) as typeof fetch;
+	return { fetcher, calls };
+}
+
+let root: string;
+beforeEach(async () => {
+	root = await mkdtemp(join(tmpdir(), 'marketplace-'));
+});
+afterEach(async () => {
+	await rm(root, { recursive: true, force: true });
+});
+
+describe('marketplace source', () => {
+	it('accepts a GitLab group path and keeps publishing inside it', () => {
+		expect(parseMarketplaceSource({ ...source, topic: '' })).toEqual({
+			provider: 'gitlab',
+			...source
+		});
+		expect(() => parseMarketplaceSource({ ...source, publishTo: 'Other/axel' })).toThrow(
+			'Publish to must be inside Browse from'
+		);
+		expect(() => parseMarketplaceSource({ ...source, host: 'https://gitlab.com' })).toThrow(
+			'Host must be'
+		);
+		expect(() => parseMarketplaceSource({ ...source, browseRoot: 'a/../b' })).toThrow(
+			'Browse from must be'
+		);
+	});
+
+	it('stores the token privately and never reports it', async () => {
+		const market = createMarketplace(root, fakeFetch({}).fetcher);
+		expect(await market.status()).toEqual({ source: undefined, hasToken: false });
+		await market.configure(source, 'glpat-secret');
+		const status = await market.status();
+		expect(status.hasToken).toBe(true);
+		expect(JSON.stringify(status)).not.toContain('glpat-secret');
+		expect((await stat(join(root, 'token'))).mode & 0o077).toBe(0);
+		await market.configure(source, '');
+		expect((await market.status()).hasToken).toBe(true);
+	});
+
+	it('sends the token to Git only for HTTPS remotes on the configured host', async () => {
+		const market = createMarketplace(root, fakeFetch({}).fetcher);
+		expect(await market.gitEnv('https://gitlab.com/a/b.git')).toEqual({});
+		await market.configure(source, 'glpat-secret');
+		const env = await market.gitEnv('https://gitlab.com/TernDev/sandbox/axel/app.git');
+		expect(env.GIT_CONFIG_KEY_0).toBe('http.https://gitlab.com/.extraHeader');
+		expect(Buffer.from(env.GIT_CONFIG_VALUE_0.split(' ').at(-1)!, 'base64').toString()).toBe(
+			'oauth2:glpat-secret'
+		);
+		expect(await market.gitEnv('https://evil.example/TernDev/app.git')).toEqual({});
+		expect(await market.gitEnv('ssh://git@gitlab.com/TernDev/app.git')).toEqual({});
+		expect(await market.gitEnv('https://gitlab.com:8443/TernDev/app.git')).toEqual({});
+	});
+});
+
+describe('marketplace helpers', () => {
+	it('picks the highest numeric version tag', () => {
+		expect(
+			latestVersionTag([{ name: 'v2' }, { name: 'v10' }, { name: 'v9' }, { name: 'x' }])
+		).toEqual({
+			name: 'v10'
+		});
+		expect(latestVersionTag([{ name: 'main' }])).toBeUndefined();
+	});
+
+	it('derives project paths and owners', () => {
+		expect(slugFor("Brimi's Big Catch")).toBe('brimis-big-catch');
+		expect(slugFor('Flugvélar á Íslandi')).toBe('flugvelar-a-islandi');
+		expect(slugFor('***')).toBe('web-app');
+		expect(ownerOf('TernDev/sandbox/olafur/nats', 'TernDev/sandbox')).toBe('olafur');
+		expect(ownerOf('TernDev/sandbox/nats', 'TernDev/sandbox')).toBe('sandbox');
+	});
+
+	it('groups forks of forks under the original and starts a family for an orphan fork', () => {
+		const families = groupFamilies([
+			listed(3, 2, '2026-12-14'),
+			listed(1, undefined, '2026-12-10'),
+			listed(2, 1, '2026-12-12'),
+			listed(5, 99)
+		]);
+		expect(families.map((family) => family.id)).toEqual([5, 1]);
+		expect(families[1].variants.map((variant) => variant.projectId)).toEqual([1, 3, 2]);
+	});
+});
+
+describe('marketplace listing and publishing', () => {
+	it('lists projects with a valid manifest at the newest tag and skips the others', async () => {
+		const { fetcher, calls } = fakeFetch({
+			'GET /api/v4/groups/TernDev%2Fsandbox/projects': () => [
+				gitlabProject(1, 'TernDev/sandbox/axel/board', { description: 'Project text' }),
+				gitlabProject(2, 'TernDev/sandbox/olafur/board', { forked_from_project: { id: 1 } }),
+				gitlabProject(3, 'TernDev/sandbox/ute/broken')
+			],
+			'GET /api/v4/projects/1/repository/tags': () => [
+				{ name: 'v1', commit: { id: '1'.repeat(40), committed_date: '2026-12-01' } },
+				{ name: 'v2', commit: { id: '2'.repeat(40), committed_date: '2026-12-02' } }
+			],
+			'GET /api/v4/projects/2/repository/tags': () => [
+				{ name: 'v1', commit: { id: '3'.repeat(40), committed_date: '2026-12-03' } }
+			],
+			'GET /api/v4/projects/3/repository/tags': () => [
+				{ name: 'v1', commit: { id: '4'.repeat(40) } }
+			],
+			'GET /api/v4/projects/1/repository/files/devharbour.app.json': (url) => {
+				expect(url.searchParams.get('ref')).toBe('v2');
+				return { content: manifest() };
+			},
+			'GET /api/v4/projects/2/repository/files/devharbour.app.json': () => ({
+				content: manifest('Compact strips.')
+			}),
+			'GET /api/v4/projects/3/repository/files/devharbour.app.json': () => ({
+				content: Buffer.from('{').toString('base64')
+			})
+		});
+		const market = createMarketplace(root, fetcher);
+		await market.configure(source, 'glpat-secret');
+		const result = await market.list();
+		expect(result.scanned).toBe(3);
+		expect(result.skipped).toBe(1);
+		expect(result.families).toHaveLength(1);
+		const [original, variant] = result.families[0].variants;
+		expect(original).toMatchObject({
+			projectId: 1,
+			tag: 'v2',
+			description: 'Project text',
+			owner: 'axel'
+		});
+		expect(variant).toMatchObject({ projectId: 2, forkOf: 1, description: 'Compact strips.' });
+		const list = new URL(calls[0].url);
+		expect(list.searchParams.get('topic')).toBe('devharbour-artifact');
+		expect(list.searchParams.get('include_subgroups')).toBe('true');
+		expect(calls[0].init.redirect).toBe('error');
+		expect((calls[0].init.headers as Record<string, string>)['PRIVATE-TOKEN']).toBe('glpat-secret');
+	});
+
+	it('reuses an empty project from a failed attempt and refuses a used path', async () => {
+		let empty = true;
+		const { fetcher, calls } = fakeFetch({
+			'GET /api/v4/projects/TernDev%2Fsandbox%2Faxel%2Fboard': () =>
+				gitlabProject(7, 'TernDev/sandbox/axel/board', { empty_repo: empty })
+		});
+		const market = createMarketplace(root, fetcher);
+		await market.configure(source, 'glpat-secret');
+		const input = {
+			name: 'Board',
+			slug: 'board',
+			description: 'x'.repeat(20),
+			visibility: 'internal' as const
+		};
+		await expect(market.ensureProject(input)).resolves.toMatchObject({
+			id: 7,
+			created: false,
+			empty: true
+		});
+		empty = false;
+		await expect(market.ensureProject(input)).rejects.toThrow('already exists');
+		expect(calls.some(({ init }) => init.method === 'POST')).toBe(false);
+	});
+
+	it('creates a missing project in the publish namespace', async () => {
+		const { fetcher, calls } = fakeFetch({
+			'GET /api/v4/namespaces/TernDev%2Fsandbox%2Faxel': () => ({ id: 42 }),
+			'POST /api/v4/projects': (_url, init) => {
+				expect(JSON.parse(String(init.body))).toMatchObject({
+					path: 'board',
+					namespace_id: 42,
+					visibility: 'internal'
+				});
+				return gitlabProject(8, 'TernDev/sandbox/axel/board');
+			}
+		});
+		const market = createMarketplace(root, fetcher);
+		await market.configure(source, 'glpat-secret');
+		const created = await market.ensureProject({
+			name: 'Board',
+			slug: 'board',
+			description: 'x'.repeat(20),
+			visibility: 'internal'
+		});
+		expect(created).toMatchObject({ id: 8, created: true, empty: true });
+		expect(calls.filter(({ init }) => init.method === 'POST')).toHaveLength(1);
+	});
+
+	it('reuses the tag that already names the commit and otherwise takes the next one', async () => {
+		const { fetcher } = fakeFetch({
+			'GET /api/v4/projects/9/repository/tags': () => [
+				{ name: 'v1', commit: { id: 'a'.repeat(40) } },
+				{ name: 'v3', commit: { id: 'b'.repeat(40) } }
+			]
+		});
+		const market = createMarketplace(root, fetcher);
+		await market.configure(source, 'glpat-secret');
+		expect(await market.versionFor(9, 'b'.repeat(40))).toEqual({ tag: 'v3', pushed: true });
+		expect(await market.versionFor(9, 'c'.repeat(40))).toEqual({ tag: 'v4', pushed: false });
+	});
+});

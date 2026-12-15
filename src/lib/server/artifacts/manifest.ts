@@ -15,6 +15,25 @@ export interface AppManifest {
 	kind: 'webapp';
 	templateVersion: 1;
 	needs: AppNeed[];
+	/** What the app is for, shown in the library and the marketplace. Never used for access. */
+	description?: string;
+}
+
+/** Longest description that the library, the marketplace and GitLab show in full. */
+export const MAX_DESCRIPTION = 280;
+
+/** Normalize an operator or manifest description: one paragraph, no control characters. */
+export function artifactDescription(value: unknown): string | undefined {
+	if (value === undefined) return undefined;
+	if (typeof value !== 'string') throw new Error('The description must be text.');
+	const text = value.replace(/\s+/g, ' ').trim();
+	if ([...text].some((char) => char.charCodeAt(0) < 32 || char.charCodeAt(0) === 127)) {
+		throw new Error('The description contains a control character.');
+	}
+	if (text.length > MAX_DESCRIPTION) {
+		throw new Error(`Use a description of up to ${MAX_DESCRIPTION} characters.`);
+	}
+	return text || undefined;
 }
 
 /** Accept only declared object fields. Report field names from the schema, not supplied values. */
@@ -76,7 +95,7 @@ export function parseAppManifest(text: string): AppManifest {
 	} catch {
 		throw new Error('Invalid devharbour.app.json.');
 	}
-	const manifest = fields(data, ['kind', 'templateVersion', 'needs'], 'Manifest');
+	const manifest = fields(data, ['kind', 'templateVersion', 'needs', 'description'], 'Manifest');
 	if (manifest.kind !== 'webapp') throw new Error('Manifest kind must be webapp.');
 	if (manifest.templateVersion !== 1) throw new Error('Unsupported app template version.');
 	if (!Array.isArray(manifest.needs)) throw new Error('Manifest needs must be an array.');
@@ -84,7 +103,15 @@ export function parseAppManifest(text: string): AppManifest {
 	if (new Set(needs.map(({ key }) => key)).size !== needs.length) {
 		throw new Error('Manifest need keys must be unique.');
 	}
-	return { kind: 'webapp', templateVersion: 1, needs };
+	let description: string | undefined;
+	try {
+		description = artifactDescription(manifest.description);
+	} catch {
+		throw new Error('Manifest description must be text of up to 280 characters.');
+	}
+	return description
+		? { kind: 'webapp', templateVersion: 1, needs, description }
+		: { kind: 'webapp', templateVersion: 1, needs };
 }
 
 /** Compare validated manifests. Formatting, property order and need order do not change access. */

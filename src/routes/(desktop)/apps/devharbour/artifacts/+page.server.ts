@@ -1,6 +1,7 @@
 import { error, fail, redirect } from '@sveltejs/kit';
 import { pageLibrary } from '$lib/server/artifacts/pages';
 import { saveArtifactSecret } from '$lib/server/artifacts/secrets';
+import { MarketplaceError, marketplace } from '$lib/server/artifacts/marketplace';
 import {
 	applyAppChange,
 	appReview,
@@ -22,6 +23,10 @@ import {
 	startWebApp,
 	stopWebApp,
 	connectWebAppNetwork,
+	describeWebApp,
+	prepareMarketplaceInstall,
+	prepareMarketplaceRemix,
+	publishWebApp,
 	disconnectWebAppNetwork,
 	webAppNetworks
 } from '$lib/server/artifacts/webapps';
@@ -33,6 +38,8 @@ const ID = /^[a-f0-9]{64}$/;
 /** Return the library list or a review, app or immutable Page detail. */
 export const load: PageServerLoad = async ({ url, setHeaders }) => {
 	setHeaders({ 'cache-control': 'no-store' });
+	const market = await marketplace.status();
+	const none = { market, listing: null };
 	const pageId = url.searchParams.get('page');
 	const appId = url.searchParams.get('app');
 	const reviewId = url.searchParams.get('review');
@@ -47,7 +54,8 @@ export const load: PageServerLoad = async ({ url, setHeaders }) => {
 			apps: [],
 			app: null,
 			review: null,
-			targets: []
+			targets: [],
+			...none
 		};
 	}
 	if (appId) {
@@ -60,7 +68,8 @@ export const load: PageServerLoad = async ({ url, setHeaders }) => {
 			networks: await webAppNetworks(appId).catch(() => null),
 			app: appSummary(app),
 			review: null,
-			targets: []
+			targets: [],
+			...none
 		};
 	}
 	if (reviewId) {
@@ -70,11 +79,26 @@ export const load: PageServerLoad = async ({ url, setHeaders }) => {
 			review.manifest.needs.length && (!review.change || review.change.requiresBindings)
 				? await appServiceTargets()
 				: [];
-		return { detail: null, pages: [], apps: [], app: null, review, targets };
+		return { detail: null, pages: [], apps: [], app: null, review, targets, ...none };
 	}
 	await pageLibrary.discover();
 	const [pages, apps] = await Promise.all([pageLibrary.list(), listWebApps()]);
-	return { detail: null, pages, apps, app: null, review: null, targets: [] };
+	// Scan the forge only when the operator opens the Marketplace view.
+	const listing =
+		url.searchParams.get('view') === 'marketplace' && market.source && market.hasToken
+			? await marketplace
+					.list(url.searchParams.get('rescan') === '1')
+					.then((result) => ({ ...result, error: undefined }))
+					.catch((cause: unknown) => ({
+						families: [],
+						scanned: 0,
+						skipped: 0,
+						checked: new Date().toISOString(),
+						error:
+							cause instanceof MarketplaceError ? cause.message : 'Could not read the marketplace.'
+					}))
+			: null;
+	return { detail: null, pages, apps, app: null, review: null, targets: [], market, listing };
 };
 
 /** Read a required text field from the dashboard form. */
@@ -86,7 +110,10 @@ function field(form: FormData, name: string) {
 
 /** Return expected operator errors without leaking Docker or Git internals. */
 function failure(cause: unknown, fallback: string) {
-	const message = cause instanceof Error && cause.constructor === Error ? cause.message : fallback;
+	const message =
+		cause instanceof MarketplaceError || (cause instanceof Error && cause.constructor === Error)
+			? cause.message
+			: fallback;
 	// IO and child-process errors carry implementation details in their messages.
 	return fail(400, {
 		message:
@@ -96,7 +123,78 @@ function failure(cause: unknown, fallback: string) {
 	});
 }
 
+/** Read a marketplace project ID from the form. */
+function projectId(form: FormData) {
+	const value = Number(field(form, 'project'));
+	if (!Number.isSafeInteger(value) || value < 1) throw new Error('Choose a listed artifact.');
+	return value;
+}
+
 export const actions: Actions = {
+	describe: async ({ request }) => {
+		try {
+			const form = await request.formData();
+			const id = field(form, 'id');
+			const text = field(form, 'description');
+			if (field(form, 'kind') === 'page') await pageLibrary.describe(id, text);
+			else await describeWebApp(id, text);
+		} catch (cause) {
+			return failure(cause, 'Could not save the description.');
+		}
+		return { described: true };
+	},
+	marketplaceSource: async ({ request, url }) => {
+		try {
+			const form = await request.formData();
+			await marketplace.configure(
+				{
+					host: field(form, 'host'),
+					browseRoot: field(form, 'browseRoot'),
+					publishTo: field(form, 'publishTo'),
+					topic: field(form, 'topic')
+				},
+				field(form, 'token')
+			);
+		} catch (cause) {
+			return failure(cause, 'Could not save the marketplace source.');
+		}
+		redirect(303, `${url.pathname}?view=marketplace&rescan=1`);
+	},
+	marketplacePublish: async ({ request, url }) => {
+		let id: string;
+		let tag: string;
+		try {
+			const form = await request.formData();
+			id = field(form, 'id');
+			({ tag } = await publishWebApp(id, {
+				description: field(form, 'description'),
+				slug: String(form.get('slug') ?? '').trim() || undefined,
+				visibility: form.get('visibility') === 'private' ? 'private' : 'internal'
+			}));
+		} catch (cause) {
+			return failure(cause, 'Could not publish the app.');
+		}
+		redirect(303, `${url.pathname}?app=${id}&published=${tag}`);
+	},
+	marketplaceInstall: async ({ request, url }) => {
+		let id: string;
+		try {
+			({ id } = await prepareMarketplaceInstall(projectId(await request.formData())));
+		} catch (cause) {
+			return failure(cause, 'Could not review the listed app.');
+		}
+		redirect(303, `${url.pathname}?review=${id}`);
+	},
+	marketplaceRemix: async ({ request, url }) => {
+		let id: string;
+		try {
+			const form = await request.formData();
+			({ id } = await prepareMarketplaceRemix(projectId(form), field(form, 'slug')));
+		} catch (cause) {
+			return failure(cause, 'Could not remix the listed app.');
+		}
+		redirect(303, `${url.pathname}?review=${id}`);
+	},
 	secret: async ({ request, url }) => {
 		try {
 			const form = await request.formData();
