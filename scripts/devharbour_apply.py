@@ -15,9 +15,12 @@ import time
 import devharbour as cli
 from devharbour_identity import verify_self
 
-ACTIVE = {'queued', 'validate', 'image', 'recreate', 'health'}
+ACTIVE = {'queued', 'validate', 'image', 'bundle', 'recreate', 'health', 'rollback', 'restored'}
 MESSAGES = {'queued': 'Starting independent worker', 'validate': 'Validating reviewed configuration',
             'image': 'Preparing the selected image; current DevHarbour stays running',
+            'bundle': 'Building the app using the current runtime image; DevHarbour stays running',
+            'rollback': 'Candidate failed. Restoring the previous container',
+            'restored': 'Previous deployment restored',
             'recreate': 'Recreating the reviewed DevHarbour instance',
             'health': 'Checking application, Docker and SSH-agent readiness',
             'succeeded': 'DevHarbour is ready. Sign in again.',
@@ -55,7 +58,12 @@ def advance(path, identifier, phase):
     previous = record['phase']
     record.update(phase=phase, message=MESSAGES[phase], updatedAt=int(time.time()))
     if phase == 'failed':
-        record['message'] = 'Apply failed during ' + previous + '. Inspect host logs and the current instance before retrying.'
+        if previous == 'restored':
+            record['message'] = 'The branch update failed. The previous container was restored and passed readiness.'
+        elif previous == 'rollback':
+            record['message'] = 'The branch update and automatic recovery failed. Inspect the retained devharbour-rollback container on the host.'
+        else:
+            record['message'] = 'Apply failed during ' + previous + '. Inspect host logs and the current instance before retrying.'
     cli.atomic_json(ledger(path), record)
     return record
 
@@ -90,6 +98,8 @@ def helper_arguments(path, record, config, current):
     paths = [settings['password-file'], *settings.get('env-file', []), settings['workspace']]
     if config.get('source', {}).get('checkout'):
         paths.append(config['source']['checkout'])
+    if config.get('source', {}).get('bundle'):
+        paths.append(config['source']['bundle'])
     for name in sorted(set(paths)):
         item = Path(name)
         if item == path.parent or path.parent in item.parents:
@@ -122,8 +132,9 @@ def run_worker(path, identifier):
 
     try:
         sys.argv = ['devharbour', 'apply', '--config', str(path), '--non-interactive', '--replace', '--allow-exposure']
+        branch = {'branch_update': record['branchTarget']} if record.get('branchTarget') else {}
         cli.main(apply_guard=guard, progress=lambda phase: advance(path, identifier, phase),
-                 source_cache=path.parent / '.apply-source')
+                 source_cache=path.parent / '.apply-source', **branch)
         advance(path, identifier, 'succeeded')
     except Exception:
         advance(path, identifier, 'failed')

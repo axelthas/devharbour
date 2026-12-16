@@ -124,6 +124,8 @@ rows with the age of each entry, newest first.
 - When a list cannot be read, the menu shows the reason and still accepts a
   typed value. An opened menu scrolls into view.
 
+For managed branch builds, see [Update a managed DevHarbour branch](branch_updates.md).
+
 ### Guided Tailscale
 
 - The Tailscale section shows four checks before the operator turns Tailscale

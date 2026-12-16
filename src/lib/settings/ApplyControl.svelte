@@ -8,6 +8,7 @@
 		candidate?: ManagedConfig;
 		label?: string;
 		disabled?: boolean;
+		branchTip?: boolean;
 		onqueued?: () => void;
 	}
 	let {
@@ -15,12 +16,14 @@
 		candidate,
 		label = 'Review and recreate',
 		disabled = false,
+		branchTip = false,
 		onqueued
 	}: Props = $props();
 	let modal = $state<HTMLDialogElement>();
 	let review = $state<ApplyReview | null>(null);
 	let busy = $state(false);
 	let error = $state('');
+	let upToDate = $state<{ ref: string; runningRevision: string } | null>(null);
 	let exposure = $state(false);
 	let queued = $state(false);
 	/** Keep token/revision validation and secret handling on the server. */
@@ -42,13 +45,17 @@
 		error = '';
 		exposure = false;
 		review = null;
+		upToDate = null;
 		modal?.showModal();
 		try {
-			review = await post({
+			const result = await post({
 				operation: 'apply-review',
 				revision: snapshot.revision,
-				config: candidate ?? snapshot.config
+				config: candidate ?? snapshot.config,
+				branchTip
 			});
+			if (result.upToDate) upToDate = result;
+			else review = result;
 		} catch (cause) {
 			error = cause instanceof Error ? cause.message : 'Review failed.';
 		} finally {
@@ -91,13 +98,20 @@
 		if (busy) event.preventDefault();
 	}}
 >
-	<h2>Review and recreate DevHarbour</h2>
+	<h2>{branchTip ? 'Update to branch tip' : 'Review and recreate DevHarbour'}</h2>
+	{#if upToDate}<p role="status">
+			Already running {upToDate.ref} at {upToDate.runningRevision.slice(0, 12)}. Nothing will
+			restart.
+		</p>{/if}
 	{#if busy && !review}<p role="status">Validating configuration and the owned container…</p>{/if}
 	{#if review}
-		<p>
-			This saves the reviewed configuration, prepares its image, then replaces only this DevHarbour
-			instance.
-		</p>
+		{#if review.branchTarget}<p>
+				The worker prepares this exact commit before restarting DevHarbour. It builds only the app
+				when the current image is compatible, otherwise it prepares a new image.
+			</p>{:else}<p>
+				This saves the reviewed configuration, prepares its image, then replaces only this
+				DevHarbour instance.
+			</p>{/if}
 		<ul class="changes">
 			{#each review.changes as item (item.key)}<li>
 					<strong>{item.key}</strong><code
@@ -129,7 +143,8 @@
 			type="button"
 			class="apply-trigger"
 			disabled={!review || busy || (review.requiresExposure && !exposure)}
-			onclick={queue}>{busy ? 'Starting worker…' : 'Save and recreate'}</button
+			onclick={queue}
+			>{busy ? 'Starting worker…' : branchTip ? 'Update and restart' : 'Save and recreate'}</button
 		>
 	</div>
 </dialog>

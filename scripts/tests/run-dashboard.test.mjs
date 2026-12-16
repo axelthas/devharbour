@@ -882,3 +882,39 @@ test('vscode.dev is enabled only by its flag', (t) => {
 	assert.equal(plain.status, 0, plain.stderr);
 	assert.ok(!runCall(plain).args.some((value) => value.startsWith('VSCODE_DEV_ENABLED')));
 });
+
+test('managed app bundle is mounted read-only on an exact image, and never triggers a build', (t) => {
+	const f = fixture(t);
+	const image = `sha256:${'a'.repeat(64)}`;
+	const managed = [
+		'--managed-name',
+		'fixture',
+		'--managed-owner',
+		'a'.repeat(64),
+		'--managed-fingerprint',
+		'b'.repeat(64),
+		'--managed-data-volume',
+		'fixture-data',
+		'--managed-history-volume',
+		'fixture-history',
+		'--restart-policy',
+		'no'
+	];
+	const result = registry(f, [
+		...managed,
+		'--image',
+		image,
+		'--managed-app-bundle',
+		'/fixture/bundle'
+	]);
+	assert.equal(result.status, 0, result.stderr);
+	const args = runCall(result).args;
+	assert.ok(args.includes(image));
+	assert.ok(args.includes('type=bind,source=/fixture/bundle,target=/app/build,readonly'));
+	assert.ok(!buildCall(result));
+	assert.notEqual(
+		registry(f, ['--image', image, '--managed-app-bundle', '/fixture/bundle']).status,
+		0
+	);
+	assert.notEqual(registry(f, [...managed, '--managed-app-bundle', '/fixture/bundle']).status, 0);
+});
