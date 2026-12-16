@@ -8,6 +8,7 @@
 	import BrainAccessDialog from '$lib/components/BrainAccessDialog.svelte';
 	import ArtifactThumb from '$lib/components/artifacts/ArtifactThumb.svelte';
 	import Marketplace from '$lib/components/artifacts/Marketplace.svelte';
+	import MarketplaceProjectFields from '$lib/components/artifacts/MarketplaceProjectFields.svelte';
 	import { useBrainAccess } from '$lib/brainAccess.svelte';
 	import { btn, iconBtn, input, label, primary, segment, segments } from '$lib/artifactUi';
 	import {
@@ -597,14 +598,12 @@
 											Publishes the next version tag to <code>{app.marketplace.path}</code>.
 										</p>
 									{:else}
-										<label class={label}
-											>Project in {data.market.source.publishTo}<input
-												name="slug"
-												class="{input} font-mono"
-												pattern="[a-z0-9]([a-z0-9-]*[a-z0-9])?"
-												placeholder="From the app name"
-											/></label
-										>
+										{#key app.id}
+											<MarketplaceProjectFields
+												title={app.name}
+												namespace={data.market.source.publishTo}
+											/>
+										{/key}
 										<label class={label}
 											>Who can find it<select name="visibility" class={input}
 												><option value="internal">Everyone signed in to GitLab</option><option
@@ -1305,14 +1304,12 @@
 				</div>
 			</div>
 			{#if data.market.source && data.market.hasToken}
-				{#if !(publishCard.app?.marketplace ?? publishCard.page?.marketplace)}<label class={label}
-						>Project in {data.market.source.publishTo}<input
-							name="slug"
-							class={input}
-							placeholder="From the app name"
-							pattern="[a-z0-9]([a-z0-9-]*[a-z0-9])?"
-						/></label
-					><label class={label}
+				{#if !(publishCard.app?.marketplace ?? publishCard.page?.marketplace)}{#key publishCard.id}
+						<MarketplaceProjectFields
+							title={publishCard.name}
+							namespace={data.market.source.publishTo}
+						/>
+					{/key}<label class={label}
 						>Visibility<select name="visibility" class={input}
 							><option value="internal">Everyone signed in to GitLab</option><option value="private"
 								>Only members I add</option

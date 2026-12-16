@@ -89,3 +89,33 @@ export function remixSlug(path: string, taken: string[]) {
 	}
 	return `${base}-remix`;
 }
+
+/** Convert one label to a lowercase GitLab path segment, without consecutive separators. */
+function asciiProjectPath(value: string) {
+	return value
+		.replace(/['\u2018\u2019\u02BC]/gu, '')
+		.normalize('NFD')
+		.replace(/\p{M}/gu, '')
+		.toLowerCase()
+		.replace(/[^a-z0-9]+/g, '-')
+		.replace(/^-+|-+$/g, '')
+		.slice(0, 100)
+		.replace(/-+$/, '');
+}
+
+/** Derive the exact path shown in the publish form and sent to GitLab. */
+export function publishProjectPath(title: string, requested = '') {
+	return asciiProjectPath(requested) || asciiProjectPath(title) || 'web-app';
+}
+
+/** Normalize the GitLab project display name but keep the local artifact title unchanged. */
+export function gitLabProjectName(title: string, path: string, maxLength = 255) {
+	const name = title
+		.normalize('NFC')
+		.replace(/['\u2018\u2019\u02BC]/gu, '')
+		.replace(/[^\p{L}\p{Nd}\p{Pd}\u{00A9}-\u{1F9FF}_.+ ]+/gu, ' ')
+		.replace(/^[^\p{L}\p{Nd}\u{00A9}-\u{1F9FF}_]+/u, '')
+		.replace(/ +/g, ' ')
+		.trim();
+	return [...(name || path)].slice(0, maxLength).join('').trimEnd();
+}

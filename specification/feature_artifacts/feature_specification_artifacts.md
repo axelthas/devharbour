@@ -420,3 +420,5 @@ production behavior.
 - GitLab API redirects are followed only on the configured host and API path. An old path of a renamed project is reported with the current project path.
 
 - GitLab requires unique project names and paths within the publish namespace. If GitLab rejects only the display name as taken, DevHarbour retries once with the requested path appended to the display name. A path conflict does not trigger a retry.
+
+- Before publishing a new project, DevHarbour shows the normalized GitLab path and any change to the GitLab display name. It removes apostrophes and other unsupported characters from the project name. Paths use lowercase ASCII letters and digits with single hyphens between words. Normalization does not rename the local artifact or any existing GitLab project.

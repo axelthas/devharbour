@@ -2,6 +2,7 @@ import { mkdtemp, rm, stat } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { gitLabProjectName, publishProjectPath } from '../../artifactMarketplace';
 import {
 	createMarketplace,
 	groupFamilies,
@@ -346,6 +347,41 @@ describe('marketplace listing and publishing', () => {
 		description: 'A tool for visualising and debugging tracks and flight records.',
 		visibility: 'internal' as const
 	};
+
+	it.each(["Brimi's Big Catch", 'Brimi’s Big Catch'])(
+		'publishes %s with a GitLab-safe name and path',
+		async (name) => {
+			const path = `${source.publishTo}/brimis-big-catch-v2`;
+			const { fetcher, calls } = fakeFetch({
+				'GET /api/v4/namespaces/TernDev%2Fsandbox%2Faxel': () => ({ id: 42 }),
+				'POST /api/v4/projects': (_url, init) => {
+					expect(JSON.parse(String(init.body))).toMatchObject({
+						name: 'Brimis Big Catch',
+						path: 'brimis-big-catch-v2'
+					});
+					return gitlabProject(82, path, { name: 'Brimis Big Catch' });
+				}
+			});
+			const market = createMarketplace(root, fetcher);
+			await market.configure(source, 'glpat-secret');
+			await expect(
+				market.ensureProject({ ...flightBoard, name, slug: ' Brimi’s Big Catch --- V2 ' })
+			).resolves.toMatchObject({ path, created: true });
+			expect(calls[0].url).toContain('%2Fbrimis-big-catch-v2');
+			expect(calls.filter(({ init }) => init.method === 'POST')).toHaveLength(1);
+		}
+	);
+
+	it('keeps valid names, normalizes pasted path segments, and falls back from punctuation', () => {
+		expect(gitLabProjectName('Flugvélar á Íslandi + 2', 'flugvelar-a-islandi-2')).toBe(
+			'Flugvélar á Íslandi + 2'
+		);
+		expect(gitLabProjectName('***', 'web-app')).toBe('web-app');
+		expect(gitLabProjectName('🚀'.repeat(256), 'board')).toBe('🚀'.repeat(255));
+		expect(publishProjectPath('Brimi’s Big Catch')).toBe('brimis-big-catch');
+		expect(publishProjectPath('Flugvélar á Íslandi', '---')).toBe('flugvelar-a-islandi');
+		expect(publishProjectPath('Board', ' Team / My___Board--v2 ')).toBe('team-my-board-v2');
+	});
 
 	it('retries a display-name conflict at the requested path', async () => {
 		const { fetcher, calls } = fakeFetch({

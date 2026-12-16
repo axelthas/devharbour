@@ -8,6 +8,7 @@ import { randomUUID } from 'node:crypto';
 import { constants } from 'node:fs';
 import { mkdir, open, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
+import { gitLabProjectName, publishProjectPath } from '../../artifactMarketplace.js';
 import {
 	artifactDescription,
 	parseAppManifest,
@@ -178,19 +179,7 @@ export function projectSlug(value: unknown): string {
 	return slug;
 }
 
-/** Derive a project path from an artifact name. */
-export function slugFor(name: string): string {
-	const slug = name
-		.replace(/['\u2019]/g, '')
-		.normalize('NFD')
-		.replace(/[\u0300-\u036f]/g, '')
-		.toLowerCase()
-		.replace(/[^a-z0-9]+/g, '-')
-		.replace(/^-+|-+$/g, '')
-		.slice(0, 100)
-		.replace(/-+$/, '');
-	return slug || 'web-app';
-}
+export { publishProjectPath as slugFor } from '../../artifactMarketplace.js';
 
 /** Return the highest vN tag, or undefined when the repository has none. */
 export function latestVersionTag<T extends { name: string }>(tags: T[]): T | undefined {
@@ -542,7 +531,7 @@ export function createMarketplace(root = defaultRoot, fetcher: typeof fetch = fe
 			}
 			return { ...value, created: false };
 		}
-		const slug = projectSlug(input.slug);
+		const slug = publishProjectPath(input.name, input.slug);
 		const path = `${configured.publishTo}/${slug}`;
 		const found = await api<GitLabProject>(`/projects/${encodeURIComponent(path)}`).catch(
 			(cause) => {
@@ -567,7 +556,7 @@ export function createMarketplace(root = defaultRoot, fetcher: typeof fetch = fe
 		const owner = await api<{ id: number }>(
 			`/namespaces/${encodeURIComponent(configured.publishTo)}`
 		);
-		const name = input.name.slice(0, 255);
+		const name = gitLabProjectName(input.name, slug);
 		const create = (projectName: string) =>
 			api<GitLabProject>('/projects', {
 				method: 'POST',
@@ -583,7 +572,7 @@ export function createMarketplace(root = defaultRoot, fetcher: typeof fetch = fe
 			if (!(cause instanceof ProjectNameConflict)) throw cause;
 			// GitLab requires unique display names as well as paths. Disambiguate the name only.
 			const suffix = ` - ${slug}`;
-			const alternate = `${name.slice(0, 255 - suffix.length).trimEnd()}${suffix}`;
+			const alternate = `${gitLabProjectName(name, slug, 255 - suffix.length)}${suffix}`;
 			try {
 				return await create(alternate);
 			} catch (retryCause) {
