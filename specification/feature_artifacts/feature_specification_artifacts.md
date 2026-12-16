@@ -418,3 +418,5 @@ production behavior.
 - The MCP tool `artifact_set_preview` sets the card image of a web app or Page from a base64 PNG of at most 700 KB. It does not change app code; the next publication includes it.
 - The marketplace listing is saved and reused until the operator selects Rescan. Actions that change the forge from this install clear it once. Card images are cached per project and commit.
 - GitLab API redirects are followed only on the configured host and API path. An old path of a renamed project is reported with the current project path.
+
+- GitLab requires unique project names and paths within the publish namespace. If GitLab rejects only the display name as taken, DevHarbour retries once with the requested path appended to the display name. A path conflict does not trigger a retry.

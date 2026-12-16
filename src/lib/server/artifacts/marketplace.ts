@@ -106,6 +106,38 @@ interface GitLabTag {
 /** Error with a message that is safe to show the operator. */
 export class MarketplaceError extends Error {}
 
+/** A GitLab display-name conflict can be retried without changing the requested path. */
+class ProjectNameConflict extends MarketplaceError {}
+
+/** Classify known GitLab validation fields without exposing response bodies. */
+function validationError(status: number, detail: string): MarketplaceError {
+	if (status === 400 || status === 409 || status === 422) {
+		try {
+			const body = JSON.parse(detail) as Record<string, unknown> | null;
+			const wrapped = body?.message;
+			const fields =
+				wrapped && typeof wrapped === 'object' ? (wrapped as Record<string, unknown>) : body;
+			const taken = (value: unknown) =>
+				(Array.isArray(value) ? value : [value]).some(
+					(entry) => entry === 'has already been taken'
+				);
+			if (taken(fields?.path) || taken(fields?.['project_namespace.path'])) {
+				return new MarketplaceError(
+					'GitLab reports that the project path is taken. Choose another path.'
+				);
+			}
+			if (fields && taken(fields.name) && Object.keys(fields).length === 1) {
+				return new ProjectNameConflict(
+					'GitLab reports that the project name is taken in this namespace.'
+				);
+			}
+		} catch {
+			// GitLab can also return a plain-text or unstructured error.
+		}
+	}
+	return new MarketplaceError(`GitLab rejected the request (HTTP ${status}).`);
+}
+
 /** Validate a namespace path such as TernDev/sandbox/axel. */
 function namespace(value: unknown, label: string): string {
 	const text = typeof value === 'string' ? value.trim().replace(/^\/+|\/+$/g, '') : '';
@@ -383,12 +415,11 @@ export function createMarketplace(root = defaultRoot, fetcher: typeof fetch = fe
 		}
 		if (!response.ok) {
 			const detail = await response.text().catch(() => '');
-			console.error(`[marketplace] ${method} ${path} answered ${response.status}`);
-			throw new MarketplaceError(
-				detail.includes('has already been taken')
-					? 'A project with that path already exists.'
-					: `GitLab answered ${response.status}.`
+			const failure = validationError(response.status, detail);
+			console.error(
+				`[marketplace] ${method} ${path} answered ${response.status}: ${failure.message}`
 			);
+			throw failure;
 		}
 		return (response.status === 204 ? undefined : await response.json()) as T;
 	}
@@ -536,14 +567,30 @@ export function createMarketplace(root = defaultRoot, fetcher: typeof fetch = fe
 		const owner = await api<{ id: number }>(
 			`/namespaces/${encodeURIComponent(configured.publishTo)}`
 		);
-		const created = await api<GitLabProject>('/projects', {
-			method: 'POST',
-			body: {
-				name: input.name.slice(0, 255),
-				path: slug,
-				namespace_id: owner.id,
-				visibility: input.visibility,
-				description: input.description
+		const name = input.name.slice(0, 255);
+		const create = (projectName: string) =>
+			api<GitLabProject>('/projects', {
+				method: 'POST',
+				body: {
+					name: projectName,
+					path: slug,
+					namespace_id: owner.id,
+					visibility: input.visibility,
+					description: input.description
+				}
+			});
+		const created = await create(name).catch(async (cause) => {
+			if (!(cause instanceof ProjectNameConflict)) throw cause;
+			// GitLab requires unique display names as well as paths. Disambiguate the name only.
+			const suffix = ` - ${slug}`;
+			const alternate = `${name.slice(0, 255 - suffix.length).trimEnd()}${suffix}`;
+			try {
+				return await create(alternate);
+			} catch (retryCause) {
+				if (!(retryCause instanceof ProjectNameConflict)) throw retryCause;
+				throw new MarketplaceError(
+					'Both GitLab project names are taken. Choose another project path to use a different name.'
+				);
 			}
 		});
 		return { ...project(created), empty: true, created: true };

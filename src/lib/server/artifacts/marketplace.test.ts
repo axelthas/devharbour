@@ -340,6 +340,78 @@ describe('marketplace listing and publishing', () => {
 		expect(calls.some(({ init }) => init.method === 'POST')).toBe(false);
 	});
 
+	const flightBoard = {
+		name: 'Polaris Flight Board',
+		slug: 'polaris-flight-board-app',
+		description: 'A tool for visualising and debugging tracks and flight records.',
+		visibility: 'internal' as const
+	};
+
+	it('retries a display-name conflict at the requested path', async () => {
+		const { fetcher, calls } = fakeFetch({
+			'GET /api/v4/namespaces/TernDev%2Fsandbox%2Faxel': () => ({ id: 42 }),
+			'POST /api/v4/projects': (_url, init) => {
+				const { name } = JSON.parse(String(init.body));
+				return name === flightBoard.name
+					? Response.json({ name: ['has already been taken'] }, { status: 400 })
+					: gitlabProject(8, `${source.publishTo}/${flightBoard.slug}`, { name });
+			}
+		});
+		const market = createMarketplace(root, fetcher);
+		await market.configure(source, 'glpat-secret');
+		const alternate = 'Polaris Flight Board - polaris-flight-board-app';
+		await expect(market.ensureProject(flightBoard)).resolves.toMatchObject({
+			name: alternate,
+			path: `${source.publishTo}/${flightBoard.slug}`,
+			created: true
+		});
+		const submissions = calls
+			.filter(({ init }) => init.method === 'POST')
+			.map(({ init }) => JSON.parse(String(init.body)));
+		expect(submissions).toEqual(
+			[flightBoard.name, alternate].map((name) => ({
+				name,
+				path: flightBoard.slug,
+				namespace_id: 42,
+				visibility: flightBoard.visibility,
+				description: flightBoard.description
+			}))
+		);
+	});
+
+	it.each([
+		[
+			{ name: ['has already been taken'], path: ['has already been taken'] },
+			'project path is taken'
+		],
+		[{ path: ['has already been taken'] }, 'project path is taken'],
+		[{ visibility: ['is not allowed'] }, 'HTTP 400'],
+		['Something else has already been taken', 'HTTP 400']
+	])('does not retry or misreport other validation errors: %j', async (message, expected) => {
+		const { fetcher, calls } = fakeFetch({
+			'GET /api/v4/namespaces/TernDev%2Fsandbox%2Faxel': () => ({ id: 42 }),
+			'POST /api/v4/projects': () => Response.json({ message }, { status: 400 })
+		});
+		const market = createMarketplace(root, fetcher);
+		await market.configure(source, 'glpat-secret');
+		await expect(market.ensureProject(flightBoard)).rejects.toThrow(expected);
+		expect(calls.filter(({ init }) => init.method === 'POST')).toHaveLength(1);
+	});
+
+	it('stops after one display-name retry', async () => {
+		const { fetcher, calls } = fakeFetch({
+			'GET /api/v4/namespaces/TernDev%2Fsandbox%2Faxel': () => ({ id: 42 }),
+			'POST /api/v4/projects': () =>
+				Response.json({ message: { name: ['has already been taken'] } }, { status: 400 })
+		});
+		const market = createMarketplace(root, fetcher);
+		await market.configure(source, 'glpat-secret');
+		await expect(market.ensureProject(flightBoard)).rejects.toThrow(
+			'Both GitLab project names are taken'
+		);
+		expect(calls.filter(({ init }) => init.method === 'POST')).toHaveLength(2);
+	});
+
 	it('creates a missing project in the publish namespace', async () => {
 		const { fetcher, calls } = fakeFetch({
 			'GET /api/v4/namespaces/TernDev%2Fsandbox%2Faxel': () => ({ id: 42 }),
