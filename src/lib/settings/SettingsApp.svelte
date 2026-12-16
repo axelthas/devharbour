@@ -195,7 +195,6 @@
 		if (name === 'origin') return accessMode !== 'local';
 		if (name.startsWith('tailscale-')) return accessMode === 'tailscale';
 		if (name.startsWith('gateway')) return accessMode === 'custom';
-		if (name === 'ai-port') return accessMode !== 'tailscale';
 		// The Version section shows the image with a version menu, not as a text field.
 		if (name === 'image') return false;
 		if (name === 'gateway-host' || name === 'gateway-ports')

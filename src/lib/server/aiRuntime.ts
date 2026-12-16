@@ -1,22 +1,19 @@
-/** Own one foreground OpenCode server and an OpenChamber client of that exact server. */
+/** Own the foreground OpenCode server used by Brimi and the TUI. */
 import { spawn, type ChildProcess } from 'node:child_process';
 import { createServer } from 'node:net';
 import { randomBytes } from 'node:crypto';
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { aiDirectory } from './aiPaths.js';
 import { scratchOf } from './agentSessions.js';
 import { validAiId, type AiRequest } from './aiSessions.js';
 import { terminateTerminalTree } from './terminalProcesses.js';
-import { dashboardFrameAncestors } from './frameAncestors.js';
 import { freeModelsSwitch, inlineConfig, withDefaultPlugins, withModelPolicy } from './aiConfig.js';
 
 type State = 'starting' | 'ready' | 'failed' | 'stopped';
 type Runtime = {
-	id: string;
 	state: State;
 	message: string;
-	chamberPort: number;
 	open: (request: AiRequest) => Promise<{ path: string; terminalId?: string }>;
 	close: () => Promise<void>;
 	chatFetch: (path: string, init?: RequestInit) => Promise<Response>;
@@ -54,45 +51,9 @@ export function aiStatus() {
 	};
 }
 
-/** Register only the exact owned process in the existing authenticated Tailscale gateway. */
-export function inspectAi(id: string) {
-	const runtime = shared.__dashboardAi;
-	if (!runtime || id !== runtime.id) return undefined;
-	return {
-		Id: runtime.id,
-		State: { Running: runtime.state === 'ready' },
-		NetworkSettings: {
-			Ports: { '3000/tcp': [{ HostIp: '127.0.0.1', HostPort: String(runtime.chamberPort) }] }
-		}
-	};
-}
-
-/** Derive a service URL only from the live runtime and server configuration. */
-export async function aiWebOrigin(
-	dashboard: URL,
-	ensure: (id: string, port: string) => Promise<string>
-) {
-	const runtime = shared.__dashboardAi;
-	if (!runtime || runtime.state !== 'ready') throw new Error('AI services are not ready.');
-	if (process.env.TAILSCALE_SOCKET) return ensure(runtime.id, '3000');
-	const target = new URL(process.env.OPENCHAMBER_PUBLIC_ORIGIN ?? dashboard.origin);
-	if (!process.env.OPENCHAMBER_PUBLIC_ORIGIN) target.port = process.env.AI_PUBLIC_PORT ?? '3002';
-	if (
-		!['http:', 'https:'].includes(target.protocol) ||
-		target.username ||
-		target.password ||
-		target.pathname !== '/' ||
-		target.search ||
-		target.hash ||
-		target.origin === dashboard.origin
-	)
-		throw new Error('Configure a separate OPENCHAMBER_PUBLIC_ORIGIN.');
-	return target.origin;
-}
-
 /** All mutations run behind normal dashboard authentication and Origin policy. */
 export function openAi(request: AiRequest) {
-	if (!shared.__dashboardAi) throw new Error('AI services are disabled.');
+	if (!shared.__dashboardAi) throw new Error('OpenCode has not started.');
 	return shared.__dashboardAi.open(request);
 }
 
@@ -143,7 +104,7 @@ export async function waitForAi(
 
 /** Start once; preserve conversations on disk and fail closed on process failure. */
 export function startAi(mcp?: { url: string; token: string }) {
-	if (process.env.AI_ENABLED !== '1' || shared.__dashboardAi) return null;
+	if (shared.__dashboardAi) return null;
 	const children: ChildProcess[] = [];
 	let closing = false;
 	let endpoint = '';
@@ -154,10 +115,8 @@ export function startAi(mcp?: { url: string; token: string }) {
 		{ key: string; result: Promise<{ path: string; terminalId?: string }> }
 	>();
 	const runtime: Runtime = {
-		id: randomBytes(32).toString('hex'),
 		state: 'starting',
 		message: '',
-		chamberPort: 0,
 		async chatFetch(path, init = {}) {
 			if (runtime.state !== 'ready' || !endpoint || !password)
 				throw new Error('AI services are not ready.');
@@ -189,7 +148,6 @@ export function startAi(mcp?: { url: string; token: string }) {
 				throw new Error('AI window capacity reached. Restart the dashboard.');
 			const operation = (async () => {
 				if (runtime.state !== 'ready') throw new Error('AI services stopped during launch.');
-				if (request.tool === 'openchamber') return { path };
 				const { createPersistentSession } = await import('./terminal.js');
 				if (runtime.state !== 'ready') throw new Error('AI services stopped during launch.');
 				const terminalId = `ai-${request.launch}`;
@@ -308,48 +266,6 @@ export function startAi(mcp?: { url: string; token: string }) {
 			);
 			if (closing) return;
 			await writeFile(join(storage, 'server-url'), endpoint, { mode: 0o600 });
-			// Match devcontainer launch configuration. Keep the internal API credential separate.
-			let uiPassword = process.env.OPENCODE_PASSWORD || process.env.OPENCHAMBER_UI_PASSWORD;
-			if (!uiPassword) {
-				try {
-					uiPassword = await readFile(join(storage, 'ui-password'), 'utf8');
-				} catch (error) {
-					if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
-				}
-			}
-			uiPassword ||= randomBytes(24).toString('base64url');
-			await writeFile(join(storage, 'ui-password'), uiPassword, { mode: 0o600 });
-			runtime.chamberPort = process.env.TAILSCALE_SOCKET
-				? await availablePort()
-				: process.env.LOCAL_SERVICE_DOCK === '1'
-					? Number(process.env.AI_PUBLIC_PORT ?? '3002')
-					: 3002;
-			if (closing) return;
-			const chamber = launch(
-				'openchamber',
-				[
-					'serve',
-					'--foreground',
-					'--host',
-					process.env.TAILSCALE_SOCKET || process.env.LOCAL_SERVICE_DOCK === '1'
-						? '127.0.0.1'
-						: '0.0.0.0',
-					'--port',
-					String(runtime.chamberPort)
-				],
-				{
-					OPENCODE_HOST: endpoint,
-					OPENCODE_PORT: String(port),
-					OPENCODE_SKIP_START: 'true',
-					OPENCODE_PASSWORD: password,
-					OPENCODE_SERVER_PASSWORD: password,
-					OPENCHAMBER_UI_PASSWORD: uiPassword,
-					OPENCHAMBER_RELAY_HOST: 'off',
-					// The dashboard origin is authoritative, including over env-file overrides.
-					OPENCHAMBER_FRAME_ANCESTORS: dashboardFrameAncestors()
-				}
-			);
-			await waitForAi(chamber, `http://127.0.0.1:${runtime.chamberPort}/`, {}, () => closing);
 			if (!closing) runtime.state = 'ready';
 		} catch (error) {
 			if (closing) return;

@@ -36,13 +36,14 @@ async function fixture(t) {
 	const home = join(dir, 'operator home');
 	mkdirSync(bin);
 	mkdirSync(home);
-	for (const path of ['shell', 'bundled', 'hooks', 'sudoers']) mkdirSync(join(dir, path));
+	for (const path of ['shell', 'bundled', 'hooks', 'sudoers', 'ai']) mkdirSync(join(dir, path));
 	for (const name of ['.zshrc', '.bashrc']) writeFileSync(join(dir, 'shell', name), '# template\n');
 	const log = join(dir, 'commands');
 	const mocks = {
 		id: 'echo 0',
-		stat: 'test "${FAIL_STAT:-}" != 1 && test "$1" = -Lc || exit 1; echo "${SOCKET_GID:-9876}"',
-		findmnt: 'echo "${HOME_MOUNT:-/}"',
+		stat: 'if [ "$1" = -c ]; then echo "${AI_OWNER:-0}"; exit; fi; test "${FAIL_STAT:-}" != 1 && test "$1" = -Lc || exit 1; echo "${SOCKET_GID:-9876}"',
+		findmnt:
+			'if [ "$5" = "$AI_MOUNT" ]; then echo "${TEST_AI_MOUNT:-$AI_MOUNT}"; else echo "${HOME_MOUNT:-/}"; fi',
 		getent: `case "$1:$2" in
 passwd:operator|passwd:2345)
   case "\${ACCOUNT_MODE:-new}" in
@@ -66,7 +67,12 @@ exec "$@"`,
 		writeFileSync(join(bin, name), '#!/bin/sh\n' + body + '\n', { mode: 0o755 });
 	}
 	// Repoint fixed production paths only in this disposable copy so mocks cannot touch host storage.
+	writeFileSync(join(dir, 'ai/state.sh'), '#!/bin/sh\necho ai-state-started\nexec "$@"\n', {
+		mode: 0o755
+	});
 	const source = read('docker-entrypoint.sh')
+		.replaceAll('/opt/dashboard-ai/state.sh', join(dir, 'ai/state.sh'))
+		.replaceAll('/dashboard-ai', join(dir, 'ai'))
 		.replaceAll('/var/run/docker.sock', socket)
 		.replaceAll('/etc/ssh/ssh_known_hosts', join(dir, 'known_hosts'))
 		.replaceAll('/opt/dashboard-shell', join(dir, 'shell'))
@@ -100,6 +106,7 @@ exec "$@"`,
 					SSH_AUTH_SOCK: socket,
 					DEVHARBOUR_KNOWN_HOSTS: '',
 					LOG: log,
+					AI_MOUNT: join(dir, 'ai'),
 					...env
 				}
 			});
@@ -111,6 +118,7 @@ test('creates host-matched account and drops privileges before startup', async (
 	const f = await fixture(t);
 	const result = f.run();
 	assert.equal(result.status, 0, result.stderr);
+	assert.match(result.stdout, /ai-state-started/);
 	assert.ok(
 		result.stdout.includes(`server:operator:operator:${f.home}:/dashboard-history/.zsh_history`)
 	);
@@ -120,6 +128,12 @@ test('creates host-matched account and drops privileges before startup', async (
 	assert.match(calls, /drop -u operator -- \/bin\/sh -c/);
 	assert.doesNotMatch(calls, /chown.*operator home.*\.ssh/);
 	assert.doesNotMatch(calls, /chown.*-hR.*operator home/);
+});
+
+test('always-on AI requires a dedicated state mount owned by the operator or root', async (t) => {
+	const f = await fixture(t);
+	assert.match(f.run({ TEST_AI_MOUNT: '/' }).stderr, /Mount a dedicated named volume/);
+	assert.match(f.run({ AI_OWNER: '9999' }).stderr, /AI volume belongs to another UID/);
 });
 
 test('agent is checked after privilege dropping and permits an empty identity list', async (t) => {
@@ -284,7 +298,8 @@ esac
 		{ mode: 0o755 }
 	);
 	const dockerfile = read('Dockerfile');
-	const instruction = dockerfile.match(/RUN set -eu; \\\n[\s\S]*?rm -rf "\$feature_dir"/)?.[0];
+	const featureBlock = dockerfile.slice(dockerfile.indexOf('# The feature installer sources'));
+	const instruction = featureBlock.match(/RUN set -eu; \\\n[\s\S]*?rm -rf "\$feature_dir"/)?.[0];
 	assert.ok(instruction, 'Missing pinned feature installation instruction');
 	const command = instruction.slice(4).replaceAll(/\\\n/g, '');
 	const result = spawnSync('sh', ['-c', command], {

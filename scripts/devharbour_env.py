@@ -19,7 +19,7 @@ VARIABLES = [
     ('TERN_USE_CCACHE', lambda: '1',
      'Tern CMake builds use ccache in devcontainers, for much faster rebuilds. 1 enables, 0 disables.'),
     ('OPENCODE_PASSWORD', lambda: secrets.token_urlsafe(24),
-     'Password for OpenCode and OpenChamber in devcontainers. DevHarbour also uses it for its own AI interface login.'),
+     'Password for OpenCode and optional OpenChamber services in devcontainers.'),
     ('OPENCODE_SKIP_START', lambda: 'true',
      'true: OpenChamber connects to the running OpenCode service instead of starting a second one.'),
     ('OPENCODE_PORT', lambda: '4096',

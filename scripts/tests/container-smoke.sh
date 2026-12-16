@@ -69,7 +69,7 @@ cleanup() {
   while read -r sibling; do
     [[ -z "$sibling" ]] || docker rm -f "$sibling" >/dev/null 2>&1 || true
   done < <(docker ps -aq --filter "label=devcontainer.local_folder=$WORKSPACE_ROOT/fixture")
-  docker volume rm "$PROJECT-data" "$PROJECT-zsh" >/dev/null 2>&1 || true
+  docker volume rm "$PROJECT-data" "$PROJECT-zsh" "$PROJECT-ai" >/dev/null 2>&1 || true
   if [[ -n "$FIXTURE_AGENT_PID" ]]; then
     kill "$FIXTURE_AGENT_PID" 2>/dev/null || true
     wait "$FIXTURE_AGENT_PID" 2>/dev/null || true
@@ -91,7 +91,7 @@ start_dashboard() {
     --mount "type=bind,source=$TEMP_DIR/hooks,target=/docker-entrypoint.d,readonly" \
     --mount "type=bind,source=$FIXTURE_AGENT_SOCKET,target=$FIXTURE_AGENT_SOCKET,readonly" \
     --mount "type=bind,source=$TEMP_DIR/known_hosts,target=/etc/ssh/ssh_known_hosts,readonly" \
-    --volume "$PROJECT-data:/data" --volume "$PROJECT-zsh:/dashboard-history" \
+    --volume "$PROJECT-data:/data" --volume "$PROJECT-zsh:/dashboard-history" --volume "$PROJECT-ai:/dashboard-ai" \
     "$PROJECT:test") || fail 'Fixture dashboard failed to start; check daemon paths and port access'
   [[ -n "$CID" ]] || fail 'Fixture dashboard did not return a container ID'
   ADDRESS=$(docker port "$CID" 3000)

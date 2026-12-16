@@ -31,18 +31,14 @@ def free_port(preferred, taken=(), span=100):
 
 
 def select_ports(settings):
-    """Select the web port and the AI port for a first start, and report a moved port."""
+    """Select the web port for a first start, and report a moved port."""
     if 'port' not in settings:
-        settings['port'] = free_port(3000, {settings.get('ai-port')})
+        settings['port'] = free_port(3000)
         from devharbour_banner import status
         if settings['port'] != 3000:
             status('note', 'Port 3000 is in use by another program. DevHarbour uses port ' + str(settings['port']) + '.')
         else:
             status('ok', 'Port 3000 is free')
-    if 'ai-port' not in settings:
-        chosen = free_port(3002, {settings['port']})
-        if chosen != 3002:
-            settings['ai-port'] = chosen
 
 
 def quickstart(cli, config, args):

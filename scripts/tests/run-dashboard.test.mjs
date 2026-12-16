@@ -210,7 +210,12 @@ test('registry mode: pulls the default image and runs attached with stable volum
 	const run = runCall(r);
 	assert.equal(run.args[run.args.indexOf('--name') + 1], 'devharbour');
 	assert.ok(run.args.includes('--rm'));
-	assert.ok(run.args.includes('127.0.0.1:3000:3000'));
+	assert.deepEqual(
+		run.args.flatMap((arg, i) => (arg === '--publish' ? [run.args[i + 1]] : [])),
+		['127.0.0.1:3000:3000']
+	);
+	assert.ok(run.args.includes('type=volume,source=devharbour_ai,target=/dashboard-ai'));
+	assert.ok(!run.args.some((arg) => arg.startsWith('AI_ENABLED=')));
 	assert.ok(run.args.includes('devharbour_data:/data'));
 	assert.ok(run.args.includes('devharbour_history:/dashboard-history'));
 	assert.ok(run.args.includes('type=bind,source=/var/run/docker.sock,target=/var/run/docker.sock'));

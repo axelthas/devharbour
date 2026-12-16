@@ -1,19 +1,3 @@
-# Build the pinned OpenChamber frontend with a small, hash-checked draft-launch patch.
-# Its server remains the official npm package. No minified assets are rewritten.
-FROM oven/bun:1.4.4 AS openchamber-ui
-USER root
-RUN apt-get update && apt-get install -y --no-install-recommends curl ca-certificates tar \
-    && rm -rf /var/lib/apt/lists/*
-WORKDIR /source
-RUN curl -fsSL https://codeload.github.com/openchamber/openchamber/tar.gz/c075210f9a67d45701281c3cdd150e9db9f480af \
-    | tar -xz --strip-components=1
-COPY scripts/patch-openchamber.mjs /dashboard/scripts/patch-openchamber.mjs
-COPY integrations/openchamber/dashboard-launch.ts /dashboard/integrations/openchamber/dashboard-launch.ts
-RUN bun /dashboard/scripts/patch-openchamber.mjs /source \
-    && bun install --frozen-lockfile --ignore-scripts \
-    && bun run --cwd packages/sdk build \
-    && bun run build:web
-
 # Use the same Node distribution for native module builds and the runtime.
 FROM node:24-bookworm-slim AS node-base
 FROM node-base AS builder
@@ -73,12 +57,9 @@ RUN curl -fsSL https://cli.github.com/packages/githubcli-archive-keyring.gpg \
 ENV NPM_CONFIG_PREFIX=/opt/dashboard-tools
 ENV PATH="/opt/dashboard-tools/bin:${PATH}"
 ARG OPENCODE_VERSION=2.4.4
-ARG OPENCHAMBER_VERSION=2.7.1
 # Seed a user-writable persistent installation at runtime, as dev-bootstrap does.
 RUN set -eu; \
-    test "$OPENCHAMBER_VERSION" = 2.7.1; \
-    node -e 'const [a,b]=process.versions.node.split(".").map(Number);if(a<24||(a===24&&b<14))process.exit(1)'; \
-    npm install -g npm@latest @devcontainers/cli "@openchamber/web@${OPENCHAMBER_VERSION}"; \
+    npm install -g npm@latest @devcontainers/cli; \
     curl -fsSL https://opencode.ai/v2/install -o /tmp/install-opencode; \
     HOME=/tmp/opencode-seed SHELL=/bin/bash bash /tmp/install-opencode --version "$OPENCODE_VERSION" --no-modify-path; \
     version="$(/tmp/opencode-seed/.opencode/bin/opencode --version)"; \
@@ -111,8 +92,6 @@ COPY --from=builder /app/package.json /app/package.json
 COPY scripts/devcontainer-agent.mjs /app/scripts/devcontainer-agent.mjs
 # Settings reuses Python validation and the same host-CLI lock, never a second writer.
 COPY scripts/devharbour*.py scripts/devharbour.schema.json scripts/run-dashboard.sh /app/scripts/
-COPY --from=openchamber-ui /source/packages/web/dist /opt/openchamber-dist
-ENV OPENCHAMBER_DIST_DIR=/opt/openchamber-dist
 COPY plugins/tern-dev-bootstrap.sh /opt/dashboard/plugins/tern-dev-bootstrap.sh
 COPY scripts/ai-state.sh /opt/dashboard-ai/state.sh
 COPY scripts/opencode.sh /opt/dashboard-tools/bin/opencode
@@ -121,9 +100,8 @@ COPY docker-entrypoint.sh /app/docker-entrypoint.sh
 RUN chmod +x /app/docker-entrypoint.sh /opt/dashboard/plugins/tern-dev-bootstrap.sh \
        /opt/dashboard-ai/state.sh /opt/dashboard-tools/bin/opencode \
     && mkdir -p /data /dashboard-history /dashboard-ai
-ENV AI_ENABLED=0
 USER root
-EXPOSE 3000 3002
+EXPOSE 3000
 HEALTHCHECK --interval=30s --timeout=5s --start-period=60s --retries=3 \
     CMD node -e "const r=require('node:http').get({host:'127.0.0.1',port:process.env.PORT||3000,path:'/healthz'},s=>{s.resume();process.exitCode=s.statusCode===200?0:1});r.setTimeout(3000,()=>r.destroy());r.on('error',()=>process.exitCode=1)"
 ENTRYPOINT ["/app/docker-entrypoint.sh"]

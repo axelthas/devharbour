@@ -30,8 +30,7 @@ export const UNAVAILABLE_REASONS: Record<string, string> = {
 		'The published service is unreachable through host loopback. Check that it is ready and that the dashboard uses the supported Linux host-network deployment.',
 	'tailscale-allocation-failed':
 		'Could not prepare the Tailscale HTTPS service origin. Check the dashboard logs, Tailscale permissions, and available HTTPS ports.',
-	'missing-identity': 'No service selected.',
-	'local-ai-not-ready': 'The local AI service is not ready. Check the dashboard logs.'
+	'missing-identity': 'No service selected.'
 };
 
 /** The text for an unavailable viewer; unknown codes get a generic text. */

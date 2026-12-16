@@ -12,8 +12,7 @@ settings separately from the settings that it has applied.
 ### First start
 
 - `devharbour` with no argument starts a new installation on loopback. It uses port
-  `3000` when that port is free, otherwise the next free port. The AI port is
-  selected in the same way from `3002`. The selected ports are saved.
+  `3000` when that port is free, otherwise the next free port. The selected port is saved.
 - The first start does not ask for a password. The command creates a random
   password and prints a one-time setup link. The `/setup` page lets the operator
   set the login password. The link works once, expires after 24 hours and is

@@ -246,11 +246,10 @@ export function brainFunnelSettings(
 			Number(origin.port || '443'),
 			Number(env.PORT || '3000'),
 			Number(env.TAILSCALE_GATEWAY_PORT || '3003'),
-			brain.port,
-			Number(env.AI_PUBLIC_PORT || '3002')
+			brain.port
 		].includes(port)
 	)
-		throw new Error('Brain Funnel port conflicts with a dashboard, AI or MCP listener');
+		throw new Error('Brain Funnel port conflicts with a dashboard or MCP listener');
 	const range = /^(\d+)-(\d+)$/.exec(env.TAILSCALE_SERVE_PORTS ?? '8400-8499');
 	if (!range || (port >= Number(range[1]) && port <= Number(range[2])))
 		throw new Error('Brain Funnel port must be outside the service allocation range');

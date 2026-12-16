@@ -1,6 +1,5 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
-	import { resolve } from '$app/paths';
 	import AiViewerHeader from '$lib/components/AiViewerHeader.svelte';
 	import TerminalTab from '$lib/components/TerminalTab.svelte';
 	import { OPENCODE_TUI_ENGINE } from '$lib/terminalView';
@@ -11,7 +10,7 @@
 	let message = $state('');
 	let busy = $state(false);
 	let dark = $state(true);
-	const label = $derived(data.viewer.tool === 'opencode' ? 'OpenCode TUI' : 'OpenChamber');
+	const label = 'OpenCode TUI';
 
 	onMount(() => {
 		dark = localStorage.getItem('devcontainer-dashboard-theme') !== 'light';
@@ -47,19 +46,8 @@
 				);
 			const result: { path: string; terminalId?: string } = await response.json();
 			if (signal?.aborted) return;
-			if (data.viewer.tool === 'opencode' && result.terminalId) terminalId = result.terminalId;
-			else if (data.viewer.tool === 'openchamber' && result.path) {
-				const query = new URLSearchParams({
-					local: 'openchamber',
-					directory: result.path,
-					label: 'OpenChamber',
-					project: data.path.split('/').pop() ?? '',
-					container: 'Dashboard',
-					path: data.path
-				});
-				// A normal browser navigation avoids router-initialization races.
-				window.location.replace(resolve(`/service?${query}`));
-			} else throw new Error('Invalid AI launch response.');
+			if (!result.terminalId) throw new Error('Invalid AI launch response.');
+			terminalId = result.terminalId;
 		} catch (error) {
 			if (!signal?.aborted) message = error instanceof Error ? error.message : 'Cannot open AI.';
 		} finally {
