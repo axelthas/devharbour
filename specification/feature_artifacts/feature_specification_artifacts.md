@@ -232,7 +232,7 @@ DevHarbour has exactly two artifact kinds. Each kind has a fixed contract.
 - Other artifact kinds or web app stacks.
 - A marketplace service or database. The marketplace in [Marketplace](#marketplace) is a
   view of Git forge projects.
-- Publishing Pages to the marketplace.
+
 - Automatic update and merge of installed apps.
 - Runner resource limits and capacity policy for this iteration.
 - Per-user permissions for artifacts.
@@ -400,3 +400,12 @@ production behavior.
 - Remix it, publish the fork, and confirm that it appears as a variant of the original.
 - Make the push fail (for example with a read-only token), then retry with a valid token.
   Confirm that no second project exists.
+
+## Library and marketplace iteration
+
+- App and Page cards open the selected artifact in the embedded DevHarbour view. The Open button for a running app or Page opens it in a new browser tab; a stopped app offers Start instead.
+- Installed variants are grouped only by recorded GitLab project and fork identities. A card dropdown selects the specific install; each install retains separate bindings and can run independently.
+- The Details drawer slides over a dimmed main area. It has one description editor, preview replacement, marketplace publication and links to version controls. Arbitrary Git destination publication is not offered.
+- New web apps include a default 16:10 `preview.png` in their repository. MCP creation instructs the Agent to replace it with a representative 1280 × 800 PNG and write the manifest description. PNG previews are limited to 2 MB and 4096 × 4096 pixels. Older artifacts get the bundled fallback. The operator can upload a PNG in Details.
+- The marketplace serves the preview from the exact listed commit without running code. Publishing prepares a metadata commit containing the saved description and PNG, without changing the installed or running revision. GitLab only receives a token for the configured host.
+- Pages use `devharbour.page.json` with `kind: page`, `templateVersion: 1` and an optional description, plus `index.html` and `preview.png`. Page HTML opens in an opaque sandbox. Marketplace install copies a bounded pinned Page without executing it.

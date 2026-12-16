@@ -1,6 +1,7 @@
 <script lang="ts">
 	import { enhance } from '$app/forms';
 	import { resolve } from '$app/paths';
+	import { fade, fly } from 'svelte/transition';
 	import type { SubmitFunction } from '@sveltejs/kit';
 	import {
 		Check,
@@ -8,6 +9,7 @@
 		ExternalLink,
 		GitFork,
 		Globe,
+		FileCode2,
 		RefreshCw,
 		Settings,
 		Store,
@@ -33,7 +35,7 @@
 			error?: string;
 		} | null;
 		market: { source?: MarketplaceSourceView; hasToken: boolean };
-		apps: { id: string; origin?: MarketplaceLink; marketplace?: MarketplaceLink }[];
+		apps: { id: string; kind?: 'page'; origin?: MarketplaceLink; marketplace?: MarketplaceLink }[];
 		query: string;
 		pending: boolean;
 		submit: SubmitFunction;
@@ -45,7 +47,8 @@
 	// Resolved library links, built like the card links of the library page.
 	const links = {
 		rescan: `${library}?view=marketplace&rescan=1`,
-		app: (id?: string) => `${library}?app=${id ?? ''}`
+		app: (item?: { id: string; kind?: 'page' }) =>
+			`${library}?${item?.kind === 'page' ? 'page' : 'app'}=${item?.id ?? ''}`
 	};
 	let sourceDialog = $state<HTMLDialogElement>();
 
@@ -129,7 +132,7 @@
 	{#if !market.source || !market.hasToken}
 		{@render empty(
 			'Connect a marketplace',
-			'DevHarbour lists web apps from GitLab projects with the discovery topic, and publishes yours to your own group.'
+			'DevHarbour lists artifacts from GitLab projects with the discovery topic, and publishes yours to your own group.'
 		)}
 	{:else if listing?.error}
 		{@render empty('Could not read the marketplace', listing.error)}
@@ -138,7 +141,7 @@
 			query ? 'No artifacts match your search.' : 'Nothing published yet',
 			query
 				? 'Search covers names, descriptions and owners.'
-				: 'Publish a web app from its Versions and sharing panel.'
+				: 'Publish a web app from its library card.'
 		)}
 	{:else}
 		<ul class="grid grid-cols-[repeat(auto-fill,minmax(18rem,1fr))] gap-5">
@@ -150,8 +153,19 @@
 						class="group block w-full overflow-hidden rounded-xl border border-[#d8dee9] bg-white text-left shadow-[0_1px_2px_rgb(46_52_64/0.06)] transition hover:-translate-y-0.5 hover:border-[#81a1c1] hover:shadow-[0_8px_24px_-8px_rgb(46_52_64/0.25)] focus-visible:ring-2 focus-visible:ring-[#5e81ac] focus-visible:outline-none dark:border-[#434c5e] dark:bg-[#3b4252]"
 						onclick={() => (open = { family: item.id, variant: original.projectId })}
 					>
+						<img
+							src={resolve('/api/artifacts/marketplace/[project]/preview', {
+								project: String(original.projectId)
+							})}
+							alt={`Preview of ${item.name}`}
+							loading="lazy"
+							class="aspect-[16/10] w-full object-cover"
+						/>
 						<div class="flex items-center gap-2 px-3 pt-3">
-							<Globe size={14} class="shrink-0 opacity-60" />
+							{#if original.kind === 'page'}<FileCode2
+									size={14}
+									class="shrink-0 opacity-60"
+								/>{:else}<Globe size={14} class="shrink-0 opacity-60" />{/if}
 							<h3 class="min-w-0 flex-1 truncate text-sm font-medium">{item.name}</h3>
 							{#if item.variants.some(mine)}<span
 									class="rounded bg-[#5e81ac]/15 px-1.5 py-0.5 text-xs font-medium text-[#5e81ac] dark:text-[#88c0d0]"
@@ -184,12 +198,14 @@
 	{#if family && variant}
 		<button
 			type="button"
-			class="fixed inset-0 z-10 cursor-default bg-[#2e3440]/30"
+			transition:fade={{ duration: 180 }}
+			class="fixed inset-x-0 top-14 bottom-0 z-10 cursor-default bg-[#2e3440]/55"
 			aria-label="Close details"
 			onclick={() => (open = null)}
 		></button>
 		<aside
-			class="fixed inset-y-0 right-0 z-20 flex w-[34rem] max-w-full flex-col border-l border-[#d8dee9] bg-[#eceff4] shadow-[-12px_0_32px_-16px_rgb(46_52_64/0.35)] dark:border-[#434c5e] dark:bg-[#2e3440]"
+			transition:fly={{ x: 40, duration: 220 }}
+			class="fixed top-14 right-0 bottom-0 z-20 flex w-[34rem] max-w-full flex-col border-l border-[#d8dee9] bg-[#eceff4] shadow-[-12px_0_32px_-16px_rgb(46_52_64/0.35)] dark:border-[#434c5e] dark:bg-[#2e3440]"
 			aria-label={`${family.name} details`}
 		>
 			<div
@@ -202,6 +218,13 @@
 				>
 			</div>
 			<div class="min-h-0 flex-1 space-y-5 overflow-auto p-4">
+				<img
+					src={resolve('/api/artifacts/marketplace/[project]/preview', {
+						project: String(variant.projectId)
+					})}
+					alt={`Preview of ${variant.name}`}
+					class="aspect-[16/10] w-full rounded-lg object-cover"
+				/>
 				{#if ordered.length > 1}
 					<section aria-label="Variants">
 						<h4 class="mb-2 text-xs font-semibold tracking-wide uppercase opacity-60">Variants</h4>
@@ -274,7 +297,7 @@
 				<span class="flex-1"></span>
 				{#if localApp(variant.projectId)}
 					<!-- eslint-disable-next-line svelte/no-navigation-without-resolve -- the library path comes from resolve() -->
-					<a class={primary} href={links.app(localApp(variant.projectId)?.id)}
+					<a class={primary} href={links.app(localApp(variant.projectId))}
 						><Check size={14} /> {mine(variant) ? 'Yours' : 'Installed'} · Open</a
 					>
 				{:else if mine(variant)}

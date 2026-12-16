@@ -19,11 +19,11 @@ import {
 	listWebApps,
 	prepareAppImport,
 	prepareAppChange,
-	shareWebApp,
 	startWebApp,
 	stopWebApp,
 	connectWebAppNetwork,
 	describeWebApp,
+	replaceWebAppPreview,
 	prepareMarketplaceInstall,
 	prepareMarketplaceRemix,
 	publishWebApp,
@@ -143,6 +143,23 @@ export const actions: Actions = {
 		}
 		return { described: true };
 	},
+	preview: async ({ request }) => {
+		try {
+			const length = Number(request.headers.get('content-length') ?? 0);
+			if (length > 2 * 1024 * 1024 + 65536) throw new Error('Preview must be under 2 MB.');
+			const form = await request.formData();
+			const id = field(form, 'id');
+			const image = form.get('image');
+			if (!(image instanceof File) || image.size > 2 * 1024 * 1024)
+				throw new Error('Select a PNG preview under 2 MB.');
+			if (field(form, 'kind') === 'page')
+				await pageLibrary.replacePreview(id, Buffer.from(await image.arrayBuffer()));
+			else await replaceWebAppPreview(id, Buffer.from(await image.arrayBuffer()));
+		} catch (cause) {
+			return failure(cause, 'Could not save the preview.');
+		}
+		return { previewSaved: true };
+	},
 	marketplaceSource: async ({ request, url }) => {
 		try {
 			const form = await request.formData();
@@ -163,37 +180,77 @@ export const actions: Actions = {
 	marketplacePublish: async ({ request, url }) => {
 		let id: string;
 		let tag: string;
+		let kind: string;
 		try {
 			const form = await request.formData();
 			id = field(form, 'id');
-			({ tag } = await publishWebApp(id, {
-				description: field(form, 'description'),
+			kind = field(form, 'kind');
+			const options = {
 				slug: String(form.get('slug') ?? '').trim() || undefined,
-				visibility: form.get('visibility') === 'private' ? 'private' : 'internal'
-			}));
+				visibility:
+					form.get('visibility') === 'private' ? ('private' as const) : ('internal' as const)
+			};
+			if (kind === 'page') ({ tag } = await pageLibrary.publish(id, options));
+			else {
+				const app = await findWebApp(id);
+				if (!app?.description) throw new Error('Add a description before publishing.');
+				({ tag } = await publishWebApp(id, { description: app.description, ...options }));
+			}
 		} catch (cause) {
 			return failure(cause, 'Could not publish the app.');
 		}
-		redirect(303, `${url.pathname}?app=${id}&published=${tag}`);
+		redirect(303, `${url.pathname}?${kind === 'page' ? 'page' : 'app'}=${id}&published=${tag}`);
 	},
 	marketplaceInstall: async ({ request, url }) => {
 		let id: string;
+		let kind: 'page' | 'webapp';
 		try {
-			({ id } = await prepareMarketplaceInstall(projectId(await request.formData())));
+			const project = projectId(await request.formData());
+			const listed = await marketplace.find(project);
+			kind = listed.kind === 'page' ? 'page' : 'webapp';
+			if (kind === 'page') {
+				const { html } = await marketplace.pageContent(project);
+				const origin = {
+					projectId: project,
+					path: listed.path,
+					webUrl: listed.webUrl,
+					forkOf: listed.forkOf
+				};
+				({ id } = await pageLibrary.install(listed.name, html, listed.description, origin));
+				const image = await marketplace.preview(project);
+				await pageLibrary.replacePreview(id, image);
+			} else ({ id } = await prepareMarketplaceInstall(project));
 		} catch (cause) {
-			return failure(cause, 'Could not review the listed app.');
+			return failure(cause, 'Could not review the listed artifact.');
 		}
-		redirect(303, `${url.pathname}?review=${id}`);
+		redirect(303, `${url.pathname}?${kind === 'page' ? 'page' : 'review'}=${id}`);
 	},
 	marketplaceRemix: async ({ request, url }) => {
 		let id: string;
+		let kind: 'page' | 'webapp';
 		try {
 			const form = await request.formData();
-			({ id } = await prepareMarketplaceRemix(projectId(form), field(form, 'slug')));
+			const project = projectId(form);
+			const listed = await marketplace.find(project);
+			kind = listed.kind === 'page' ? 'page' : 'webapp';
+			if (kind === 'page') {
+				const { html } = await marketplace.pageContent(project);
+				const image = await marketplace.preview(project);
+				const { fork } = await marketplace.fork(project, field(form, 'slug'));
+				const origin = {
+					projectId: project,
+					path: listed.path,
+					webUrl: listed.webUrl,
+					forkOf: listed.forkOf
+				};
+				const own = { projectId: fork.id, path: fork.path, webUrl: fork.webUrl, forkOf: project };
+				({ id } = await pageLibrary.install(listed.name, html, listed.description, origin, own));
+				await pageLibrary.replacePreview(id, image);
+			} else ({ id } = await prepareMarketplaceRemix(project, field(form, 'slug')));
 		} catch (cause) {
-			return failure(cause, 'Could not remix the listed app.');
+			return failure(cause, 'Could not remix the listed artifact.');
 		}
-		redirect(303, `${url.pathname}?review=${id}`);
+		redirect(303, `${url.pathname}?${kind === 'page' ? 'page' : 'review'}=${id}`);
 	},
 	secret: async ({ request, url }) => {
 		try {
@@ -261,17 +318,6 @@ export const actions: Actions = {
 			return failure(cause, 'Could not review the change.');
 		}
 		redirect(303, `${url.pathname}?review=${review}`);
-	},
-	share: async ({ request, url }) => {
-		let id: string;
-		try {
-			const form = await request.formData();
-			id = field(form, 'id');
-			await shareWebApp(id, field(form, 'remote').trim(), field(form, 'tag').trim());
-		} catch (cause) {
-			return failure(cause, 'Could not share the revision.');
-		}
-		redirect(303, `${url.pathname}?app=${id}`);
 	},
 	create: async ({ request, url }) => {
 		let id: string;
@@ -361,13 +407,16 @@ export const actions: Actions = {
 	},
 	stop: async ({ request, url }) => {
 		let id: string;
+		let library: boolean;
 		try {
-			id = field(await request.formData(), 'id');
+			const form = await request.formData();
+			id = field(form, 'id');
+			library = form.get('return') === 'library';
 			await stopWebApp(id);
 		} catch (cause) {
 			return failure(cause, 'Could not stop the web app.');
 		}
-		redirect(303, `${url.pathname}?app=${id}`);
+		redirect(303, library ? url.pathname : `${url.pathname}?app=${id}`);
 	},
 	delete: async ({ request, url }) => {
 		try {

@@ -207,6 +207,54 @@ describe('marketplace listing and publishing', () => {
 		expect((calls[0].init.headers as Record<string, string>)['PRIVATE-TOKEN']).toBe('glpat-secret');
 	});
 
+	it('discovers Page manifests and reads only the pinned Page revision', async () => {
+		const html = '<h1>Sandboxed Page</h1>';
+		const { fetcher, calls } = fakeFetch({
+			'GET /api/v4/groups/TernDev%2Fsandbox/projects': () => [
+				gitlabProject(44, 'TernDev/sandbox/axel/page')
+			],
+			'GET /api/v4/projects/44/repository/tags': () => [
+				{ name: 'v1', commit: { id: 'f'.repeat(40) } }
+			],
+			'GET /api/v4/projects/44/repository/files/devharbour.page.json': () => ({
+				content: Buffer.from(
+					JSON.stringify({ kind: 'page', templateVersion: 1, description: 'A useful page.' })
+				).toString('base64')
+			}),
+			'GET /api/v4/projects/44/repository/files/index.html': () => ({
+				content: Buffer.from(html).toString('base64'),
+				size: Buffer.byteLength(html)
+			})
+		});
+		const market = createMarketplace(root, fetcher);
+		await market.configure(source, 'glpat-secret');
+		const result = await market.list();
+		expect(result.families[0].variants[0]).toMatchObject({
+			kind: 'page',
+			description: 'A useful page.'
+		});
+		expect((await market.pageContent(44)).html).toBe(html);
+		const request = calls.find((call) => call.url.includes('/index.html'))!;
+		expect(new URL(request.url).searchParams.get('ref')).toBe('f'.repeat(40));
+	});
+
+	it('accepts only project Git URLs on the configured GitLab host', async () => {
+		const market = createMarketplace(root, fakeFetch({}).fetcher);
+		await market.configure(source, 'glpat-secret');
+		await expect(
+			market.checkedRemote(
+				'https://gitlab.com/TernDev/sandbox/axel/board.git',
+				'TernDev/sandbox/axel/board'
+			)
+		).resolves.toContain('gitlab.com');
+		await expect(
+			market.checkedRemote('https://evil.example/board.git', 'TernDev/sandbox/axel/board')
+		).rejects.toThrow('unexpected project URL');
+		await expect(
+			market.checkedRemote('https://gitlab.com/other.git', 'TernDev/sandbox/axel/board')
+		).rejects.toThrow('unexpected project URL');
+	});
+
 	it('reuses an empty project from a failed attempt and refuses a used path', async () => {
 		let empty = true;
 		const { fetcher, calls } = fakeFetch({

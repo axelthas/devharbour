@@ -8,6 +8,7 @@ export interface MarketplaceNeedView {
 }
 
 export interface MarketplaceListingView {
+	kind?: 'webapp' | 'page';
 	projectId: number;
 	name: string;
 	description?: string;

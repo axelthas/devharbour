@@ -135,3 +135,24 @@ export function needsUpdateReview(current: AppManifest, candidate: AppManifest):
 		);
 	});
 }
+
+/** Parse a portable, self-contained HTML Page manifest without executing its content. */
+export function parsePageManifest(text: string): {
+	kind: 'page';
+	templateVersion: 1;
+	description?: string;
+} {
+	let data: unknown;
+	try {
+		data = JSON.parse(text);
+	} catch {
+		throw new Error('Invalid devharbour.page.json.');
+	}
+	const manifest = fields(data, ['kind', 'templateVersion', 'description'], 'Page manifest');
+	if (manifest.kind !== 'page' || manifest.templateVersion !== 1)
+		throw new Error('Unsupported Page manifest.');
+	const description = artifactDescription(manifest.description);
+	return description
+		? { kind: 'page', templateVersion: 1, description }
+		: { kind: 'page', templateVersion: 1 };
+}

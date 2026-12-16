@@ -262,7 +262,7 @@ async function artifactCall(name: string, input: unknown): Promise<Record<string
 				kind,
 				path,
 				...access,
-				next: 'Edit the source in /app with execute and this target_id, then call artifact_save.'
+				next: 'Edit the source in /app with execute and this target_id. Replace /app/preview.png with a representative 1280×800 PNG preview of the app, and set description in /app/devharbour.app.json. Keep preview.png under 2 MB. Then call artifact_save.'
 			};
 		} catch (cause) {
 			const reason = cause instanceof Error ? cause.message : 'The draft did not start.';

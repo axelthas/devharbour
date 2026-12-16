@@ -8,7 +8,13 @@ import { randomUUID } from 'node:crypto';
 import { constants } from 'node:fs';
 import { mkdir, open, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { artifactDescription, parseAppManifest, type AppNeed } from './manifest.js';
+import {
+	artifactDescription,
+	parseAppManifest,
+	parsePageManifest,
+	type AppNeed
+} from './manifest.js';
+import { defaultPreview, PREVIEW_LIMIT, validPreview } from './preview.js';
 
 export const DEFAULT_TOPIC = 'devharbour-artifact';
 const HOST = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$/;
@@ -40,6 +46,7 @@ export interface MarketplaceStatus {
 
 /** One installable repository at its newest version tag. */
 export interface MarketplaceListing {
+	kind?: 'webapp' | 'page';
 	projectId: number;
 	name: string;
 	description?: string;
@@ -359,13 +366,21 @@ export function createMarketplace(root = defaultRoot, fetcher: typeof fetch = fe
 		const file = await api<{ content?: string }>(
 			`/projects/${id}/repository/files/devharbour.app.json?ref=${encodeURIComponent(tag.name)}`
 		).catch(() => undefined);
-		if (!file?.content) return undefined;
-		let manifest;
+		let manifest: { kind: 'webapp' | 'page'; description?: string; needs?: AppNeed[] };
 		try {
-			manifest = parseAppManifest(Buffer.from(file.content, 'base64').toString('utf8'));
+			if (file?.content)
+				manifest = parseAppManifest(Buffer.from(file.content, 'base64').toString('utf8'));
+			else {
+				const page = await api<{ content?: string }>(
+					`/projects/${id}/repository/files/devharbour.page.json?ref=${encodeURIComponent(tag.name)}`
+				);
+				if (!page.content) return undefined;
+				manifest = parsePageManifest(Buffer.from(page.content, 'base64').toString('utf8'));
+			}
 		} catch {
 			return undefined;
 		}
+
 		let fallback: string | undefined;
 		try {
 			fallback = artifactDescription(value.description ?? undefined);
@@ -373,6 +388,7 @@ export function createMarketplace(root = defaultRoot, fetcher: typeof fetch = fe
 			fallback = undefined;
 		}
 		const result: MarketplaceListing = {
+			kind: manifest.kind,
 			projectId: id,
 			name: value.name,
 			description: manifest.description ?? fallback,
@@ -384,7 +400,7 @@ export function createMarketplace(root = defaultRoot, fetcher: typeof fetch = fe
 			commit: tag.commit.id,
 			updated: tag.commit.committed_date ?? value.last_activity_at ?? '',
 			forkOf: value.forked_from_project?.id,
-			needs: manifest.needs
+			needs: manifest.needs ?? []
 		};
 		return result;
 	}
@@ -477,6 +493,46 @@ export function createMarketplace(root = defaultRoot, fetcher: typeof fetch = fe
 		return { ...project(created), empty: true, created: true };
 	}
 
+	/** Read a Page from the exact listed revision, without rendering or executing it. */
+	async function pageContent(projectId: number) {
+		const listed = await find(projectId);
+		if (listed.kind !== 'page' || !/^[a-f0-9]{40}$/.test(listed.commit))
+			throw new MarketplaceError('Choose a listed Page.');
+		const file = await api<{ content?: string; size?: number }>(
+			`/projects/${projectId}/repository/files/index.html?ref=${encodeURIComponent(listed.commit)}`
+		);
+		const limit = 2 * 1024 * 1024;
+		if (
+			!file.content ||
+			!Number.isSafeInteger(file.size) ||
+			file.size! > limit ||
+			file.content.length > Math.ceil((limit * 4) / 3) + 8
+		)
+			throw new MarketplaceError('The Page is missing or too large.');
+		const content = Buffer.from(file.content, 'base64');
+		if (content.length > limit || content.length !== file.size)
+			throw new MarketplaceError('The Page is missing or too large.');
+		return { listed, html: content.toString('utf8') };
+	}
+
+	/** Read the PNG at a listed commit; never fetch a repository-supplied URL. */
+	async function preview(projectId: number) {
+		const listed = await find(projectId);
+		if (!/^[a-f0-9]{40}$/.test(listed.commit)) return defaultPreview();
+		const file = await api<{ content?: string; size?: number }>(
+			`/projects/${projectId}/repository/files/preview.png?ref=${encodeURIComponent(listed.commit)}`
+		).catch(() => undefined);
+		if (
+			!file?.content ||
+			!Number.isSafeInteger(file.size) ||
+			file.size! > PREVIEW_LIMIT ||
+			file.content.length > Math.ceil((PREVIEW_LIMIT * 4) / 3) + 8
+		)
+			return defaultPreview();
+		const image = Buffer.from(file.content, 'base64');
+		return validPreview(image) ? image : defaultPreview();
+	}
+
 	/** Return the tag that already names this commit, or the next free version tag. */
 	async function versionFor(projectId: number, commit: string) {
 		const tags = await api<GitLabTag[]>(
@@ -498,12 +554,42 @@ export function createMarketplace(root = defaultRoot, fetcher: typeof fetch = fe
 		cache = undefined;
 	}
 
+	/** Verify that a forge-provided HTTPS Git URL belongs to the configured project and host. */
+	async function checkedRemote(remote: string, path: string) {
+		const { configured } = await requireSource();
+		let value: URL;
+		try {
+			value = new URL(remote);
+		} catch {
+			throw new MarketplaceError('GitLab returned an invalid project URL.');
+		}
+		if (
+			value.protocol !== 'https:' ||
+			value.hostname !== configured.host ||
+			value.port ||
+			value.username ||
+			value.password ||
+			value.search ||
+			value.hash ||
+			value.pathname !== `/${path}.git`
+		)
+			throw new MarketplaceError('GitLab returned an unexpected project URL.');
+		return value.href;
+	}
+
 	/** Fork a listed project into the publish namespace and keep the fork unlisted until published. */
 	async function fork(projectId: number, slugValue: string) {
 		const { configured } = await requireSource();
 		const listed = await find(projectId);
 		const slug = projectSlug(slugValue);
-		let value = await api<GitLabProject>(`/projects/${projectId}/fork`, {
+		const path = `${configured.publishTo}/${slug}`;
+		let value = await api<GitLabProject>(`/projects/${encodeURIComponent(path)}`).catch((cause) => {
+			if (missing(cause)) return undefined;
+			throw cause;
+		});
+		if (value && value.forked_from_project?.id !== projectId)
+			throw new MarketplaceError(`${path} already exists and is not this artifact's fork.`);
+		value ??= await api<GitLabProject>(`/projects/${projectId}/fork`, {
 			method: 'POST',
 			body: { namespace_path: configured.publishTo, path: slug, name: listed.name }
 		});
@@ -546,7 +632,20 @@ export function createMarketplace(root = defaultRoot, fetcher: typeof fetch = fe
 		};
 	}
 
-	return { status, configure, list, find, ensureProject, versionFor, listProject, fork, gitEnv };
+	return {
+		status,
+		configure,
+		list,
+		find,
+		pageContent,
+		checkedRemote,
+		preview,
+		ensureProject,
+		versionFor,
+		listProject,
+		fork,
+		gitEnv
+	};
 }
 
 export const marketplace = createMarketplace();

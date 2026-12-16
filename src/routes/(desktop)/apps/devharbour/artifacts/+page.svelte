@@ -2,6 +2,7 @@
 	import { resolve } from '$app/paths';
 	import { enhance } from '$app/forms';
 	import { page } from '$app/state';
+	import { fade, fly } from 'svelte/transition';
 	import BrainAccessDialog from '$lib/components/BrainAccessDialog.svelte';
 	import ArtifactThumb from '$lib/components/artifacts/ArtifactThumb.svelte';
 	import Marketplace from '$lib/components/artifacts/Marketplace.svelte';
@@ -13,6 +14,9 @@
 		Cable,
 		FileCode2,
 		GitBranch,
+		Info,
+		ImagePlus,
+		ExternalLink,
 		Globe,
 		KeyRound,
 		Layers,
@@ -29,6 +33,7 @@
 	import Timestamp from '$lib/components/artifacts/Timestamp.svelte';
 	import NetworksPanel from '$lib/components/artifacts/NetworksPanel.svelte';
 	import { withArtifactCsp } from '$lib/agentArtifactPreview';
+	import { groupArtifactIds } from '$lib/artifactFamilies';
 	import type { PageProps } from './$types';
 
 	let { data, form }: PageProps = $props();
@@ -37,6 +42,11 @@
 	let grantOpen = $state(false);
 	let panelOpen = $state(false);
 	let networksOpen = $state(false);
+	let selectedVariants = $state<Record<string, string>>({});
+	let drawerId = $state<string | null>(null);
+	let publishId = $state<string | null>(null);
+	let publishDialog = $state<HTMLDialogElement>();
+	let previewRevision = $state(0);
 	let filter = $state<'all' | 'webapp' | 'page'>('all');
 	let query = $state('');
 	let createMode = $state<'template' | 'git'>('template');
@@ -83,6 +93,10 @@
 		description?: string;
 		status?: Status;
 		live: boolean;
+		app?: (typeof data.apps)[number];
+		page?: (typeof data.pages)[number];
+		family?: string;
+		variants?: Card[];
 	};
 
 	const STATUS: Record<Status, { text: string; dot: string }> = {
@@ -112,7 +126,8 @@
 				search: `${app.name} ${app.description ?? ''} ${app.source?.remote ?? ''}`,
 				description: app.description,
 				status: app.started ? 'running' : app.draft?.active ? 'draft' : 'stopped',
-				live: Boolean(app.started)
+				live: Boolean(app.started),
+				app
 			})
 		);
 		const pages = data.pages.map(
@@ -127,14 +142,58 @@
 				updated: item.updated,
 				search: `${item.name} ${item.description ?? ''} ${item.session ?? ''}`,
 				description: item.description,
-				live: true
+				live: true,
+				page: item
 			})
 		);
-		return [...apps, ...pages]
+		const grouped = [...groupArtifactIds(data.apps)].map(([family, ids]) => {
+			const variants = ids.flatMap((id) => apps.find((card) => card.id === id) ?? []);
+			variants.sort(
+				(a, b) =>
+					Number(Boolean(a.app?.marketplace?.forkOf ?? a.app?.origin?.forkOf)) -
+					Number(Boolean(b.app?.marketplace?.forkOf ?? b.app?.origin?.forkOf))
+			);
+			return { ...variants[0], family: `app:${family}`, variants };
+		});
+		const groupedPages = [...groupArtifactIds(data.pages)].map(([family, ids]) => {
+			const variants = ids.flatMap((id) => pages.find((card) => card.id === id) ?? []);
+			variants.sort(
+				(a, b) =>
+					Number(Boolean(a.page?.marketplace?.forkOf ?? a.page?.origin?.forkOf)) -
+					Number(Boolean(b.page?.marketplace?.forkOf ?? b.page?.origin?.forkOf))
+			);
+			return { ...variants[0], family: `page:${family}`, variants };
+		});
+		return [...grouped, ...groupedPages]
 			.filter((card) => filter === 'all' || card.kind === filter)
-			.filter((card) => card.search.toLowerCase().includes(needle))
+			.filter((card) =>
+				(card.variants ?? [card]).some((variant) => variant.search.toLowerCase().includes(needle))
+			)
 			.sort((a, b) => b.date.localeCompare(a.date));
 	});
+
+	/** Describe a variant by its recorded project and runtime state. */
+	function variantLabel(card: Card) {
+		const link =
+			card.app?.marketplace ?? card.app?.origin ?? card.page?.marketplace ?? card.page?.origin;
+		const owner = link?.path.split('/').slice(-2, -1)[0];
+		const name = link?.forkOf ? link.path.split('/').at(-1) : 'Original';
+		return `${name ?? card.name}${owner ? ` · ${owner}` : ''} · ${card.status ? STATUS[card.status].text : 'Page'}`;
+	}
+	const drawer = $derived.by(() =>
+		cards.flatMap((card) => card.variants ?? [card]).find((card) => card.id === drawerId)
+	);
+	const drawerGroup = $derived(
+		cards.find((card) => (card.variants ?? [card]).some((entry) => entry.id === drawerId))
+	);
+	const publishCard = $derived.by(() =>
+		cards.flatMap((card) => card.variants ?? [card]).find((card) => card.id === publishId)
+	);
+	/** Open a marketplace publication review for one specific installed variant. */
+	function askPublish(card: Card) {
+		publishId = card.id;
+		publishDialog?.showModal();
+	}
 
 	/** Prevent sending a second action while this one is pending. */
 	const submit: Parameters<typeof enhance>[1] = () => {
@@ -142,6 +201,19 @@
 		return async ({ update }) => {
 			try {
 				await update({ reset: false });
+			} finally {
+				pending = false;
+			}
+		};
+	};
+
+	/** Refresh the local image after the server has accepted the PNG. */
+	const uploadPreview: Parameters<typeof enhance>[1] = () => {
+		pending = true;
+		return async ({ result, update }) => {
+			try {
+				if (result.type === 'success') previewRevision++;
+				await update({ reset: true });
 			} finally {
 				pending = false;
 			}
@@ -360,8 +432,16 @@
 				/>
 			{/if}
 			{#if panelOpen}
+				<button
+					type="button"
+					transition:fade={{ duration: 180 }}
+					class="absolute inset-0 z-10 cursor-default bg-[#2e3440]/55"
+					aria-label="Close details"
+					onclick={() => (panelOpen = false)}
+				></button>
 				<aside
-					class="absolute inset-y-0 right-0 z-10 flex w-80 max-w-full flex-col border-l border-[#d8dee9] bg-[#eceff4] shadow-[-12px_0_32px_-16px_rgb(46_52_64/0.35)] dark:border-[#434c5e] dark:bg-[#2e3440]"
+					transition:fly={{ x: 50, duration: 220 }}
+					class="absolute inset-y-0 right-0 z-20 flex w-80 max-w-full flex-col border-l border-[#d8dee9] bg-[#eceff4] shadow-[-12px_0_32px_-16px_rgb(46_52_64/0.35)] dark:border-[#434c5e] dark:bg-[#2e3440]"
 					aria-label="Versions and sharing"
 				>
 					<div
@@ -438,19 +518,14 @@
 									use:enhance={submit}
 									class="space-y-2"
 								>
-									<input type="hidden" name="id" value={app.id} />
-									<label class={label}
-										>What is it for?<textarea
-											name="description"
-											rows="3"
-											minlength="20"
-											maxlength="280"
-											required
-											class="{input} h-auto py-1.5 leading-normal"
-											placeholder="What it shows or does, and when a colleague would use it."
-											value={app.description ?? ''}
-										></textarea></label
-									>
+									<input type="hidden" name="id" value={app.id} /><input
+										type="hidden"
+										name="kind"
+										value="webapp"
+									/>
+									<p class="text-xs opacity-70">
+										Uses the description above. Edit it once before publishing.
+									</p>
 									{#if app.marketplace}
 										<p class="text-xs break-all opacity-70">
 											Publishes the next version tag to <code>{app.marketplace.path}</code>.
@@ -476,7 +551,9 @@
 										Only this revision and its tag are pushed. Bindings, App secrets and drafts stay
 										here.
 									</p>
-									<button class="{primary} w-full justify-center" disabled={pending}
+									<button
+										class="{primary} w-full justify-center"
+										disabled={pending || !app.description || app.description.length < 20}
 										><Store size={14} />
 										{app.marketplace ? 'Publish new version' : 'Publish to marketplace'}</button
 									>
@@ -486,39 +563,7 @@
 								</form>
 							{/if}
 						</section>
-						<form
-							method="POST"
-							action={`?/share&app=${app.id}`}
-							use:enhance={submit}
-							class="space-y-2"
-						>
-							<h4 class="text-xs font-semibold tracking-wide uppercase opacity-60">Share to Git</h4>
-							<input type="hidden" name="id" value={app.id} />
-							<label class={label}
-								>Remote<input
-									name="remote"
-									class={input}
-									value={app.share?.remote ?? ''}
-									placeholder="git@gitlab.example:team/app.git"
-									required
-								/></label
-							>
-							<label class={label}
-								>Tag<input
-									name="tag"
-									class={input}
-									placeholder="v1"
-									pattern={'v[1-9][0-9]{0,8}'}
-									required
-								/></label
-							>
-							<button class="{btn} w-full justify-center" disabled={pending}
-								>Push this revision</button
-							>
-							{#if app.share}<p class="text-xs break-all opacity-70">
-									Last shared to <code>{app.share.remote}</code> as <code>{app.share.tag}</code>.
-								</p>{/if}
-						</form>
+
 						{#if app.source}
 							<form
 								method="POST"
@@ -737,7 +782,7 @@
 		></iframe>
 	</section>
 {:else}
-	<section class="flex h-full min-h-0 flex-col" aria-label="Artifacts library">
+	<section class="relative flex h-full min-h-0 flex-col" aria-label="Artifacts library">
 		<header
 			class="flex h-12 shrink-0 items-center gap-3 border-b border-[#d8dee9] px-4 dark:border-[#434c5e]"
 		>
@@ -803,7 +848,7 @@
 			<Marketplace
 				listing={data.listing}
 				market={data.market}
-				apps={data.apps}
+				apps={[...data.apps, ...data.pages]}
 				{query}
 				{pending}
 				{submit}
@@ -813,53 +858,104 @@
 			<div class="min-h-0 flex-1 overflow-auto p-4">
 				{#if cards.length}
 					<ul class="grid grid-cols-[repeat(auto-fill,minmax(18rem,1fr))] gap-5">
-						{#each cards as card (card.kind + card.id)}
-							<li class="relative">
+						{#each cards as card (card.family ?? card.kind + card.id)}
+							{@const variant =
+								card.variants?.find((item) => item.id === selectedVariants[card.family ?? '']) ??
+								card.variants?.[0] ??
+								card}
+							<li
+								class="relative flex flex-col overflow-hidden rounded-xl border border-[#d8dee9] bg-white shadow-sm dark:border-[#434c5e] dark:bg-[#3b4252]"
+							>
 								<a
-									href={card.href}
+									href={variant.href}
 									data-sveltekit-preload-data="off"
-									class="group block overflow-hidden rounded-xl border border-[#d8dee9] bg-white shadow-[0_1px_2px_rgb(46_52_64/0.06)] transition hover:-translate-y-0.5 hover:border-[#81a1c1] hover:shadow-[0_8px_24px_-8px_rgb(46_52_64/0.25)] focus-visible:ring-2 focus-visible:ring-[#5e81ac] focus-visible:outline-none dark:border-[#434c5e] dark:bg-[#3b4252]"
+									class="block hover:opacity-90 focus-visible:ring-2 focus-visible:ring-[#5e81ac]"
+									aria-label={`Open ${variant.name} in DevHarbour`}
 								>
-									<ArtifactThumb kind={card.kind} id={card.id} name={card.name} live={card.live} />
+									<ArtifactThumb
+										kind={variant.kind}
+										id={variant.id}
+										name={variant.name}
+										cacheKey={previewRevision}
+									/>
 									<div class="flex items-center gap-2 px-3 pt-2.5">
-										{#if card.kind === 'webapp'}<Globe
+										{#if variant.kind === 'webapp'}<Globe
 												size={14}
 												class="shrink-0 opacity-60"
 											/>{:else}<FileCode2 size={14} class="shrink-0 opacity-60" />{/if}
-										<h3 class="min-w-0 flex-1 truncate text-sm font-medium">{card.name}</h3>
-										{#if card.status}{@render status(card.status)}{/if}
+										<h3 class="min-w-0 flex-1 truncate text-sm font-medium">{variant.name}</h3>
+										{#if variant.status}{@render status(variant.status)}{/if}
 									</div>
-									<p
-										class="line-clamp-2 h-8 px-3 pt-1 text-xs leading-4 {card.description
-											? 'opacity-80'
-											: 'italic opacity-50'}"
-									>
-										{card.description ?? 'No description yet.'}
-									</p>
-									<dl class="grid grid-cols-2 gap-x-3 px-3 pt-1.5 pb-2.5 text-xs">
-										<div class="min-w-0">
-											<dt class="opacity-60">Created</dt>
-											<dd class="truncate tabular-nums"><Timestamp value={card.created} /></dd>
-										</div>
-										<div class="min-w-0">
-											<dt class="opacity-60">Updated</dt>
-											<dd class="truncate tabular-nums"><Timestamp value={card.updated} /></dd>
-										</div>
-									</dl>
 								</a>
-								{#if card.kind === 'webapp' && card.status === 'stopped'}
-									<form
-										method="POST"
-										action={`?/start&app=${card.id}`}
-										use:enhance={submit}
-										class="pointer-events-none absolute inset-x-0 top-0 grid aspect-[16/10] place-items-center"
-									>
-										<input type="hidden" name="id" value={card.id} />
-										<button class="{primary} pointer-events-auto shadow-md" disabled={pending}
-											><Play size={14} /> Start</button
+								{#if card.variants && card.variants.length > 1}
+									<label class="mx-3 mt-2 block text-xs opacity-80"
+										>Variant to run
+										<select
+											class="{input} mt-1 w-full"
+											value={variant.id}
+											onchange={(event) =>
+												(selectedVariants = {
+													...selectedVariants,
+													[card.family!]: event.currentTarget.value
+												})}
+											aria-label={`Variant to run for ${card.name}`}
 										>
-									</form>
+											{#each card.variants as entry (entry.id)}<option value={entry.id}
+													>{variantLabel(entry)}</option
+												>{/each}
+										</select>
+									</label>
 								{/if}
+								<p
+									class="line-clamp-2 min-h-8 px-3 pt-2 text-xs leading-4 {variant.description
+										? 'opacity-80'
+										: 'italic opacity-60'}"
+								>
+									{variant.description ?? 'No description yet.'}
+								</p>
+								<p class="truncate px-3 pt-2 pb-3 text-xs opacity-70">
+									{variant.app?.marketplace?.path ??
+										variant.app?.origin?.path ??
+										variant.page?.marketplace?.path ??
+										variant.page?.origin?.path ??
+										'Only on this install'}
+								</p>
+								<div
+									class="mt-auto flex items-center gap-2 border-t border-[#d8dee9] px-2 py-2 dark:border-[#434c5e]"
+								>
+									<button
+										type="button"
+										class={iconBtn}
+										aria-label={`Details for ${variant.name}`}
+										title="Details"
+										onclick={() => (drawerId = variant.id)}><Info size={16} /></button
+									>
+									{#if !(variant.app?.origin ?? variant.page?.origin) || (variant.app?.marketplace ?? variant.page?.marketplace)}
+										<button
+											type="button"
+											class="{btn} h-8 text-xs"
+											onclick={() => askPublish(variant)}><Store size={13} /> Publish</button
+										>
+									{/if}
+									<span class="flex-1"></span>
+									{#if variant.kind === 'webapp' && !variant.live}
+										<form method="POST" action="?/start" use:enhance={submit}>
+											<input type="hidden" name="id" value={variant.id} /><button
+												class={primary}
+												disabled={pending}><Play size={14} /> Start</button
+											>
+										</form>
+									{:else}
+										<a
+											class={primary}
+											href={variant.kind === 'webapp'
+												? resolve('/api/artifacts/[id]/frame', { id: variant.id })
+												: resolve('/api/artifacts/pages/[id]/open', { id: variant.id })}
+											target="_blank"
+											rel="noopener noreferrer"><ExternalLink size={14} /> Open</a
+										>
+									{/if}
+								</div>
 							</li>
 						{/each}
 					</ul>
@@ -890,6 +986,162 @@
 				{/if}
 			</div>
 		{/if}
+		{#if drawer}
+			<button
+				type="button"
+				transition:fade={{ duration: 180 }}
+				class="absolute inset-0 z-20 cursor-default bg-[#2e3440]/55"
+				aria-label="Close details"
+				onclick={() => (drawerId = null)}
+			></button>
+			<aside
+				transition:fly={{ x: 50, duration: 220 }}
+				class="absolute inset-y-0 right-0 z-30 flex w-[30rem] max-w-full flex-col border-l border-[#d8dee9] bg-[#eceff4] shadow-2xl dark:border-[#434c5e] dark:bg-[#2e3440]"
+				aria-label={`${drawer.name} details`}
+			>
+				<div
+					class="flex h-12 shrink-0 items-center gap-2 border-b border-[#d8dee9] px-4 dark:border-[#434c5e]"
+				>
+					<Globe size={16} />
+					<h3 class="min-w-0 flex-1 truncate font-semibold">{drawer.name}</h3>
+					{#if drawer.status}{@render status(drawer.status)}{/if}<button
+						type="button"
+						class={iconBtn}
+						aria-label="Close details"
+						onclick={() => (drawerId = null)}><X size={16} /></button
+					>
+				</div>
+				<div class="min-h-0 flex-1 overflow-auto">
+					<ArtifactThumb
+						kind={drawer.kind}
+						id={drawer.id}
+						name={drawer.name}
+						cacheKey={previewRevision}
+					/>
+					{#if drawer.kind === 'webapp' || drawer.kind === 'page'}
+						<form
+							method="POST"
+							action="?/preview"
+							enctype="multipart/form-data"
+							use:enhance={uploadPreview}
+							class="flex flex-wrap items-center gap-2 border-b border-[#d8dee9] p-3 text-xs dark:border-[#434c5e]"
+						>
+							<input type="hidden" name="id" value={drawer.id} /><input
+								type="hidden"
+								name="kind"
+								value={drawer.kind}
+							/>
+							<label class="min-w-0 flex-1"
+								>Replace preview (PNG, max 2 MB)<input
+									type="file"
+									name="image"
+									accept="image/png,.png"
+									required
+									class="mt-1 block w-full text-xs"
+								/></label
+							>
+							<button class={btn} disabled={pending}><ImagePlus size={14} /> Save preview</button>
+						</form>
+					{/if}
+					{#if drawerGroup?.variants && drawerGroup.variants.length > 1}
+						<section class="space-y-2 border-b border-[#d8dee9] p-4 dark:border-[#434c5e]">
+							<label class={label}
+								>Installed variant<select
+									class={input}
+									value={drawer.id}
+									onchange={(event) => {
+										drawerId = event.currentTarget.value;
+										selectedVariants = { ...selectedVariants, [drawerGroup!.family!]: drawerId };
+									}}
+								>
+									{#each drawerGroup.variants as entry (entry.id)}<option value={entry.id}
+											>{variantLabel(entry)}</option
+										>{/each}
+								</select></label
+							>
+							<p class="text-xs opacity-70">
+								Each variant has its own bindings and can run independently.
+							</p>
+						</section>
+					{/if}
+					<section class="space-y-2 border-b border-[#d8dee9] p-4 dark:border-[#434c5e]">
+						<div class="flex items-center justify-between">
+							<h4 class="text-xs font-semibold tracking-wide uppercase opacity-60">Description</h4>
+							<button
+								type="button"
+								class={iconBtn}
+								aria-label="Edit description"
+								onclick={() => askDescribe(drawer!)}><Pencil size={14} /></button
+							>
+						</div>
+						<p class="text-sm {drawer.description ? '' : 'italic opacity-60'}">
+							{drawer.description ?? 'Add a description before publishing.'}
+						</p>
+					</section>
+					<section class="space-y-2 border-b border-[#d8dee9] p-4 dark:border-[#434c5e]">
+						<h4 class="text-xs font-semibold tracking-wide uppercase opacity-60">Marketplace</h4>
+						{#if (drawer.app?.origin ?? drawer.page?.origin) && !(drawer.app?.marketplace ?? drawer.page?.marketplace)}
+							<p class="text-xs opacity-70">
+								Installed from {(drawer.app?.origin ?? drawer.page?.origin)?.path}. Remix it in
+								Marketplace to publish your own variant.
+							</p>
+							<a class={btn} href={`${library}?view=marketplace`}>Open Marketplace</a>
+						{:else}
+							<p class="text-xs break-all opacity-70">
+								{(drawer.app?.marketplace ?? drawer.page?.marketplace)?.path ??
+									'Only on this install'}
+							</p>
+							<button type="button" class={primary} onclick={() => askPublish(drawer!)}
+								><Store size={14} /> Publish to marketplace</button
+							>
+						{/if}
+					</section>
+					<section class="space-y-2 p-4">
+						<h4 class="text-xs font-semibold tracking-wide uppercase opacity-60">Versions</h4>
+						<p class="text-xs">Selected revision <code>{drawer.meta}</code></p>
+						<p class="text-xs opacity-70">
+							Created <Timestamp value={drawer.created} /> · Updated <Timestamp
+								value={drawer.updated}
+							/>
+						</p>
+						<a href={drawer.href} class={btn}>Open details and versions</a>
+					</section>
+				</div>
+				<div
+					class="flex shrink-0 items-center justify-end gap-2 border-t border-[#d8dee9] p-3 dark:border-[#434c5e]"
+				>
+					{#if drawer.kind === 'webapp' && drawer.live}<form
+							method="POST"
+							action="?/stop"
+							use:enhance={submit}
+						>
+							<input type="hidden" name="id" value={drawer.id} /><input
+								type="hidden"
+								name="return"
+								value="library"
+							/><button class={btn} disabled={pending}><Square size={14} /> Stop</button>
+						</form>{/if}
+					{#if drawer.kind === 'webapp' && !drawer.live}<form
+							method="POST"
+							action="?/start"
+							use:enhance={submit}
+						>
+							<input type="hidden" name="id" value={drawer.id} /><button
+								class={primary}
+								disabled={pending}><Play size={14} /> Start</button
+							>
+						</form>
+					{:else}<a
+							class={primary}
+							href={drawer.kind === 'webapp'
+								? resolve('/api/artifacts/[id]/frame', { id: drawer.id })
+								: resolve('/api/artifacts/pages/[id]/open', { id: drawer.id })}
+							target="_blank"
+							rel="noopener noreferrer"><ExternalLink size={14} /> Open in new tab</a
+						>{/if}
+				</div>
+			</aside>
+		{/if}
 	</section>
 {/if}
 
@@ -904,6 +1156,84 @@
 			{form.message}
 		</p>{/if}
 {/snippet}
+
+<dialog
+	bind:this={publishDialog}
+	aria-labelledby="publish-marketplace-title"
+	class="m-auto w-[min(32rem,calc(100vw-2rem))] rounded-xl border border-[#d8dee9] bg-[#eceff4] p-0 text-[#2e3440] shadow-2xl backdrop:bg-[#2e3440]/55 dark:border-[#434c5e] dark:bg-[#2e3440] dark:text-[#d8dee9]"
+>
+	{@render dialogHeader('publish-marketplace-title', 'Publish to marketplace')}
+	{#if publishCard && (publishCard.app || publishCard.page)}
+		<form method="POST" action="?/marketplacePublish" use:enhance={submit} class="space-y-4 p-4">
+			<input type="hidden" name="id" value={publishCard.id} /><input
+				type="hidden"
+				name="kind"
+				value={publishCard.kind}
+			/>
+			<div class="flex gap-3 rounded-lg border border-[#d8dee9] p-2 dark:border-[#434c5e]">
+				<div class="w-32 shrink-0 overflow-hidden rounded-md">
+					<ArtifactThumb
+						kind={publishCard.kind}
+						id={publishCard.id}
+						name={publishCard.name}
+						cacheKey={previewRevision}
+					/>
+				</div>
+				<div>
+					<p class="font-medium">{publishCard.name}</p>
+					<p class="text-sm opacity-70">
+						{publishCard.description ?? 'Add a description before publishing.'}
+					</p>
+					<button
+						type="button"
+						class="text-xs text-[#5e81ac] underline dark:text-[#88c0d0]"
+						onclick={() => {
+							publishDialog?.close();
+							drawerId = publishCard!.id;
+							askDescribe(publishCard!);
+						}}>Edit description</button
+					>
+				</div>
+			</div>
+			{#if data.market.source && data.market.hasToken}
+				{#if !(publishCard.app?.marketplace ?? publishCard.page?.marketplace)}<label class={label}
+						>Project in {data.market.source.publishTo}<input
+							name="slug"
+							class={input}
+							placeholder="From the app name"
+							pattern="[a-z0-9]([a-z0-9-]*[a-z0-9])?"
+						/></label
+					><label class={label}
+						>Visibility<select name="visibility" class={input}
+							><option value="internal">Everyone signed in to GitLab</option><option value="private"
+								>Only members I add</option
+							></select
+						></label
+					>{:else}<p class="text-xs">
+						Destination: <code
+							>{(publishCard.app?.marketplace ?? publishCard.page?.marketplace)?.path}</code
+						>
+					</p>{/if}
+				<p class="text-xs opacity-70">
+					Only the selected revision and its tag are pushed. Bindings, secrets and drafts stay here.
+				</p>
+				<button
+					class={primary}
+					disabled={pending || !publishCard.description || publishCard.description.length < 20}
+					><Store size={14} /> Publish</button
+				>
+				{#if publishCard.description && publishCard.description.length < 20}<p
+						class="text-xs text-[#bf616a]"
+					>
+						Use at least 20 characters in the description.
+					</p>{/if}
+			{:else}<p class="text-sm">
+					Set up the <a class="underline" href={`${library}?view=marketplace`}>marketplace source</a
+					> first.
+				</p>{/if}
+		</form>
+	{/if}
+</dialog>
 
 <dialog
 	bind:this={describeDialog}

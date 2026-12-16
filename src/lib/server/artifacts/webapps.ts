@@ -1,5 +1,5 @@
 import { execFile } from 'node:child_process';
-import { randomBytes, randomUUID } from 'node:crypto';
+import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import {
 	cp,
 	mkdir,
@@ -23,6 +23,7 @@ import { planBindings, type AppBinding, type ServiceEndpoint } from './bindings.
 import { artifactRemote, newestAppTag, reviewAppCommit } from './gitCandidate.js';
 import { artifactDescription, needsUpdateReview, type AppManifest } from './manifest.js';
 import { MarketplaceError, marketplace, slugFor } from './marketplace.js';
+import { defaultPreview, PREVIEW_LIMIT, validPreview } from './preview.js';
 import {
 	buildApp,
 	DEFAULT_RUNNER_IMAGE,
@@ -286,18 +287,22 @@ export async function prepareAppImport(url: string, ref: string, extra: ImportOr
 export async function prepareMarketplaceInstall(projectId: number) {
 	const listed = await marketplace.find(projectId);
 	const origin = { projectId, path: listed.path, webUrl: listed.webUrl, forkOf: listed.forkOf };
-	return prepareAppImport(listed.httpUrl, listed.tag, {
-		name: listed.name,
-		description: listed.description,
-		origin
-	});
+	return prepareAppImport(
+		await marketplace.checkedRemote(listed.httpUrl, listed.path),
+		listed.tag,
+		{
+			name: listed.name,
+			description: listed.description,
+			origin
+		}
+	);
 }
 
 /** Fork a listed project into the operator's namespace and stage the fork for install review. */
 export async function prepareMarketplaceRemix(projectId: number, slug: string) {
 	const { fork, listed } = await marketplace.fork(projectId, slug);
 	const link = { projectId: fork.id, path: fork.path, webUrl: fork.webUrl, forkOf: projectId };
-	return prepareAppImport(fork.httpUrl, listed.tag, {
+	return prepareAppImport(await marketplace.checkedRemote(fork.httpUrl, fork.path), listed.tag, {
 		name: listed.name,
 		description: listed.description,
 		origin: { projectId, path: listed.path, webUrl: listed.webUrl, forkOf: listed.forkOf },
@@ -834,6 +839,10 @@ export async function applyAppChange(reviewId: string, bindings: AppBinding[]) {
 		const next: WebApp = {
 			...current,
 			...checked,
+			description:
+				!current.description || current.description === current.manifest.description
+					? (checked.manifest.description ?? current.description)
+					: current.description,
 			source: review.source,
 			bindings: mustRebind ? bindings : current.bindings,
 			versions: [...new Set([current.commit, ...(current.versions ?? [])])].filter(
@@ -909,6 +918,113 @@ export async function describeWebApp(id: string, text: string) {
 	});
 }
 
+/** Save a reviewed local PNG override. It does not change a running revision. */
+export async function replaceWebAppPreview(id: string, image: Buffer) {
+	if (image.length > PREVIEW_LIMIT || !validPreview(image))
+		throw new Error('Use a PNG preview under 2 MB and at most 4096 × 4096 pixels.');
+	return exclusive(id, async () => {
+		await requireWebApp(id);
+		const path = pathOf(id);
+		const temp = join(path, `.preview-${randomUUID()}`);
+		try {
+			await writeFile(temp, image, { flag: 'wx', mode: 0o600 });
+			await rename(temp, join(path, 'preview.png'));
+		} finally {
+			await rm(temp, { force: true });
+		}
+	});
+}
+
+/** Prepare a portable metadata commit without changing the installed/running revision. */
+export async function publicationCommit(app: WebApp, description: string) {
+	const path = pathOf(app.id);
+	const manifestBuffer = await git(
+		path,
+		'--git-dir=repo.git',
+		'show',
+		`${app.commit}:devharbour.app.json`
+	);
+	const manifest = JSON.parse(manifestBuffer.toString('utf8')) as Record<string, unknown>;
+	manifest.description = description;
+	const contents = Buffer.from(`${JSON.stringify(manifest, null, 2)}\n`);
+	const override = await readFile(join(path, 'preview.png')).catch(() => undefined);
+	const committed = await git(
+		path,
+		'--git-dir=repo.git',
+		'show',
+		`${app.commit}:preview.png`
+	).catch(() => undefined);
+	const image =
+		override && validPreview(override)
+			? override
+			: committed && validPreview(committed)
+				? committed
+				: await defaultPreview();
+	if (!validPreview(image)) throw new Error('Default preview is not available.');
+	const key = createHash('sha256').update(app.commit).update(contents).update(image).digest('hex');
+	const ref = `refs/devharbour/publications/${key}`;
+	const existing = await git(path, '--git-dir=repo.git', 'rev-parse', '--verify', ref).catch(
+		() => undefined
+	);
+	if (existing) return existing.toString('utf8').trim();
+	const scratch = await mkdtemp(join(path, '.publication-'));
+	try {
+		const manifestPath = join(scratch, 'devharbour.app.json');
+		await writeFile(manifestPath, contents, { flag: 'wx', mode: 0o600 });
+		await git(path, '--git-dir=repo.git', 'read-tree', app.commit);
+		const manifestHash = (
+			await git(path, '--git-dir=repo.git', 'hash-object', '-w', '--', manifestPath)
+		)
+			.toString('utf8')
+			.trim();
+		await git(
+			path,
+			'--git-dir=repo.git',
+			'update-index',
+			'--add',
+			'--cacheinfo',
+			`100644,${manifestHash},devharbour.app.json`
+		);
+		if (image) {
+			const imagePath = join(scratch, 'preview.png');
+			await writeFile(imagePath, image, { flag: 'wx', mode: 0o600 });
+			const imageHash = (
+				await git(path, '--git-dir=repo.git', 'hash-object', '-w', '--', imagePath)
+			)
+				.toString('utf8')
+				.trim();
+			await git(
+				path,
+				'--git-dir=repo.git',
+				'update-index',
+				'--add',
+				'--cacheinfo',
+				`100644,${imageHash},preview.png`
+			);
+		}
+		const tree = (await git(path, '--git-dir=repo.git', 'write-tree')).toString('utf8').trim();
+		const commit = (
+			await git(
+				path,
+				'--git-dir=repo.git',
+				'commit-tree',
+				tree,
+				'-p',
+				app.commit,
+				'-m',
+				'Update artifact marketplace metadata'
+			)
+		)
+			.toString('utf8')
+			.trim();
+		await reviewAppCommit(join(path, 'repo.git'), commit, await template());
+		await git(path, '--git-dir=repo.git', 'update-ref', ref, commit);
+		return commit;
+	} finally {
+		await rm(scratch, { recursive: true, force: true });
+	}
+}
+
 /**
  * Publish the installed revision to the marketplace: reuse or create the project, push the next
  * version tag (and main for an empty project), then list it with the description and topic.
@@ -928,7 +1044,8 @@ export async function publishWebApp(
 			throw new Error('This app came from a colleague. Remix it to publish your own variant.');
 		}
 		const path = pathOf(id);
-		await reviewAppCommit(join(path, 'repo.git'), app.commit, await template());
+		const commit = await publicationCommit(app, description);
+		await reviewAppCommit(join(path, 'repo.git'), commit, await template());
 		const project = await marketplace.ensureProject({
 			existing: app.marketplace?.projectId,
 			name: app.name,
@@ -936,10 +1053,18 @@ export async function publishWebApp(
 			description,
 			visibility: input.visibility === 'private' ? 'private' : 'internal'
 		});
-		const remote = artifactRemote(project.httpUrl);
-		const { tag, pushed } = await marketplace.versionFor(project.id, app.commit);
-		const refs = [`${app.commit}:refs/tags/${tag}`];
-		if (project.empty) refs.unshift(`${app.commit}:refs/heads/main`);
+		const link = {
+			projectId: project.id,
+			path: project.path,
+			webUrl: project.webUrl,
+			forkOf: app.marketplace?.forkOf ?? project.forkOf
+		};
+		// Remember the allocated project before pushing so every later failure is retryable.
+		await state(path, 'webapp.json', { ...app, marketplace: link });
+		const remote = artifactRemote(await marketplace.checkedRemote(project.httpUrl, project.path));
+		const { tag, pushed } = await marketplace.versionFor(project.id, commit);
+		const refs = [`${commit}:refs/tags/${tag}`];
+		if (project.empty) refs.unshift(`${commit}:refs/heads/main`);
 		if (!pushed) {
 			await git(path, '--git-dir=repo.git', 'push', '--', remote, ...refs).catch(() => {
 				throw new MarketplaceError(
@@ -947,14 +1072,8 @@ export async function publishWebApp(
 				);
 			});
 		}
-		await git(path, '--git-dir=repo.git', 'update-ref', `refs/tags/${tag}`, app.commit);
+		await git(path, '--git-dir=repo.git', 'update-ref', `refs/tags/${tag}`, commit);
 		await marketplace.listProject(project.id, description);
-		const link = {
-			projectId: project.id,
-			path: project.path,
-			webUrl: project.webUrl,
-			forkOf: app.marketplace?.forkOf ?? project.forkOf
-		};
 		await state(path, 'webapp.json', {
 			...app,
 			description,
@@ -986,6 +1105,21 @@ export async function stopWebApp(id: string) {
 		if (!app) throw new Error('Web app not found.');
 		await stop(app);
 	});
+}
+
+/** Read only the selected committed PNG, never a running app or a filesystem path. */
+export async function webAppPreview(id: string) {
+	const app = await requireWebApp(id);
+	if (!/^[a-f0-9]{40}$/.test(app.commit)) throw new Error('Invalid app revision.');
+	const override = await readFile(join(pathOf(id), 'preview.png')).catch(() => undefined);
+	if (override && validPreview(override)) return override;
+	const image = await git(
+		pathOf(id),
+		'--git-dir=repo.git',
+		'show',
+		`${app.commit}:preview.png`
+	).catch(() => undefined);
+	return image && validPreview(image) ? image : defaultPreview();
 }
 
 /** Return a runner ID for isolated framing only once live ownership is verified. */
