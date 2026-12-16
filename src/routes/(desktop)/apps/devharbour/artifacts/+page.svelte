@@ -247,6 +247,7 @@
 	);
 	/** Open a marketplace publication review for one specific installed variant. */
 	function askPublish(card: Card) {
+		if (card.app?.publishedTag) return;
 		publishId = card.id;
 		publishDialog?.showModal();
 	}
@@ -569,6 +570,8 @@
 									<a class="underline" href={`${library}?view=marketplace`}>Marketplace</a> to publish
 									your own variant.
 								</p>
+							{:else if app.publishedTag}
+								<p class="text-xs opacity-75">This version is published as {app.publishedTag}.</p>
 							{:else if !data.market.source || !data.market.hasToken}
 								<p class="text-xs opacity-75">
 									Set up the source in the
@@ -1013,7 +1016,10 @@
 										title="Details"
 										onclick={() => (drawerId = variant.id)}><Info size={16} /></button
 									>
-									{#if !(variant.app?.origin ?? variant.page?.origin) || (variant.app?.marketplace ?? variant.page?.marketplace)}
+									{#if variant.app?.publishedTag}
+										<span class="px-2 text-xs opacity-75">Published {variant.app.publishedTag}</span
+										>
+									{:else if !(variant.app?.origin ?? variant.page?.origin) || (variant.app?.marketplace ?? variant.page?.marketplace)}
 										<button
 											type="button"
 											class="{btn} h-8 text-xs"
@@ -1188,9 +1194,15 @@
 								{(drawer.app?.marketplace ?? drawer.page?.marketplace)?.path ??
 									'Only on this install'}
 							</p>
-							<button type="button" class={primary} onclick={() => askPublish(drawer!)}
-								><Store size={14} /> Publish to marketplace</button
-							>
+							{#if drawer.app?.publishedTag}
+								<p class="text-xs opacity-75">
+									This version is published as {drawer.app.publishedTag}.
+								</p>
+							{:else}
+								<button type="button" class={primary} onclick={() => askPublish(drawer!)}
+									><Store size={14} /> Publish to marketplace</button
+								>
+							{/if}
 						{/if}
 					</section>
 					<section class="space-y-2 p-4">
@@ -1316,8 +1328,10 @@
 				</p>
 				<button
 					class={primary}
-					disabled={pending || !publishCard.description || publishCard.description.length < 20}
-					><Store size={14} /> Publish</button
+					disabled={pending ||
+						!!publishCard.app?.publishedTag ||
+						!publishCard.description ||
+						publishCard.description.length < 20}><Store size={14} /> Publish</button
 				>
 				{#if publishCard.description && publishCard.description.length < 20}<p
 						class="text-xs text-[#bf616a]"

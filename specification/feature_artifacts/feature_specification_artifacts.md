@@ -412,6 +412,8 @@ production behavior.
 
 ## Card images and marketplace cache
 
+- The library shows the completed marketplace tag instead of Publish when the installed app revision, description and card image match its last publication. Saving a draft alone does not enable Publish. DevHarbour checks the local tag and publication ref without querying GitLab and rejects duplicate publish requests.
+
 - Details offers three ways to set the card image: upload any browser-readable image, capture the embedded running app or Page with the browser's tab capture, or ask Brimi. The browser crops the image to 16:10 and stores a PNG under 480 KB, inside the dashboard request limit.
 - The MCP tool `artifact_set_preview` sets the card image of a web app or Page from a base64 PNG of at most 700 KB. It does not change app code; the next publication includes it.
 - The marketplace listing is saved and reused until the operator selects Rescan. Actions that change the forge from this install clear it once. Card images are cached per project and commit.

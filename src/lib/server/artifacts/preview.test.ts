@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -51,6 +51,60 @@ describe('artifact PNG preview', () => {
 			execFileSync('git', ['--git-dir', repo, 'show', `${commit}:preview.png`]).equals(image)
 		).toBe(true);
 		expect((await findWebApp(app.id))?.commit).toBe(app.commit);
+	});
+	it('blocks publishing the same app with the same card metadata', async () => {
+		directory = await mkdtemp(join(tmpdir(), 'devharbour-published-'));
+		process.env.DASHBOARD_ARTIFACT_ROOT = directory;
+		process.env.DEVHARBOUR_APP_TEMPLATE = resolve('integrations/artifact-runner/template');
+		vi.resetModules();
+		const {
+			createWebApp,
+			publicationCommit,
+			publishWebApp,
+			replaceWebAppPreview,
+			webAppPreview,
+			webAppPublishedTag
+		} = await import('./webapps');
+		const app = await createWebApp('Published board');
+		const description = 'An example board for testing marketplace publication.';
+		const marketplace = {
+			projectId: 42,
+			path: 'sandbox/board',
+			webUrl: 'https://gitlab.com/sandbox/board'
+		};
+		const linked = { ...app, description, marketplace };
+		const share = { remote: `${marketplace.webUrl}.git`, tag: 'v1' };
+		const published = { ...linked, share };
+		const commit = await publicationCommit(app, description);
+		const repo = join(directory, app.id, 'repo.git');
+		execFileSync('git', ['--git-dir', repo, 'update-ref', 'refs/tags/v1', commit]);
+		expect(await webAppPublishedTag(linked)).toBeUndefined();
+		expect(await webAppPublishedTag(published)).toBe('v1');
+		expect(
+			await webAppPublishedTag({
+				...published,
+				description: 'A different description for the same app.'
+			})
+		).toBeUndefined();
+		expect(await webAppPublishedTag({ ...published, commit })).toBeUndefined();
+		expect(
+			await webAppPublishedTag({
+				...published,
+				share: { ...share, remote: 'https://gitlab.com/other/board.git' }
+			})
+		).toBeUndefined();
+		await writeFile(join(directory, app.id, 'webapp.json'), JSON.stringify(published));
+		await expect(publishWebApp(app.id, { description })).rejects.toThrow('already published as v1');
+		const image = await webAppPreview(app.id);
+		await replaceWebAppPreview(app.id, image);
+		expect(await webAppPublishedTag(published)).toBe('v1');
+		// Change the bytes with a second valid PNG.
+		const other = Buffer.from(
+			'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aGZkAAAAASUVORK5CYII=',
+			'base64'
+		);
+		await replaceWebAppPreview(app.id, other);
+		expect(await webAppPublishedTag(published)).toBeUndefined();
 	});
 	it('creates a Page publication commit without changing its visible history', async () => {
 		directory = await mkdtemp(join(tmpdir(), 'devharbour-page-preview-'));

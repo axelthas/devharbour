@@ -28,7 +28,8 @@ import {
 	prepareMarketplaceRemix,
 	publishWebApp,
 	disconnectWebAppNetwork,
-	webAppNetworks
+	webAppNetworks,
+	webAppPublishedTag
 } from '$lib/server/artifacts/webapps';
 import type { AppBinding } from '$lib/server/artifacts/bindings';
 import type { Actions, PageServerLoad } from './$types';
@@ -66,7 +67,7 @@ export const load: PageServerLoad = async ({ url, setHeaders }) => {
 			pages: [],
 			apps: [],
 			networks: await webAppNetworks(appId).catch(() => null),
-			app: appSummary(app),
+			app: { ...appSummary(app), publishedTag: await webAppPublishedTag(app) },
 			review: null,
 			targets: [],
 			...none

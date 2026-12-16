@@ -935,8 +935,8 @@ export async function replaceWebAppPreview(id: string, image: Buffer) {
 	});
 }
 
-/** Prepare a portable metadata commit without changing the installed/running revision. */
-export async function publicationCommit(app: WebApp, description: string) {
+/** Read the exact metadata and ref used by a marketplace publication. */
+async function publicationInput(app: WebApp, description: string) {
 	const path = pathOf(app.id);
 	const manifestBuffer = await git(
 		path,
@@ -962,7 +962,40 @@ export async function publicationCommit(app: WebApp, description: string) {
 				: await defaultPreview();
 	if (!validPreview(image)) throw new Error('Default preview is not available.');
 	const key = createHash('sha256').update(app.commit).update(contents).update(image).digest('hex');
-	const ref = `refs/devharbour/publications/${key}`;
+	return { contents, image, ref: `refs/devharbour/publications/${key}` };
+}
+
+/** Return the completed marketplace tag only if the current revision and card metadata match. */
+export async function webAppPublishedTag(app: WebApp) {
+	const { marketplace: project, share } = app;
+	const description = artifactDescription(app.description);
+	if (!project || !share || !/^v[1-9][0-9]*$/.test(share.tag) || !description) return;
+	try {
+		const origin = new URL(project.webUrl).origin;
+		if (share.remote !== `${origin}/${project.path}.git`) return;
+		const { ref } = await publicationInput(app, description);
+		const [candidate, published] = (
+			await git(
+				pathOf(app.id),
+				'--git-dir=repo.git',
+				'rev-parse',
+				ref,
+				`refs/tags/${share.tag}^{commit}`
+			)
+		)
+			.toString('utf8')
+			.trim()
+			.split('\n');
+		if (candidate && candidate === published) return share.tag;
+	} catch {
+		// A missing publication ref means this local revision or metadata has not been published.
+	}
+}
+
+/** Prepare a portable metadata commit without changing the installed/running revision. */
+export async function publicationCommit(app: WebApp, description: string) {
+	const path = pathOf(app.id);
+	const { contents, image, ref } = await publicationInput(app, description);
 	const existing = await git(path, '--git-dir=repo.git', 'rev-parse', '--verify', ref).catch(
 		() => undefined
 	);
@@ -1044,6 +1077,8 @@ export async function publishWebApp(
 			throw new Error('This app came from a colleague. Remix it to publish your own variant.');
 		}
 		const path = pathOf(id);
+		const published = await webAppPublishedTag({ ...app, description });
+		if (published) throw new MarketplaceError(`This version is already published as ${published}.`);
 		const commit = await publicationCommit(app, description);
 		await reviewAppCommit(join(path, 'repo.git'), commit, await template());
 		const project = await marketplace.ensureProject({
@@ -1148,7 +1183,7 @@ export async function listWebApps() {
 	for (const entry of files) {
 		if (!entry.isDirectory() || !ID.test(entry.name)) continue;
 		const app = await findWebApp(entry.name);
-		if (app) rows.push(appSummary(app));
+		if (app) rows.push({ ...appSummary(app), publishedTag: await webAppPublishedTag(app) });
 	}
 	return rows.sort((a, b) => b.created - a.created || a.name.localeCompare(b.name));
 }
