@@ -409,3 +409,10 @@ production behavior.
 - New web apps include a default 16:10 `preview.png` in their repository. MCP creation instructs the Agent to replace it with a representative 1280 × 800 PNG and write the manifest description. PNG previews are limited to 2 MB and 4096 × 4096 pixels. Older artifacts get the bundled fallback. The operator can upload a PNG in Details.
 - The marketplace serves the preview from the exact listed commit without running code. Publishing prepares a metadata commit containing the saved description and PNG, without changing the installed or running revision. GitLab only receives a token for the configured host.
 - Pages use `devharbour.page.json` with `kind: page`, `templateVersion: 1` and an optional description, plus `index.html` and `preview.png`. Page HTML opens in an opaque sandbox. Marketplace install copies a bounded pinned Page without executing it.
+
+## Card images and marketplace cache
+
+- Details offers three ways to set the card image: upload any browser-readable image, capture the embedded running app or Page with the browser's tab capture, or ask Brimi. The browser crops the image to 16:10 and stores a PNG under 480 KB, inside the dashboard request limit.
+- The MCP tool `artifact_set_preview` sets the card image of a web app or Page from a base64 PNG of at most 700 KB. It does not change app code; the next publication includes it.
+- The marketplace listing is saved and reused until the operator selects Rescan. Actions that change the forge from this install clear it once. Card images are cached per project and commit.
+- GitLab API redirects are followed only on the configured host and API path. An old path of a renamed project is reported with the current project path.

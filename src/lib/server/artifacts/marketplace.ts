@@ -24,7 +24,6 @@ const TOPIC = /^[a-z0-9][a-z0-9-]{0,63}$/;
 const SLUG = /^[a-z0-9](?:[a-z0-9-]{0,98}[a-z0-9])?$/;
 const TAG = /^v([1-9][0-9]{0,8})$/;
 const MAX_TOKEN = 1024;
-const CACHE_MS = 60_000;
 const MAX_PAGES = 5;
 const defaultRoot = join(
 	process.env.DASHBOARD_ARTIFACT_ROOT ?? '/dashboard-ai/artifacts',
@@ -291,6 +290,12 @@ export function createMarketplace(root = defaultRoot, fetcher: typeof fetch = fe
 		}
 	}
 
+	/** Drop the saved scan after this install changes the forge, so the next view rescans once. */
+	async function forget() {
+		cache = undefined;
+		await rm(join(root, 'listing.json'), { force: true });
+	}
+
 	/** Report the source and whether a token exists. Never return the token. */
 	async function status(): Promise<MarketplaceStatus> {
 		return { source: await source(), hasToken: Boolean(await token()) };
@@ -305,7 +310,7 @@ export function createMarketplace(root = defaultRoot, fetcher: typeof fetch = fe
 		}
 		await write('source.json', JSON.stringify(parsed));
 		if (value) await write('token', value);
-		cache = undefined;
+		await forget();
 		return parsed;
 	}
 
@@ -320,19 +325,55 @@ export function createMarketplace(root = defaultRoot, fetcher: typeof fetch = fe
 	/** Call the GitLab REST API. Redirects are refused so the token never leaves the host. */
 	async function api<T>(path: string, init: { method?: string; body?: unknown } = {}): Promise<T> {
 		const { configured, secret } = await requireSource();
-		const response = await fetcher(`https://${configured.host}/api/v4${path}`, {
-			method: init.method ?? 'GET',
-			redirect: 'error',
-			signal: AbortSignal.timeout(20_000),
-			headers: {
-				'PRIVATE-TOKEN': secret,
-				accept: 'application/json',
-				...(init.body ? { 'content-type': 'application/json' } : {})
-			},
-			body: init.body ? JSON.stringify(init.body) : undefined
-		}).catch(() => {
-			throw new MarketplaceError(`Could not reach ${configured.host}.`);
-		});
+		const method = init.method ?? 'GET';
+		let url = `https://${configured.host}/api/v4${path}`;
+		let response: Response | undefined;
+		// Follow only redirects that stay on the configured host and API, so the token never leaves it.
+		for (let hop = 0; hop < 4; hop++) {
+			response = await fetcher(url, {
+				method,
+				redirect: 'manual',
+				signal: AbortSignal.timeout(20_000),
+				headers: {
+					'PRIVATE-TOKEN': secret,
+					accept: 'application/json',
+					...(init.body ? { 'content-type': 'application/json' } : {})
+				},
+				body: init.body ? JSON.stringify(init.body) : undefined
+			}).catch((cause: unknown) => {
+				const name = cause instanceof Error ? cause.name : '';
+				const code = (cause as { cause?: { code?: string } })?.cause?.code ?? name;
+				console.error(`[marketplace] ${method} ${path} failed: ${code || 'network error'}`);
+				throw new MarketplaceError(
+					name === 'TimeoutError' || name === 'AbortError'
+						? `${configured.host} did not answer within 20 seconds.`
+						: `Could not connect to ${configured.host}${code ? ` (${code})` : ''}.`
+				);
+			});
+			if (response.status < 300 || response.status >= 400) break;
+			const location = response.headers.get('location');
+			let next: URL | undefined;
+			try {
+				next = location ? new URL(location, url) : undefined;
+			} catch {
+				next = undefined;
+			}
+			if (
+				!next ||
+				next.protocol !== 'https:' ||
+				next.hostname !== configured.host ||
+				next.port ||
+				!next.pathname.startsWith('/api/v4/') ||
+				(method !== 'GET' && response.status !== 307 && response.status !== 308)
+			) {
+				throw new MarketplaceError(
+					`GitLab redirected ${method} ${path} outside its API. Check the host and the project path.`
+				);
+			}
+			url = next.href;
+			if (hop === 3) throw new MarketplaceError('GitLab redirected too many times.');
+		}
+		response = response!;
 		if (response.status === 401) throw new MarketplaceError('GitLab rejected the access token.');
 		if (response.status === 403) {
 			throw new MarketplaceError('The access token lacks permission for this action.');
@@ -342,6 +383,7 @@ export function createMarketplace(root = defaultRoot, fetcher: typeof fetch = fe
 		}
 		if (!response.ok) {
 			const detail = await response.text().catch(() => '');
+			console.error(`[marketplace] ${method} ${path} answered ${response.status}`);
 			throw new MarketplaceError(
 				detail.includes('has already been taken')
 					? 'A project with that path already exists.'
@@ -409,7 +451,14 @@ export function createMarketplace(root = defaultRoot, fetcher: typeof fetch = fe
 	async function list(refresh = false): Promise<MarketplaceListResult> {
 		const { configured } = await requireSource();
 		const key = JSON.stringify(configured);
-		if (!refresh && cache?.key === key && Date.now() - cache.at < CACHE_MS) return cache.result;
+		if (!refresh && !cache) {
+			const saved = await readFile(join(root, 'listing.json'), 'utf8')
+				.then((text) => JSON.parse(text) as typeof cache)
+				.catch(() => undefined);
+			if (saved?.key === key) cache = saved;
+		}
+		// Reuse the last scan until the operator rescans or this install changes the forge.
+		if (!refresh && cache?.key === key) return cache.result;
 		const group = encodeURIComponent(configured.browseRoot);
 		const topic = encodeURIComponent(configured.topic);
 		const projects: GitLabProject[] = [];
@@ -430,6 +479,7 @@ export function createMarketplace(root = defaultRoot, fetcher: typeof fetch = fe
 			checked: new Date().toISOString()
 		};
 		cache = { key, at: Date.now(), result };
+		await write('listing.json', JSON.stringify(cache)).catch(() => {});
 		return result;
 	}
 
@@ -471,6 +521,12 @@ export function createMarketplace(root = defaultRoot, fetcher: typeof fetch = fe
 		);
 		if (found) {
 			const value = project(found);
+			// GitLab keeps old paths of renamed projects as redirects to the new project.
+			if (value.path.toLowerCase() !== path.toLowerCase()) {
+				throw new MarketplaceError(
+					`${path} is an old path of ${value.path}. Choose another project path, for example ${slug}-app.`
+				);
+			}
 			// An empty project is the result of an earlier attempt whose push failed: reuse it.
 			if (!value.empty) {
 				throw new MarketplaceError(`${path} already exists. Choose another project path.`);
@@ -519,18 +575,27 @@ export function createMarketplace(root = defaultRoot, fetcher: typeof fetch = fe
 	async function preview(projectId: number) {
 		const listed = await find(projectId);
 		if (!/^[a-f0-9]{40}$/.test(listed.commit)) return defaultPreview();
+		const cached = join(root, 'previews', `${projectId}-${listed.commit}.png`);
+		const saved = await readFile(cached).catch(() => undefined);
+		if (saved && validPreview(saved)) return saved;
 		const file = await api<{ content?: string; size?: number }>(
 			`/projects/${projectId}/repository/files/preview.png?ref=${encodeURIComponent(listed.commit)}`
 		).catch(() => undefined);
+		let image: Buffer | undefined;
 		if (
-			!file?.content ||
-			!Number.isSafeInteger(file.size) ||
-			file.size! > PREVIEW_LIMIT ||
-			file.content.length > Math.ceil((PREVIEW_LIMIT * 4) / 3) + 8
-		)
-			return defaultPreview();
-		const image = Buffer.from(file.content, 'base64');
-		return validPreview(image) ? image : defaultPreview();
+			file?.content &&
+			Number.isSafeInteger(file.size) &&
+			file.size! <= PREVIEW_LIMIT &&
+			file.content.length <= Math.ceil((PREVIEW_LIMIT * 4) / 3) + 8
+		) {
+			const decoded = Buffer.from(file.content, 'base64');
+			if (validPreview(decoded)) image = decoded;
+		}
+		image ??= await defaultPreview();
+		// A commit never changes, so its image is cached for good, including the fallback.
+		await mkdir(join(root, 'previews'), { recursive: true, mode: 0o700 });
+		await writeFile(cached, image, { mode: 0o600 }).catch(() => {});
+		return image;
 	}
 
 	/** Return the tag that already names this commit, or the next free version tag. */
@@ -551,7 +616,7 @@ export function createMarketplace(root = defaultRoot, fetcher: typeof fetch = fe
 		const current = await api<GitLabProject>(`/projects/${projectId}`);
 		const topics = [...new Set([...(current.topics ?? []), configured.topic])];
 		await api(`/projects/${projectId}`, { method: 'PUT', body: { description, topics } });
-		cache = undefined;
+		await forget();
 	}
 
 	/** Verify that a forge-provided HTTPS Git URL belongs to the configured project and host. */
@@ -606,7 +671,7 @@ export function createMarketplace(root = defaultRoot, fetcher: typeof fetch = fe
 		if (topics.length !== (value.topics ?? []).length) {
 			await api(`/projects/${value.id}`, { method: 'PUT', body: { topics } });
 		}
-		cache = undefined;
+		await forget();
 		return { fork: { ...project(value), forkOf: projectId }, listed };
 	}
 

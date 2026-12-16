@@ -1,6 +1,8 @@
 <script lang="ts">
 	import { resolve } from '$app/paths';
-	import { enhance } from '$app/forms';
+	import { deserialize, enhance } from '$app/forms';
+	import { invalidateAll } from '$app/navigation';
+	import { captureElement, fileToPreview } from '$lib/previewImage';
 	import { page } from '$app/state';
 	import { fade, fly } from 'svelte/transition';
 	import BrainAccessDialog from '$lib/components/BrainAccessDialog.svelte';
@@ -16,6 +18,8 @@
 		GitBranch,
 		Info,
 		ImagePlus,
+		Camera,
+		Sparkles,
 		ExternalLink,
 		Globe,
 		KeyRound,
@@ -47,6 +51,58 @@
 	let publishId = $state<string | null>(null);
 	let publishDialog = $state<HTMLDialogElement>();
 	let previewRevision = $state(0);
+	let appFrame = $state<HTMLIFrameElement>();
+	let pageFrame = $state<HTMLIFrameElement>();
+	let imageMessage = $state('');
+
+	/** Store a prepared card image through the preview action and refresh every card image. */
+	async function savePreview(kind: 'webapp' | 'page', id: string, image: Blob) {
+		const body = new FormData();
+		body.set('id', id);
+		body.set('kind', kind);
+		body.set('image', new File([image], 'preview.png', { type: 'image/png' }));
+		const response = await fetch('?/preview', {
+			method: 'POST',
+			body,
+			headers: { 'x-sveltekit-action': 'true' }
+		});
+		const result = deserialize(await response.text());
+		if (result.type !== 'success') {
+			const text =
+				result.type === 'failure'
+					? (result.data as { message?: string } | undefined)?.message
+					: undefined;
+			throw new Error(text ?? 'Could not save the card image.');
+		}
+		previewRevision++;
+		await invalidateAll();
+	}
+
+	/** Run one card image action and report its result next to the control. */
+	async function imageAction(work: () => Promise<void>, done: string) {
+		imageMessage = 'Working…';
+		try {
+			await work();
+			imageMessage = done;
+		} catch (cause) {
+			imageMessage =
+				cause instanceof Error && cause.name !== 'NotAllowedError'
+					? cause.message
+					: 'Capture cancelled.';
+		}
+	}
+
+	/** Copy an image request for Brimi; the Agent sets it with artifact_set_preview. */
+	async function askBrimi(card: {
+		kind: 'webapp' | 'page';
+		id: string;
+		name: string;
+		description?: string;
+	}) {
+		const text = `Create a 1280×800 PNG card image for the DevHarbour ${card.kind === 'page' ? 'Page' : 'web app'} "${card.name}" (artifact id ${card.id}).${card.description ? ` It is for: ${card.description}` : ''} Keep it under 700 KB and set it with artifact_set_preview.`;
+		await navigator.clipboard.writeText(text).catch(() => {});
+		imageMessage = 'Image request copied. Paste it to Brimi in the Agent.';
+	}
 	let filter = $state<'all' | 'webapp' | 'page'>('all');
 	let query = $state('');
 	let createMode = $state<'template' | 'git'>('template');
@@ -207,19 +263,6 @@
 		};
 	};
 
-	/** Refresh the local image after the server has accepted the PNG. */
-	const uploadPreview: Parameters<typeof enhance>[1] = () => {
-		pending = true;
-		return async ({ result, update }) => {
-			try {
-				if (result.type === 'success') previewRevision++;
-				await update({ reset: true });
-			} finally {
-				pending = false;
-			}
-		};
-	};
-
 	/** Submit a dialog form and close the dialog once the action succeeds. */
 	function closing(dialog: () => HTMLDialogElement | undefined): Parameters<typeof enhance>[1] {
 		return () => {
@@ -360,6 +403,18 @@
 				onclick={() => askDelete({ id: app.id, kind: 'webapp', name: app.name })}
 				><Trash2 size={16} /></button
 			>
+			{#if !draft && app.started}<button
+					type="button"
+					class={iconBtn}
+					aria-label="Capture card image"
+					title="Capture card image from this view"
+					onclick={() =>
+						appFrame &&
+						imageAction(
+							async () => savePreview('webapp', app.id, await captureElement(appFrame!)),
+							'Card image saved from the running app.'
+						)}><Camera size={16} /></button
+				>{/if}
 			<button
 				type="button"
 				class={iconBtn}
@@ -383,6 +438,13 @@
 				}}><GitBranch size={16} /></button
 			>
 		</header>
+		{#if imageMessage || page.url.searchParams.get('capture') === '1'}<p
+				class="border-b border-[#d8dee9] bg-[#88c0d0]/15 px-4 py-2 text-sm dark:border-[#434c5e]"
+				role="status"
+			>
+				{imageMessage ||
+					'Press the camera button, then share this tab. DevHarbour saves the visible app as the card image.'}
+			</p>{/if}
 		{#if grantOpen && app.draft?.id && access}<BrainAccessDialog
 				{access}
 				container={{ id: app.draft.id, projectName: app.draft.name }}
@@ -392,6 +454,7 @@
 		<div class="relative flex min-h-0 flex-1 flex-col">
 			{#if draft ? app.draft?.active : app.started}
 				<iframe
+					bind:this={appFrame}
 					class="min-h-0 w-full flex-1 border-0 bg-white"
 					title={draft ? `Draft: ${app.name}` : app.name}
 					src={`${resolve('/api/artifacts/[id]/frame', { id: app.id })}${draft ? '?draft=1' : ''}`}
@@ -754,6 +817,18 @@
 			<button
 				type="button"
 				class={iconBtn}
+				aria-label="Capture card image"
+				title="Capture card image from this view"
+				onclick={() =>
+					pageFrame &&
+					imageAction(
+						async () => savePreview('page', detail.id, await captureElement(pageFrame!)),
+						'Card image saved from the Page.'
+					)}><Camera size={16} /></button
+			>
+			<button
+				type="button"
+				class={iconBtn}
 				aria-label="Edit description"
 				title="Edit description"
 				onclick={() =>
@@ -773,7 +848,15 @@
 				><Trash2 size={16} /></button
 			>
 		</header>
+		{#if imageMessage || page.url.searchParams.get('capture') === '1'}<p
+				class="border-b border-[#d8dee9] bg-[#88c0d0]/15 px-4 py-2 text-sm dark:border-[#434c5e]"
+				role="status"
+			>
+				{imageMessage ||
+					'Press the camera button, then share this tab. DevHarbour saves the visible Page as the card image.'}
+			</p>{/if}
 		<iframe
+			bind:this={pageFrame}
 			class="min-h-0 w-full flex-1 border-0 bg-white"
 			title={detail.name}
 			sandbox="allow-scripts"
@@ -1018,31 +1101,45 @@
 						name={drawer.name}
 						cacheKey={previewRevision}
 					/>
-					{#if drawer.kind === 'webapp' || drawer.kind === 'page'}
-						<form
-							method="POST"
-							action="?/preview"
-							enctype="multipart/form-data"
-							use:enhance={uploadPreview}
-							class="flex flex-wrap items-center gap-2 border-b border-[#d8dee9] p-3 text-xs dark:border-[#434c5e]"
-						>
-							<input type="hidden" name="id" value={drawer.id} /><input
-								type="hidden"
-								name="kind"
-								value={drawer.kind}
-							/>
-							<label class="min-w-0 flex-1"
-								>Replace preview (PNG, max 2 MB)<input
+					<section
+						class="space-y-2 border-b border-[#d8dee9] p-3 text-xs dark:border-[#434c5e]"
+						aria-label="Card image"
+					>
+						<div class="flex flex-wrap gap-2">
+							<label class="{btn} h-8 cursor-pointer text-xs"
+								><ImagePlus size={14} /> Upload image<input
 									type="file"
-									name="image"
-									accept="image/png,.png"
-									required
-									class="mt-1 block w-full text-xs"
+									accept="image/*"
+									class="sr-only"
+									onchange={(event) => {
+										const file = event.currentTarget.files?.[0];
+										event.currentTarget.value = '';
+										if (file && drawer) {
+											const target = drawer;
+											void imageAction(
+												async () => savePreview(target.kind, target.id, await fileToPreview(file)),
+												'Card image saved.'
+											);
+										}
+									}}
 								/></label
 							>
-							<button class={btn} disabled={pending}><ImagePlus size={14} /> Save preview</button>
-						</form>
-					{/if}
+							{#if drawer.kind === 'webapp' ? drawer.live : true}<a
+									class="{btn} h-8 text-xs"
+									href={`${drawer.href}&capture=1`}
+									><Camera size={14} /> Capture from {drawer.kind === 'page'
+										? 'Page'
+										: 'running app'}</a
+								>{/if}
+							<button type="button" class="{btn} h-8 text-xs" onclick={() => askBrimi(drawer!)}
+								><Sparkles size={14} /> Ask Brimi</button
+							>
+						</div>
+						<p class="opacity-70" role="status">
+							{imageMessage ||
+								'Any image file works. DevHarbour crops it to 16:10 and stores a PNG.'}
+						</p>
+					</section>
 					{#if drawerGroup?.variants && drawerGroup.variants.length > 1}
 						<section class="space-y-2 border-b border-[#d8dee9] p-4 dark:border-[#434c5e]">
 							<label class={label}

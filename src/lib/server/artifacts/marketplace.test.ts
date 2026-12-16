@@ -203,7 +203,7 @@ describe('marketplace listing and publishing', () => {
 		const list = new URL(calls[0].url);
 		expect(list.searchParams.get('topic')).toBe('devharbour-artifact');
 		expect(list.searchParams.get('include_subgroups')).toBe('true');
-		expect(calls[0].init.redirect).toBe('error');
+		expect(calls[0].init.redirect).toBe('manual');
 		expect((calls[0].init.headers as Record<string, string>)['PRIVATE-TOKEN']).toBe('glpat-secret');
 	});
 
@@ -253,6 +253,67 @@ describe('marketplace listing and publishing', () => {
 		await expect(
 			market.checkedRemote('https://gitlab.com/other.git', 'TernDev/sandbox/axel/board')
 		).rejects.toThrow('unexpected project URL');
+	});
+
+	it('follows same-host API redirects and names the project behind an old path', async () => {
+		const { fetcher, calls } = fakeFetch({
+			'GET /api/v4/projects/TernDev%2Fsandbox%2Faxel%2Fpolaris-flight-board': () =>
+				new Response(null, {
+					status: 301,
+					headers: { location: 'https://gitlab.com/api/v4/projects/90363776' }
+				}),
+			'GET /api/v4/projects/90363776': () =>
+				gitlabProject(90363776, 'TernDev/sandbox/axel/polaris_flight_board')
+		});
+		const market = createMarketplace(root, fetcher);
+		await market.configure(source, 'glpat-secret');
+		await expect(
+			market.ensureProject({
+				name: 'Polaris Flight Board',
+				slug: 'polaris-flight-board',
+				description: 'x'.repeat(20),
+				visibility: 'internal'
+			})
+		).rejects.toThrow('old path of TernDev/sandbox/axel/polaris_flight_board');
+		expect(calls.every((call) => call.init.redirect === 'manual')).toBe(true);
+	});
+
+	it('refuses redirects that leave the configured host', async () => {
+		const { fetcher } = fakeFetch({
+			'GET /api/v4/projects/TernDev%2Fsandbox%2Faxel%2Fboard': () =>
+				new Response(null, {
+					status: 302,
+					headers: { location: 'https://evil.example/api/v4/projects/1' }
+				})
+		});
+		const market = createMarketplace(root, fetcher);
+		await market.configure(source, 'glpat-secret');
+		await expect(
+			market.ensureProject({
+				name: 'Board',
+				slug: 'board',
+				description: 'x'.repeat(20),
+				visibility: 'internal'
+			})
+		).rejects.toThrow('outside its API');
+	});
+
+	it('keeps the listing until a manual rescan, also across restarts', async () => {
+		let scans = 0;
+		const routes = {
+			'GET /api/v4/groups/TernDev%2Fsandbox/projects': () => {
+				scans++;
+				return [];
+			}
+		};
+		const first = createMarketplace(root, fakeFetch(routes).fetcher);
+		await first.configure(source, 'glpat-secret');
+		await first.list();
+		await first.list();
+		await createMarketplace(root, fakeFetch(routes).fetcher).list();
+		expect(scans).toBe(1);
+		await first.list(true);
+		expect(scans).toBe(2);
 	});
 
 	it('reuses an empty project from a failed attempt and refuses a used path', async () => {
