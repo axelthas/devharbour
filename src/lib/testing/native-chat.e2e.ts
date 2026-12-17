@@ -137,8 +137,19 @@ test('a new session starts empty, creates itself on the first send and joins the
 	page
 }) => {
 	const state = await setup(page, [session('ses_old', 'Older work', Date.now() - 30 * 24 * HOUR)]);
-	await page.getByRole('link', { name: 'Agent' }).click();
-	await expect(page.getByRole('heading', { name: 'Start a conversation' })).toBeVisible();
+	await page.getByRole('link', { name: 'Brimi' }).click();
+	await expect(page.getByRole('heading', { name: 'What are we working on?' })).toBeVisible();
+	const dock = page.getByRole('navigation', { name: 'DevHarbour app dock' });
+	await expect(dock.locator('a[aria-label="Home"] + a')).toHaveAccessibleName('Brimi');
+	const composer = page.locator('[data-brimi-composer]');
+	const puffin = page.locator('[data-brimi-perch]');
+	await expect(composer.getByRole('textbox', { name: 'Message to Brimi' })).toBeVisible();
+	await expect(composer.getByRole('button', { name: 'Choose containers' })).toBeVisible();
+	await expect(puffin).toBeVisible();
+	const frame = await composer.boundingBox();
+	const avatar = await puffin.boundingBox();
+	if (!frame || !avatar) throw new Error('Brimi and the composer must be visible');
+	expect(Math.abs(frame.y - (avatar.y + avatar.height))).toBeLessThanOrEqual(1);
 	await expect(page.getByText('Empty scratch folder')).toHaveCount(0);
 	await page
 		.getByRole('button', { name: 'Explain how DevHarbour grants limit what you can do' })
@@ -175,7 +186,7 @@ test('the history groups sessions, puts waiting ones first, searches, renames an
 		session('ses_today', 'AMQP smoke test', now - 60_000, { busy: true }),
 		session('ses_month', 'Jama export notes', now - 40 * 24 * HOUR)
 	]);
-	await page.getByRole('link', { name: 'Agent' }).click();
+	await page.getByRole('link', { name: 'Brimi' }).click();
 	const rail = page.getByRole('complementary', { name: 'Agent sessions' });
 	const headings = rail.getByRole('heading');
 	await expect(headings.first()).toContainText('Needs your answer');
@@ -210,7 +221,7 @@ test('the model picker groups providers, filters, and switches the session model
 	const state = await setup(page, [
 		session('ses_m', 'Model test', Date.now(), { model: MODELS.default })
 	]);
-	await page.getByRole('link', { name: 'Agent' }).click();
+	await page.getByRole('link', { name: 'Brimi' }).click();
 	await page.getByRole('button', { name: /^Model test/ }).click();
 	await page.getByRole('button', { name: /Big Pickle/ }).click();
 	const list = page.getByRole('listbox', { name: 'Models' });
@@ -281,7 +292,7 @@ test('the transcript folds reasoning, groups commands by container, and asks bef
 			}
 		}
 	];
-	await page.getByRole('link', { name: 'Agent' }).click();
+	await page.getByRole('link', { name: 'Brimi' }).click();
 	await page.getByRole('button', { name: /^Transcript/ }).click();
 	await expect(page.getByRole('button', { name: 'Reasoning' })).toBeVisible();
 	await expect(page.getByText('Run the type check first.')).toHaveCount(0);
@@ -342,7 +353,7 @@ test('OpenWork sign-in shows the device code, waits for approval and then offers
 			});
 		return route.fallback();
 	});
-	await page.getByRole('link', { name: 'Agent' }).click();
+	await page.getByRole('link', { name: 'Brimi' }).click();
 	const panel = page.getByRole('region', { name: 'OpenWork sign-in' });
 	await expect(panel).toBeVisible();
 	await panel.getByRole('button', { name: 'Sign in to OpenWork' }).click();
@@ -377,7 +388,7 @@ test('the Session panel shows usage, defaults Gateway to Ask and saves tool chan
 			time: { created: 1000, completed: 3000 }
 		}
 	];
-	await page.getByRole('link', { name: 'Agent' }).click();
+	await page.getByRole('link', { name: 'Brimi' }).click();
 	await page.getByRole('button', { name: /^Usage test/ }).click();
 	await page.getByRole('button', { name: 'Session usage and tools' }).click();
 	const panel = page.getByRole('complementary', { name: 'Session', exact: true });
@@ -435,9 +446,9 @@ test('one reply combines tool steps and renders an isolated HTML preview', async
 			]
 		}
 	];
-	await page.getByRole('link', { name: 'Agent' }).click();
+	await page.getByRole('link', { name: 'Brimi' }).click();
 	await page.getByRole('button', { name: /^Preview test/ }).click();
-	const reply = page.getByRole('article', { name: 'OpenCode response' });
+	const reply = page.getByRole('article', { name: 'Brimi response' });
 	await expect(reply).toHaveCount(1);
 	await expect(reply.getByText('read output ×1')).toBeVisible();
 	await expect(reply.getByText('Running', { exact: true })).toHaveCount(0);

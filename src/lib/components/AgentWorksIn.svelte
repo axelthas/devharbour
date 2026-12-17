@@ -8,14 +8,15 @@
 		options: AgentContainer[];
 		onChange: (names: string[]) => void;
 		onGrant: (name: string) => void;
+		inComposer?: boolean;
 	}
-	let { selected, options, onChange, onGrant }: Props = $props();
+	let { selected, options, onChange, onGrant, inComposer = false }: Props = $props();
 	let adding = $state(false);
 	const rest = $derived(options.filter((o) => !selected.includes(o.name)));
 	const optionOf = (name: string) => options.find((o) => o.name === name);
 </script>
 
-<div class="flex min-w-0 items-center gap-1.5" data-works-in>
+<div class="flex min-w-0 items-center gap-1.5" class:flex-wrap={inComposer} data-works-in>
 	<span class="hidden shrink-0 text-sm opacity-70 lg:inline">Works in</span>
 	{#each selected as name (name)}
 		{@const option = optionOf(name)}
@@ -49,14 +50,17 @@
 				type="button"
 				class="flex h-7 items-center gap-1 rounded-full border border-dashed border-[#d8dee9] px-2.5 text-sm hover:bg-[#88c0d0]/15 dark:border-[#4c566a]"
 				aria-expanded={adding}
+				aria-label={inComposer ? 'Choose containers' : undefined}
 				onclick={() => (adding = !adding)}
 			>
-				<Plus size={14} />{selected.length ? '' : 'Add container'}
+				<Plus size={14} />{selected.length ? '' : inComposer ? 'Chat only' : 'Add container'}
 			</button>
 			{#if adding}
 				<div
 					role="menu"
-					class="absolute top-9 right-0 z-30 w-72 rounded-xl border border-[#d8dee9] bg-[#eceff4] p-1 text-sm shadow-[0_1px_2px_#0003,0_16px_40px_#0004] dark:border-[#4c566a] dark:bg-[#3b4252]"
+					class="absolute z-30 max-h-56 w-64 overflow-auto {inComposer
+						? 'bottom-9 left-0'
+						: 'top-9 right-0'} rounded-xl border border-[#d8dee9] bg-[#eceff4] p-1 text-sm shadow-[0_1px_2px_#0003,0_16px_40px_#0004] dark:border-[#4c566a] dark:bg-[#3b4252]"
 				>
 					<div class="px-2.5 py-1.5 text-xs opacity-70">Running containers</div>
 					{#each rest as option (option.name)}
@@ -78,5 +82,7 @@
 				</div>
 			{/if}
 		</div>
+	{:else if inComposer && selected.length === 0}
+		<span class="text-sm opacity-70">Chat only</span>
 	{/if}
 </div>

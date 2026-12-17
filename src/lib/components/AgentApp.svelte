@@ -243,7 +243,7 @@
 			<div
 				class="flex shrink-0 gap-0.5 rounded-lg bg-[#e5e9f0] p-0.5 dark:bg-[#3b4252]"
 				role="group"
-				aria-label="Agent view"
+				aria-label="Brimi view"
 			>
 				<button
 					type="button"
@@ -306,10 +306,10 @@
 					{spec}
 					bind:inspecting
 					placeholder={first
-						? `Ask OpenCode to work in ${labelOf(first)}`
+						? `Ask Brimi to work in ${labelOf(first)}`
 						: current
-							? 'Reply to OpenCode'
-							: 'Ask OpenCode anything'}
+							? 'Reply to Brimi'
+							: 'Ask Brimi anything'}
 					{containerOf}
 					onSpec={(patch) => (spec = { ...spec, ...patch })}
 					onCreated={(id) => {
@@ -320,12 +320,15 @@
 					onChanged={() => void loadSessions()}
 				>
 					{#snippet start(suggest)}
-						<AgentStart
+						<AgentStart {options} selected={spec.worksIn} onSuggest={suggest} />
+					{/snippet}
+					{#snippet draftWorksIn()}
+						<AgentWorksIn
 							{options}
 							selected={spec.worksIn}
-							onChange={(names) => (spec = { ...spec, worksIn: names })}
+							onChange={(names) => void changeWorksIn(names)}
 							onGrant={grant}
-							onSuggest={suggest}
+							inComposer
 						/>
 					{/snippet}
 				</NativeChat>

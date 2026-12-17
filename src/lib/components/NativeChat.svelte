@@ -18,6 +18,7 @@
 <script lang="ts">
 	import { onMount, tick, type Snippet } from 'svelte';
 	import { ArrowUp, Check, ShieldCheck, Square, Wrench, X } from 'lucide-svelte';
+	import brimiIcon from '$lib/assets/brimi.svg';
 	import RequestError from './RequestError.svelte';
 	import ChatMessage from './ChatMessage.svelte';
 	import AgentModelPicker from './AgentModelPicker.svelte';
@@ -51,6 +52,7 @@
 		inspecting?: boolean;
 		/** Shown instead of the transcript before the first send; gets a draft setter */
 		start?: Snippet<[(text: string) => void]>;
+		draftWorksIn?: Snippet;
 	}
 	let {
 		session,
@@ -62,7 +64,8 @@
 		onCreated,
 		onChanged,
 		inspecting = $bindable(false),
-		start
+		start,
+		draftWorksIn
 	}: Props = $props();
 
 	let messages = $state<Message[]>([]);
@@ -484,11 +487,14 @@
 </script>
 
 <div class="flex h-full min-h-0">
-	<div class="flex h-full min-h-0 min-w-0 flex-[3] flex-col">
-		<div bind:this={feed} onscroll={watchScroll} class="min-h-0 flex-1 overflow-y-auto">
-			{#if !session && start}
-				{@render start((text) => (draft = text))}
-			{:else}
+	<div class="flex h-full min-h-0 min-w-0 flex-[3] flex-col" class:overflow-y-auto={!session}>
+		<div
+			bind:this={feed}
+			onscroll={watchScroll}
+			class="min-h-0 flex-1 overflow-y-auto"
+			hidden={!session}
+		>
+			{#if session}
 				<div class="mx-auto max-w-3xl space-y-4 px-6 py-8">
 					{#each turns as message, index (message.id)}
 						<ChatMessage
@@ -570,8 +576,16 @@
 			{/if}
 		</div>
 
-		<div class="mx-auto w-full max-w-3xl px-6 pb-5">
-			<RequestError message={errorText} source="Agent" />
+		<div class="mx-auto w-full max-w-3xl px-6 {!session ? 'my-auto py-8' : 'pb-5'}">
+			{#if !session}
+				<div class="mb-6 text-center">
+					<h2 class="text-2xl font-semibold tracking-tight">What are we working on?</h2>
+					<p class="mt-2 text-sm opacity-80">
+						Chat with Brimi, or choose the containers he can work in.
+					</p>
+				</div>
+			{/if}
+			<RequestError message={errorText} source="Brimi" />
 			{#if ((openwork?.available && !openwork.connected) || openworkDone) && !openworkHidden}
 				<div class="mb-3">
 					<AgentOpenWork onDone={signedIn} onDismiss={() => (openworkHidden = true)} />
@@ -580,68 +594,82 @@
 			{#if asking}<p class="mb-2 text-sm text-[#b48ead]">
 					OpenCode waits for your answer above. Stop ends the turn.
 				</p>{/if}
-			<div
-				class="rounded-2xl border border-[#d8dee9] bg-white shadow-[0_1px_2px_#0001,0_8px_24px_#0001] transition-shadow focus-within:shadow-[0_1px_2px_#0002,0_10px_28px_#0002] dark:border-[#4c566a] dark:bg-[#3b4252]"
-			>
-				<textarea
-					bind:value={draft}
-					rows={Math.min(8, Math.max(2, draft.split('\n').length))}
-					{placeholder}
-					aria-label="Message to OpenCode"
-					class="block w-full resize-none border-0 bg-transparent px-4 pt-3 text-[15px] leading-6 shadow-none ring-0 outline-none placeholder:opacity-60 focus:ring-0 focus:outline-none focus-visible:outline-none"
-					onkeydown={(event) => {
-						if (event.key === 'Enter' && !event.shiftKey && !event.isComposing) {
-							event.preventDefault();
-							void send();
-						}
-					}}
-				></textarea>
-				<div class="flex h-11 items-center gap-1.5 px-2 pb-1">
-					<AgentModeSwitch {mode} disabled={working} onChange={(next) => void changeMode(next)} />
-					<AgentModelPicker
-						{models}
-						value={model}
-						loading={modelsLoading}
-						disabled={working}
-						{policy}
-						signIn={openwork?.available && !openwork.connected
-							? () => (openworkHidden = false)
-							: undefined}
-						onReload={() => void loadModels()}
-						onChange={(next) => void changeModel(next)}
+			<div class="mt-14">
+				<div
+					data-brimi-composer
+					class="relative rounded-2xl border border-[#d8dee9] bg-white shadow-[0_1px_2px_#0001,0_8px_24px_#0001] transition-shadow focus-within:shadow-[0_1px_2px_#0002,0_10px_28px_#0002] dark:border-[#4c566a] dark:bg-[#3b4252]"
+				>
+					<img
+						src={brimiIcon}
+						alt=""
+						width="50"
+						height="42"
+						data-brimi-perch
+						class="pointer-events-none absolute bottom-full left-6"
+						class:brimi-working={busy}
 					/>
-					<button
-						type="button"
-						class="flex h-8 shrink-0 items-center gap-1.5 rounded-lg px-2 text-sm hover:bg-[#88c0d0]/15 {inspecting
-							? 'bg-[#88c0d0]/15'
-							: ''}"
-						aria-label="Tools in this session: {toolCount} of 3 on"
-						title="Tools in this session"
-						aria-pressed={inspecting}
-						onclick={() => (inspecting = !inspecting)}><Wrench size={14} />{toolCount}</button
-					>
-					<div class="flex-1"></div>
-					{#if !busy}<span class="hidden text-xs opacity-60 md:inline"
-							>Enter sends · Shift+Enter adds a line</span
-						>{/if}
-					{#if busy}
-						<button
-							type="button"
-							class="flex h-8 shrink-0 items-center gap-1.5 rounded-full bg-[#d8dee9] px-3 text-sm font-medium active:scale-95 dark:bg-[#4c566a]"
+					<textarea
+						bind:value={draft}
+						rows={Math.min(8, Math.max(2, draft.split('\n').length))}
+						{placeholder}
+						aria-label="Message to Brimi"
+						class="block w-full resize-none border-0 bg-transparent px-4 pt-3 text-[15px] leading-6 shadow-none ring-0 outline-none placeholder:opacity-60 focus:ring-0 focus:outline-none focus-visible:outline-none"
+						onkeydown={(event) => {
+							if (event.key === 'Enter' && !event.shiftKey && !event.isComposing) {
+								event.preventDefault();
+								void send();
+							}
+						}}
+					></textarea>
+					<div class="flex min-h-11 flex-wrap items-center gap-1.5 px-2 pb-1">
+						<AgentModeSwitch {mode} disabled={working} onChange={(next) => void changeMode(next)} />
+						<AgentModelPicker
+							{models}
+							value={model}
+							loading={modelsLoading}
 							disabled={working}
-							onclick={stop}><Square size={13} />Stop</button
-						>
-					{:else}
+							{policy}
+							signIn={openwork?.available && !openwork.connected
+								? () => (openworkHidden = false)
+								: undefined}
+							onReload={() => void loadModels()}
+							onChange={(next) => void changeModel(next)}
+						/>
 						<button
 							type="button"
-							class="grid size-8 shrink-0 place-items-center rounded-full bg-[#88c0d0] text-[#2e3440] transition hover:brightness-105 active:scale-95 disabled:opacity-30"
-							aria-label="Send"
-							disabled={!draft.trim() || working}
-							onclick={() => send()}><ArrowUp size={16} /></button
+							class="flex h-8 shrink-0 items-center gap-1.5 rounded-lg px-2 text-sm hover:bg-[#88c0d0]/15 {inspecting
+								? 'bg-[#88c0d0]/15'
+								: ''}"
+							aria-label="Tools in this session: {toolCount} of 3 on"
+							title="Tools in this session"
+							aria-pressed={inspecting}
+							onclick={() => (inspecting = !inspecting)}><Wrench size={14} />{toolCount}</button
 						>
-					{/if}
+						{#if !session && draftWorksIn}{@render draftWorksIn()}{/if}
+						<div class="flex-1"></div>
+						{#if !busy}<span class="hidden text-xs opacity-60 md:inline"
+								>Enter sends · Shift+Enter adds a line</span
+							>{/if}
+						{#if busy}
+							<button
+								type="button"
+								class="flex h-8 shrink-0 items-center gap-1.5 rounded-full bg-[#d8dee9] px-3 text-sm font-medium active:scale-95 dark:bg-[#4c566a]"
+								disabled={working}
+								onclick={stop}><Square size={13} />Stop</button
+							>
+						{:else}
+							<button
+								type="button"
+								class="grid size-8 shrink-0 place-items-center rounded-full bg-[#88c0d0] text-[#2e3440] transition hover:brightness-105 active:scale-95 disabled:opacity-30"
+								aria-label="Send"
+								disabled={!draft.trim() || working}
+								onclick={() => send()}><ArrowUp size={16} /></button
+							>
+						{/if}
+					</div>
 				</div>
 			</div>
+			{#if !session && start}{@render start((text) => (draft = text))}{/if}
 		</div>
 	</div>
 	{#if session && artifact}
@@ -672,6 +700,23 @@
 </div>
 
 <style>
+	@media (prefers-reduced-motion: no-preference) {
+		.brimi-working {
+			animation: brimi-hop 650ms ease-out;
+		}
+	}
+	@keyframes brimi-hop {
+		30% {
+			transform: translateY(-8px);
+		}
+		65% {
+			transform: translateY(0);
+		}
+		80% {
+			transform: translateY(-2px);
+		}
+	}
+
 	.agent-live {
 		animation: agent-breathe 3.2s ease-in-out infinite;
 	}
