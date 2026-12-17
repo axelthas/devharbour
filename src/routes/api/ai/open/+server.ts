@@ -24,7 +24,7 @@ export const POST: RequestHandler = async ({ request }) => {
 	if (
 		!body ||
 		!validAiId(body.launch) ||
-		(body.tool !== 'opencode' && body.tool !== 'openchamber') ||
+		body.tool !== 'opencode' ||
 		(body.session === undefined &&
 			(typeof body.path !== 'string' || body.path.length > 4096 || body.path.includes('\0'))) ||
 		(body.session !== undefined &&

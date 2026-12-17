@@ -88,7 +88,6 @@ async function main() {
 			DASHBOARD_PASSWORD: password,
 			DEVHARBOUR_CONFIG: configPath,
 			WORKSPACE_ROOT: dir,
-			AI_ENABLED: '0',
 			BRAIN_MCP_ENABLED: '0'
 		},
 		stdio: ['ignore', 'pipe', 'pipe']

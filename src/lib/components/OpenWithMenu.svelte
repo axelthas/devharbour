@@ -87,7 +87,7 @@
 							page.url.hostname
 						).primary
 					)
-			: aiDisabled
+			: true
 	);
 	const where = $derived(inContainer ? 'in container' : 'host');
 	// Editor in DevHarbour: code-server in the running container, or the workspace editor on the folder.
@@ -110,7 +110,7 @@
 	}
 
 	/** Keep selection synchronous so browser popup rules allow AI service windows. */
-	function openAi(close: () => void, tool: 'opencode' | 'openchamber') {
+	function openAi(close: () => void, tool: 'opencode') {
 		close();
 		const query = new URLSearchParams({ path, tool, launch: generateId() });
 		window.open(resolve(`/ai?${query}`), '_blank', 'noopener,noreferrer');
@@ -144,14 +144,10 @@
 		);
 	}
 
-	/** Open the container's OpenChamber service, or OpenChamber for the host folder. */
+	/** Open the service supplied by the container. */
 	function openChamber(close: () => void, event: MouseEvent) {
 		if (event.type === 'auxclick' && event.button !== 1) return;
-		if (!container || !inContainer) {
-			openAi(close, 'openchamber');
-			return;
-		}
-		if (!servesOpenChamber) return;
+		if (!container || !inContainer || !servesOpenChamber) return;
 		close();
 		if (servicePorts && serviceAccess) {
 			const routes = serviceActions(
@@ -241,21 +237,27 @@
 			<TerminalSquare size={15} class="text-[#b48ead]" /><span class="menu-text">OpenCode TUI</span>
 			{#if container}<span class="menu-hint" aria-hidden="true">{tuiHint}</span>{/if}
 		</button>
-		<button
-			role="menuitem"
-			tabindex="-1"
-			type="button"
-			disabled={chamberDisabled}
-			title={inContainer && !servesOpenChamber
-				? 'Unavailable: this container does not publish OpenChamber'
-				: undefined}
-			onclick={(event) => openChamber(close, event)}
-			onauxclick={(event) => openChamber(close, event)}
-		>
-			<PanelsTopLeft size={15} class="text-[#8fbcbb]" /><span class="menu-text">OpenChamber</span>
-			{#if container}<span class="menu-hint" aria-hidden="true"
-					>{inContainer ? (servesOpenChamber ? `:${OPENCHAMBER_PORT}` : 'not served') : where}</span
-				>{/if}
-		</button>
+		{#if inContainer}
+			<button
+				role="menuitem"
+				tabindex="-1"
+				type="button"
+				disabled={chamberDisabled}
+				title={inContainer && !servesOpenChamber
+					? 'Unavailable: this container does not publish OpenChamber'
+					: undefined}
+				onclick={(event) => openChamber(close, event)}
+				onauxclick={(event) => openChamber(close, event)}
+			>
+				<PanelsTopLeft size={15} class="text-[#8fbcbb]" /><span class="menu-text">OpenChamber</span>
+				{#if container}<span class="menu-hint" aria-hidden="true"
+						>{inContainer
+							? servesOpenChamber
+								? `:${OPENCHAMBER_PORT}`
+								: 'not served'
+							: where}</span
+					>{/if}
+			</button>
+		{/if}
 	{/snippet}
 </RowMenu>

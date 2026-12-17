@@ -30,13 +30,11 @@ prepare_state() {
     export XDG_CONFIG_HOME=/dashboard-ai/config
     export XDG_CACHE_HOME=/dashboard-ai/cache
     export OPENCODE_DB=/dashboard-ai/data/opencode/opencode.db
-    export OPENCHAMBER_DATA_DIR=/dashboard-ai/openchamber
-    mkdir -p "$XDG_DATA_HOME" "$XDG_STATE_HOME" "$XDG_CONFIG_HOME" "$XDG_CACHE_HOME" "$OPENCHAMBER_DATA_DIR"
+    mkdir -p "$XDG_DATA_HOME" "$XDG_STATE_HOME" "$XDG_CONFIG_HOME" "$XDG_CACHE_HOME"
     link_home /dashboard-ai/home "$HOME/.opencode"
     link_home /dashboard-ai/data/opencode "$HOME/.local/share/opencode"
     link_home /dashboard-ai/state/opencode "$HOME/.local/state/opencode"
     link_home /dashboard-ai/config/opencode "$HOME/.config/opencode"
-    link_home /dashboard-ai/config/openchamber "$HOME/.config/openchamber"
     mkdir -p "$HOME/.opencode/bin"
     if [[ ! -e "$HOME/.opencode/bin/opencode" ]]; then
         cp /opt/dashboard-ai/opencode "$HOME/.opencode/bin/opencode"

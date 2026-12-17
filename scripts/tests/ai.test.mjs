@@ -8,11 +8,6 @@ import { pathToFileURL } from 'node:url';
 import { spawn, spawnSync } from 'node:child_process';
 import { aiDirectory } from '../../src/lib/server/aiPaths.ts';
 import { validAiId } from '../../src/lib/server/aiSessions.ts';
-import {
-	dashboardDraftDirectory,
-	initializeDashboardDraft
-} from '../../integrations/openchamber/dashboard-launch.ts';
-import { patchSource } from '../patch-openchamber.mjs';
 
 /** Allocate an isolated filesystem fixture and clean it even after assertion failures. */
 async function temporary(work) {
@@ -49,47 +44,6 @@ test('window identities are bounded and cannot contain paths or shell syntax', (
 	assert.equal(validAiId('window_1-test'), true);
 	for (const value of ['', '../window', 'a'.repeat(49), 'window; touch nope', null])
 		assert.equal(validAiId(value), false);
-});
-
-test('OpenChamber starts a route-scoped unsent draft and decodes folder paths only once', () => {
-	const path = '/workspace/space here/percent%2F/Ísland ';
-	const params = new URLSearchParams({ directory: path, new: '1' });
-	const calls = [];
-	assert.equal(dashboardDraftDirectory(params), path);
-	assert.equal(
-		initializeDashboardDraft(params, (options) => calls.push(options)),
-		true
-	);
-	assert.deepEqual(calls, [
-		{
-			automatic: true,
-			target: 'project',
-			directoryOverride: path,
-			preserveDirectoryOverride: true,
-			routeScoped: true
-		}
-	]);
-	for (const query of [
-		'directory=%2Fworkspace',
-		'new=1',
-		'new=1&directory=relative',
-		'new=1&directory=%2Fbad%00path'
-	]) {
-		assert.equal(
-			initializeDashboardDraft(new URLSearchParams(query), () =>
-				assert.fail('Invalid launch initialized a draft')
-			),
-			false
-		);
-	}
-});
-
-test('OpenChamber source integration refuses unreviewed upstream files', () => {
-	assert.throws(
-		() => patchSource('packages/ui/src/App.tsx', 'changed upstream code'),
-		/Unsupported/
-	);
-	assert.throws(() => patchSource('../unexpected.ts', ''), /Unsupported/);
 });
 
 test('AI state retains chats, artifacts, settings, auth and the installed binary across home recreation', async () => {
@@ -234,7 +188,7 @@ test('the OpenWork plugin is added once to inherited OpenCode plugins', async ()
 	assert.throws(() => inlineConfig('[1]'));
 });
 
-test('runtime has one server, shared credentials, attach-only PTYs and failure without replacement', async () => {
+test('OpenCode starts without an enable flag and serves both Brimi and attach-only PTYs', async () => {
 	await temporary(async (root) => {
 		const mock = join(root, 'boundaries.mjs');
 		await writeFile(
@@ -257,7 +211,7 @@ test('runtime has one server, shared credentials, attach-only PTYs and failure w
 		const boundary = pathToFileURL(mock).href;
 		for (const name of ['node:child_process', './terminalProcesses.js', './terminal.js'])
 			source = source.replaceAll(`'${name}'`, JSON.stringify(boundary));
-		for (const name of ['aiPaths', 'aiSessions', 'agentSessions', 'aiConfig', 'frameAncestors'])
+		for (const name of ['aiPaths', 'aiSessions', 'agentSessions', 'aiConfig'])
 			source = source.replaceAll(
 				`'./${name}.js'`,
 				JSON.stringify(new URL(`../../src/lib/server/${name}.ts`, import.meta.url).href)
@@ -271,22 +225,17 @@ test('runtime has one server, shared credentials, attach-only PTYs and failure w
 		const runtime = await import(pathToFileURL(file).href);
 		const { calls } = await import(boundary);
 		const previous = {
-			enabled: process.env.AI_ENABLED,
 			workspace: process.env.WORKSPACE_ROOT,
 			codePassword: process.env.OPENCODE_PASSWORD,
-			chamberPassword: process.env.OPENCHAMBER_UI_PASSWORD,
 			inline: process.env.OPENCODE_CONFIG_CONTENT,
 			fetch: globalThis.fetch
 		};
-		process.env.AI_ENABLED = '1';
 		process.env.OPENCODE_CONFIG_CONTENT = JSON.stringify({
 			model: 'fixture/model',
 			mcp: { servers: { other: { type: 'remote', url: 'https://example.test' } } }
 		});
 		process.env.WORKSPACE_ROOT = root;
 		process.env.OPENCODE_PASSWORD = 'fixture-operator-password';
-		process.env.OPENCHAMBER_UI_PASSWORD = 'fixture-legacy-password';
-		await writeFile(join(root, 'ui-password'), 'fixture-previous-password');
 		const requests = [];
 		globalThis.fetch = async (url, options) => {
 			requests.push({ url, options });
@@ -302,8 +251,8 @@ test('runtime has one server, shared credentials, attach-only PTYs and failure w
 			while (runtime.aiStatus().state === 'starting' && Date.now() < deadline)
 				await new Promise((resolve) => setTimeout(resolve, 10));
 			assert.equal(runtime.aiStatus().state, 'ready');
-			assert.equal(calls.spawns.length, 2);
-			const [code, chamber] = calls.spawns;
+			assert.equal(calls.spawns.length, 1);
+			const [code] = calls.spawns;
 			const configured = JSON.parse(code.options.env.OPENCODE_CONFIG_CONTENT);
 			assert.equal(configured.model.startsWith('ipr_01m3kstvvge1386ex2pwbtcxtg/'), true);
 			assert.equal(code.options.env.OPENCODE_DISABLE_FREE_MODELS, '1');
@@ -318,35 +267,34 @@ test('runtime has one server, shared credentials, attach-only PTYs and failure w
 			assert.ok(match);
 			assert.equal(await readFile(match[1], 'utf8'), localToken);
 			assert.equal((await stat(match[1])).mode & 0o777, 0o600);
-			assert.ok(!JSON.stringify(chamber.options.env).includes(localToken));
 
 			assert.equal(code.args[0], 'serve');
 			assert.ok(!code.args.includes('--service'));
-			assert.equal(chamber.options.env.OPENCODE_HOST, `http://127.0.0.1:${code.args.at(-1)}`);
-			assert.equal(chamber.options.env.OPENCODE_SKIP_START, 'true');
-			assert.equal(
-				code.options.env.OPENCODE_PASSWORD,
-				chamber.options.env.OPENCODE_SERVER_PASSWORD
-			);
+			assert.equal(code.options.env.OPENCODE_PASSWORD, code.options.env.OPENCODE_SERVER_PASSWORD);
 			assert.equal(code.options.env.DASHBOARD_PASSWORD, undefined);
-			assert.equal(chamber.options.env.OPENCHAMBER_UI_PASSWORD, 'fixture-operator-password');
-			assert.equal(await readFile(join(root, 'ui-password'), 'utf8'), 'fixture-operator-password');
 			assert.notEqual(code.options.env.OPENCODE_PASSWORD, 'fixture-operator-password');
+			await mkdir(join(root, 'other'));
 			const request = { launch: 'runtime-window', path: root, tool: 'opencode' };
 			assert.deepEqual(await runtime.openAi(request), await runtime.openAi(request));
 			assert.equal(calls.terminals.length, 1);
 			assert.deepEqual(calls.terminals[0].options.executable.args, [root]);
 			assert.equal(calls.terminals[0].cwd, root);
 			assert.equal(calls.terminals[0].command, undefined);
-			assert.deepEqual(
-				await runtime.openAi({ ...request, launch: 'chamber-window', tool: 'openchamber' }),
-				{ path: root }
+			await assert.rejects(
+				runtime.openAi({ ...request, path: join(root, 'other') }),
+				/already used/
 			);
-			await assert.rejects(runtime.openAi({ ...request, tool: 'openchamber' }), /already used/);
 			await assert.rejects(readFile(join(root, 'windows/runtime-window.json')), { code: 'ENOENT' });
 			assert.equal(
 				requests.some((request) => request.url.includes('/api/session')),
 				false
+			);
+			const chat = await runtime.fetchAiChat('/api/session');
+			assert.equal(chat.ok, true);
+			assert.equal(String(requests.at(-1).url), `http://127.0.0.1:${code.args.at(-1)}/api/session`);
+			assert.equal(
+				requests.at(-1).options.headers.get('Authorization'),
+				`Basic ${Buffer.from(`opencode:${code.options.env.OPENCODE_PASSWORD}`).toString('base64')}`
 			);
 			await assert.rejects(
 				runtime.waitForAi(
@@ -360,7 +308,7 @@ test('runtime has one server, shared credentials, attach-only PTYs and failure w
 			code.child.emit('exit', 1);
 			await new Promise((resolve) => setTimeout(resolve, 10));
 			await assert.rejects(runtime.openAi({ ...request, launch: 'after-failure' }), /not ready/);
-			assert.equal(calls.spawns.length, 2);
+			assert.equal(calls.spawns.length, 1);
 			await handle.close();
 			await assert.rejects(readFile(match[1], 'utf8'), { code: 'ENOENT' });
 		} finally {
@@ -369,14 +317,10 @@ test('runtime has one server, shared credentials, attach-only PTYs and failure w
 			globalThis.fetch = previous.fetch;
 			if (previous.inline === undefined) delete process.env.OPENCODE_CONFIG_CONTENT;
 			else process.env.OPENCODE_CONFIG_CONTENT = previous.inline;
-			if (previous.enabled === undefined) delete process.env.AI_ENABLED;
-			else process.env.AI_ENABLED = previous.enabled;
 			if (previous.workspace === undefined) delete process.env.WORKSPACE_ROOT;
 			else process.env.WORKSPACE_ROOT = previous.workspace;
 			if (previous.codePassword === undefined) delete process.env.OPENCODE_PASSWORD;
 			else process.env.OPENCODE_PASSWORD = previous.codePassword;
-			if (previous.chamberPassword === undefined) delete process.env.OPENCHAMBER_UI_PASSWORD;
-			else process.env.OPENCHAMBER_UI_PASSWORD = previous.chamberPassword;
 		}
 	});
 });

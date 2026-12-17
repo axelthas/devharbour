@@ -104,7 +104,15 @@ configuration file. Do not pass options on the command line.
   DevHarbour. The control then appears on running containers and in **Open with**.
   Editor traffic passes Microsoft dev tunnels, and you sign in with GitHub.
 
-### OpenChamber in a devcontainer
+### AI and optional devcontainer services
+
+DevHarbour starts OpenCode for Brimi and the OpenCode TUI. The launcher mounts
+the persistent AI state volume at `/dashboard-ai`. Mount a dedicated named volume
+at that path if you start the image directly. DevHarbour does not install or
+start OpenChamber.
+
+If you install OpenChamber separately in a devcontainer, use the following
+configuration to allow DevHarbour to display it in a frame.
 
 OpenChamber refuses a frame unless `OPENCHAMBER_FRAME_ANCESTORS` names the page
 that frames it. DevHarbour sets `DDASH_OPENCHAMBER_FRAME_ANCESTORS` in its own

@@ -257,7 +257,6 @@ test('launcher rejects missing opt-ins, invalid ports and overlapping listener/s
 		['--brain-port', '0'],
 		['--brain-port', '65536'],
 		['--brain-port', '3000'],
-		['--brain-port', '3002'],
 		['--brain-token-file', 'relative'],
 		['--brain-funnel', ...tail, '--brain-funnel-port', '9443'],
 		['--brain-funnel', ...tail, '--brain-funnel-port', '443'],
@@ -317,8 +316,7 @@ test('runtime requires explicit Funnel and rejects unsupported public ports and 
 		{ BRAIN_MCP_FUNNEL_PORT: '443' },
 		{ BRAIN_MCP_FUNNEL_PORT: '8443' },
 		{ ORIGIN: 'https://other.example' },
-		{ PORT: '10000' },
-		{ AI_PUBLIC_PORT: '10000' }
+		{ PORT: '10000' }
 	])
 		assert.throws(() => brain.startup.brainFunnelSettings({ ...env, ...override }, local));
 	assert.throws(() => brain.startup.brainFunnelSettings(env, null));

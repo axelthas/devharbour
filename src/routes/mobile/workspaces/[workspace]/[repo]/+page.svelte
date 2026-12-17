@@ -213,8 +213,8 @@
 		terminal(repo.name, command, repo.path);
 	}
 
-	/** OpenCode or OpenChamber for the host folder, through the AI launcher. */
-	function openAi(tool: 'opencode' | 'openchamber') {
+	/** Open OpenCode for the host folder through the AI launcher. */
+	function openAi(tool: 'opencode') {
 		if (!repo) return;
 		sheet = null;
 		const query = new URLSearchParams({ path: repo.path, tool, launch: generateId() });
@@ -247,7 +247,6 @@
 			});
 			return;
 		}
-		openAi('openchamber');
 	}
 
 	async function copyVscode() {
@@ -551,10 +550,12 @@
 			<MRow title="OpenCode TUI" tone="bg-m-brain/15 text-m-brain" onclick={openOpenCode} chevron>
 				{#snippet icon()}<Bot size={18} />{/snippet}
 			</MRow>
-			<MRow title="OpenChamber" tone="bg-m-frost/15 text-m-frost" onclick={openChamber}>
-				{#snippet icon()}<Globe size={18} />{/snippet}
-				{#snippet trailing()}<ArrowUpRight size={18} class="shrink-0 text-m-dim" />{/snippet}
-			</MRow>
+			{#if running && container?.ports['3000']}
+				<MRow title="OpenChamber" tone="bg-m-frost/15 text-m-frost" onclick={openChamber}>
+					{#snippet icon()}<Globe size={18} />{/snippet}
+					{#snippet trailing()}<ArrowUpRight size={18} class="shrink-0 text-m-dim" />{/snippet}
+				</MRow>
+			{/if}
 			<MRow
 				title="Copy VS Code link"
 				subtitle="Open it on your computer"

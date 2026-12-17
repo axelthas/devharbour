@@ -28,7 +28,7 @@ import {
 import { publishFrameAncestors } from './lib/server/frameAncestors.js';
 import { dashboardRoute, startDashboardServe } from './lib/server/tailscaleDashboard.js';
 import { installShutdown } from './lib/server/shutdown.js';
-import { startAi, inspectAi } from './lib/server/aiRuntime.js';
+import { startAi } from './lib/server/aiRuntime.js';
 import {
 	closeEditorBridges,
 	EDITOR_SERVICE_PORT,
@@ -123,7 +123,7 @@ const tailscaleRuntime =
 				client: tailscaleClient,
 				allocate: allocateServePort,
 				inspect: (id) => {
-					const local = inspectArtifactBridge(id) ?? inspectEditor(id) ?? inspectAi(id);
+					const local = inspectArtifactBridge(id) ?? inspectEditor(id);
 					return local ? Promise.resolve(local) : docker.getContainer(id).inspect();
 				},
 				authenticated: isCookieHeaderAuthenticated,
@@ -211,10 +211,8 @@ async function closeResources() {
 	}
 }
 try {
-	if (process.env.AI_ENABLED === '1') {
-		localAiMcp = await startLocalAiMcp(!brain, handleArtifactMcp);
-		ai = startAi(localAiMcp);
-	}
+	localAiMcp = await startLocalAiMcp(!brain, handleArtifactMcp);
+	ai = startAi(localAiMcp);
 	if (brain && brainServer) {
 		await new Promise<void>((resolve, reject) => {
 			brainServer.once('error', reject);

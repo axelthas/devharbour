@@ -35,7 +35,7 @@ LOCAL_PATHS = {'password-file', 'source-checkout'}
 HOST_PATHS = {'workspace', 'socket', 'host-home', 'ssh-agent-socket', 'ssh-known-hosts', 'tailscale-socket', 'brain-token-file'}
 # The SSH agent is optional: DevHarbour starts without it, and Git over SSH is then unavailable.
 REQUIRED = {'host-user', 'host-uid', 'host-gid', 'host-home', 'password-file'}
-DEFAULTS = {'socket': '/var/run/docker.sock', 'port': 3000, 'ai-port': 3002,
+DEFAULTS = {'socket': '/var/run/docker.sock', 'port': 3000,
             'bind-address': '127.0.0.1', 'image': 'ghcr.io/axelthas/devharbour:latest'}
 DEFAULT_WORKSPACE_NAME = 'devharbour-workspaces'
 IMAGE_REPOSITORY = DEFAULTS['image'].rsplit(':', 1)[0]
@@ -426,6 +426,8 @@ def mode_defaults(settings):
 def normalized(config, directory):
     """Resolve defaults and paths while retaining explicit host/client boundaries."""
     settings = {**DEFAULTS, **config['settings']}
+    # Keep the saved key readable for upgrades but never pass it to the launcher.
+    settings.pop('ai-port', None)
     implied_brain = 'brain-port' in settings or 'brain-token-file' in settings or settings.get('brain-funnel')
     if implied_brain and settings.get('brain') is False:
         raise CliError('brain=false conflicts with Brain enablement options; use --clear brain to disable all Brain settings')

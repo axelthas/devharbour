@@ -8,7 +8,7 @@ export const load: PageServerLoad = async ({ url }) => {
 	const tool = url.searchParams.get('tool');
 	const launch = url.searchParams.get('launch');
 	if (tool === null && launch === null) redirect(303, '/');
-	if ((tool !== 'opencode' && tool !== 'openchamber') || !validAiId(launch))
+	if (tool !== 'opencode' || !validAiId(launch))
 		error(400, 'Open a new AI window from the dashboard.');
 	const root = process.env.WORKSPACE_ROOT ?? '/workspaces';
 	try {

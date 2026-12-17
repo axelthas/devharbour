@@ -107,13 +107,7 @@ test('invalid types, unknown fields and invalid port combinations preserve confi
 	const f = fixture(t);
 	const before = read(f);
 	const bytes = readFileSync(f.path, 'utf8');
-	for (const settings of [
-		{ port: '3000' },
-		{ surprise: 'value' },
-		{ port: 3002 },
-		{ port: 0 },
-		{ port: true }
-	]) {
+	for (const settings of [{ port: '3000' }, { surprise: 'value' }, { port: 0 }, { port: true }]) {
 		const config = structuredClone(f.config);
 		Object.assign(config.settings, settings);
 		assert.equal(request(f, { operation: 'save', revision: before.revision, config }).ok, false);
@@ -336,15 +330,18 @@ test('first start without one trusted agent starts without an agent', () => {
   assert q.quickstart(d,config,args)
  assert 'ssh-agent-socket' not in config['settings']`);
 });
-test('first start moves to the next free ports and keeps a saved port', () => {
+test('first start moves to the next free web port and ignores a legacy AI port', () => {
 	python(`busy={3000,3001,3002}
 config=fresh(); args=d.parser().parse_args([])
 with patch.object(Path,'exists',exists),patch.object(d,'discover_host_agents',return_value=([],None)),patch.object(q,'port_is_free',side_effect=lambda port,host='127.0.0.1': port not in busy):
  q.quickstart(d,config,args)
- assert config['settings']['port']==3003 and config['settings']['ai-port']==3004, config['settings']
+ assert config['settings']['port']==3003 and 'ai-port' not in config['settings'], config['settings']
  saved=fresh(); saved['settings']['port']=3000
  q.quickstart(d,saved,d.parser().parse_args([]))
  assert saved['settings']['port']==3000
+ saved['settings']['ai-port']=3002
+ d.validate_types(saved['settings'])
+ assert 'ai-port' not in d.normalized(saved, Path('/tmp'))
  try: q.free_port(3000,span=3)
  except RuntimeError: pass
  else: raise AssertionError('no free port was accepted')

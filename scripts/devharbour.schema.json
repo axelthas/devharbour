@@ -31,13 +31,14 @@
 			"properties": {
 				"ai-port": {
 					"type": "integer",
-					"title": "OpenChamber web port",
-					"description": "The host port of the OpenChamber AI web interface. Tailscale mode uses a dynamic local port instead.",
+					"title": "Retired AI web port",
 					"x-section": "ai",
 					"x-apply": "recreate",
+					"x-web-editable": false,
+					"description": "Legacy port accepted from saved configurations but no longer used.",
+					"deprecated": true,
 					"minimum": 1,
-					"maximum": 65535,
-					"default": 3002
+					"maximum": 65535
 				},
 				"ai-state-volume": {
 					"type": "string",

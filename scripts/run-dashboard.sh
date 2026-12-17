@@ -32,7 +32,6 @@ Other options:
   --workspace PATH         Workspace bind (same source and target).
   --socket PATH            Docker socket (default /var/run/docker.sock).
   --port N                 Host port (default 3000 registry, 3001 build).
-  --ai-port N              OpenChamber host port (default 3002); UI password required.
   --ai-state-volume NAME   Reuse AI state after stopping its previous dashboard.
                            Defaults: devharbour_ai registry, <name>-ai build.
   --bind-address ADDR      Registry only (default 127.0.0.1).
@@ -93,7 +92,7 @@ parse_arguments() {
   MANAGED_DATA_VOLUME='' MANAGED_HISTORY_VOLUME='' RESTART_POLICY=''
   MODE=registry SHOW_HELP=0
   WORKSPACE='' SOCKET='' PORT='' BIND_ADDRESS='' ORIGIN=''
-  AI_PORT='' AI_STATE_VOLUME=''
+  AI_STATE_VOLUME=''
   BRAIN=0 BRAIN_TOKEN_FILE='' BRAIN_PORT='' BRAIN_FUNNEL=0 BRAIN_FUNNEL_PORT=''
   PASSWORD='' PASSWORD_FILE='' HOST_USER='' HOST_UID='' HOST_GID='' HOST_HOME=''
   HOST_NAME='' SSH_AGENT_SOCKET=''
@@ -107,7 +106,7 @@ parse_arguments() {
   while (( $# )); do
     case "$1" in
       --help|-h) SHOW_HELP=1; return ;;
-      --managed-config|--managed-name|--managed-owner|--managed-fingerprint|--managed-data-volume|--managed-history-volume|--restart-policy|--workspace|--socket|--port|--ai-port|--ai-state-volume|--bind-address|--origin|--password|--password-file|--env-file|--host-user|--host-uid|--host-gid|--host-home|--host-name|--ssh-agent-socket|--gateway-host|--gateway-ports|--vscode-ssh-host|--image|--platform|--name|--health-timeout|--tailscale-socket|--tailscale-ports|--tailscale-gateway-port|--brain-token-file|--brain-port|--brain-funnel-port|--ssh-known-hosts)
+      --managed-config|--managed-name|--managed-owner|--managed-fingerprint|--managed-data-volume|--managed-history-volume|--restart-policy|--workspace|--socket|--port|--ai-state-volume|--bind-address|--origin|--password|--password-file|--env-file|--host-user|--host-uid|--host-gid|--host-home|--host-name|--ssh-agent-socket|--gateway-host|--gateway-ports|--vscode-ssh-host|--image|--platform|--name|--health-timeout|--tailscale-socket|--tailscale-ports|--tailscale-gateway-port|--brain-token-file|--brain-port|--brain-funnel-port|--ssh-known-hosts)
         [[ $# -ge 2 && -n "$2" ]] || fail "$1 requires a value"
         case "$1" in
           --managed-config) MANAGED_CONFIG=$2 ;;
@@ -120,7 +119,6 @@ parse_arguments() {
           --workspace) WORKSPACE=$2 ;;
           --socket) SOCKET=$2 ;;
           --port) PORT=$2 ;;
-          --ai-port) AI_PORT=$2 ;;
           --ai-state-volume) AI_STATE_VOLUME=$2 ;;
           --bind-address) BIND_ADDRESS=$2 ;;
           --origin) ORIGIN=$2 ;;
@@ -314,10 +312,6 @@ validate_options() {
   [[ "$PORT" =~ ^[0-9]{1,5}$ ]] || fail '--port must be from 1 to 65535'
   PORT=$((10#$PORT))
   (( PORT >= 1 && PORT <= 65535 )) || fail '--port must be from 1 to 65535'
-  AI_PORT="${AI_PORT:-3002}"
-  [[ "$AI_PORT" =~ ^[0-9]{1,5}$ ]] || fail 'Invalid --ai-port'
-  AI_PORT=$((10#$AI_PORT))
-  (( AI_PORT >= 1 && AI_PORT <= 65535 && AI_PORT != PORT )) || fail '--ai-port must be valid and differ from --port'
   [[ -z "$AI_STATE_VOLUME" || "$AI_STATE_VOLUME" =~ ^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,127}$ ]] || fail '--ai-state-volume must be a named volume'
   [[ -z "$BIND_ADDRESS" ]] || [[ "$BIND_ADDRESS" =~ ^[]0-9A-Za-z.:_[-]{1,64}$ ]] || fail 'Invalid --bind-address'
   [[ -z "$ORIGIN" ]] || valid_origin "$ORIGIN" || fail 'Invalid --origin'
@@ -382,9 +376,9 @@ validate_brain_options() {
   BRAIN_PORT="${BRAIN_PORT:-3100}"
   [[ "$BRAIN_PORT" =~ ^[0-9]{1,5}$ ]] || fail 'Invalid --brain-port'
   BRAIN_PORT=$((10#$BRAIN_PORT))
-  (( BRAIN_PORT >= 1 && BRAIN_PORT <= 65535 && BRAIN_PORT != PORT && BRAIN_PORT != AI_PORT &&
-     BRAIN_PORT != 3000 && BRAIN_PORT != 3002 )) ||
-    fail '--brain-port must be valid and differ from dashboard and AI ports'
+  (( BRAIN_PORT >= 1 && BRAIN_PORT <= 65535 && BRAIN_PORT != PORT &&
+     BRAIN_PORT != 3000 )) ||
+    fail '--brain-port must be valid and differ from the dashboard port'
   if [[ -n "$TAILSCALE_SOCKET" ]]; then
     (( BRAIN_PORT != TAILSCALE_GATEWAY_PORT && BRAIN_PORT != external &&
        (BRAIN_PORT < first || BRAIN_PORT > last) )) ||
@@ -394,7 +388,7 @@ validate_brain_options() {
     [[ -n "$TAILSCALE_SOCKET" ]] || fail '--brain-funnel requires --tailscale-socket and --origin'
     BRAIN_FUNNEL_PORT="${BRAIN_FUNNEL_PORT:-10000}"
     case "$BRAIN_FUNNEL_PORT" in 443|8443|10000) ;; *) fail 'Funnel port must be 443, 8443 or 10000' ;; esac
-    (( BRAIN_FUNNEL_PORT != PORT && BRAIN_FUNNEL_PORT != AI_PORT && BRAIN_FUNNEL_PORT != BRAIN_PORT &&
+    (( BRAIN_FUNNEL_PORT != PORT && BRAIN_FUNNEL_PORT != BRAIN_PORT &&
        BRAIN_FUNNEL_PORT != TAILSCALE_GATEWAY_PORT && BRAIN_FUNNEL_PORT != external &&
        (BRAIN_FUNNEL_PORT < first || BRAIN_FUNNEL_PORT > last) )) ||
       fail 'Brain Funnel port overlaps dashboard, MCP or service allocation'
@@ -462,7 +456,6 @@ prepare_arguments() {
     --env "LOCAL_ALLOW_WILDCARD_BINDINGS=$LOCAL_ALLOW_WILDCARD_BINDINGS"
     --env "TAILSCALE_ALLOW_WILDCARD_BINDINGS=$TAILSCALE_ALLOW_WILDCARD_BINDINGS"
     --env "WORKSPACE_ROOT=$WORKSPACE" --env "HOST_HOSTNAME=$HOST_NAME"
-    --env AI_ENABLED=1 --env "AI_PUBLIC_PORT=$AI_PORT"
     --mount "type=volume,source=$AI_STATE_VOLUME,target=/dashboard-ai"
     --mount "type=bind,source=$WORKSPACE,target=$WORKSPACE"
     --mount "type=bind,source=$SOCKET,target=/var/run/docker.sock")
@@ -492,8 +485,8 @@ prepare_arguments() {
   elif [[ "$LOCAL_SERVICE_DOCK" == 1 ]]; then
     ARGS+=(--network host --env "PORT=$PORT")
     PUBLICATION=()
-  elif [[ "$MODE" == build ]]; then PUBLICATION=(--publish "127.0.0.1:$PORT:3000" --publish "127.0.0.1:$AI_PORT:3002")
-  else PUBLICATION=(--publish "$BIND_ADDRESS:$PORT:3000" --publish "$BIND_ADDRESS:$AI_PORT:3002")
+  elif [[ "$MODE" == build ]]; then PUBLICATION=(--publish "127.0.0.1:$PORT:3000")
+  else PUBLICATION=(--publish "$BIND_ADDRESS:$PORT:3000")
   fi
   if [[ "$BRAIN" == 1 ]]; then
     # Explicit flags win over old env-file settings, including PUBLIC_URL and token values.
@@ -537,7 +530,6 @@ print_plan() {
   printf 'Operator: %s (%s:%s), home %s\n' "$HOST_USER" "$HOST_UID" "$HOST_GID" "$HOST_HOME"
   printf 'dev-bootstrap: %s (1=enabled, 0=disabled)\n' "$BOOTSTRAP"
   printf 'Retained AI volume: %s (reuse with --ai-state-volume after stopping its old instance)\n' "$AI_STATE_VOLUME"
-  echo 'OpenChamber password: docker exec <container> cat /dashboard-ai/ui-password'
   echo 'All bind sources must exist on the Docker host. Private SSH keys are not mounted.'
   echo 'SSH agent access permits authentication while connected, even through a read-only socket bind.'
   if [[ "$BRAIN" == 1 ]]; then

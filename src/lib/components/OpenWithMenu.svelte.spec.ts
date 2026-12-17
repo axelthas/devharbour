@@ -40,7 +40,7 @@ describe('Open with', () => {
 		fixture();
 		const open = vi.spyOn(window, 'open').mockReturnValue(null);
 		await page.getByRole('button', { name: 'Open with: plain folder' }).click();
-		for (const name of ['VS Code', 'Terminal', 'OpenCode TUI', 'OpenChamber'])
+		for (const name of ['VS Code', 'Terminal', 'OpenCode TUI'])
 			await expect.element(page.getByRole('menuitem', { name, exact: true })).toBeVisible();
 		expect(open).not.toHaveBeenCalled();
 		const item = document.activeElement as HTMLElement;
@@ -75,23 +75,18 @@ describe('Open with', () => {
 		);
 	});
 
-	it.each(['OpenCode TUI', 'OpenChamber'])(
-		'opens %s synchronously without creating a conversation',
-		async (name) => {
-			fixture();
-			const open = vi.spyOn(window, 'open').mockReturnValue(null);
-			await page.getByRole('button', { name: 'Open with: plain folder' }).click();
-			await page.getByRole('menuitem', { name, exact: true }).click();
-			expect(open).toHaveBeenCalledOnce();
-			const url = new URL(String(open.mock.calls[0][0]), window.location.origin);
-			expect(url.pathname).toBe('/ai');
-			expect(url.searchParams.get('path')).toBe('/workspaces/plain folder');
-			expect(url.searchParams.get('tool')).toBe(
-				name === 'OpenCode TUI' ? 'opencode' : 'openchamber'
-			);
-			expect(url.searchParams.has('session')).toBe(false);
-		}
-	);
+	it('opens OpenCode TUI synchronously without creating a conversation', async () => {
+		fixture();
+		const open = vi.spyOn(window, 'open').mockReturnValue(null);
+		await page.getByRole('button', { name: 'Open with: plain folder' }).click();
+		await page.getByRole('menuitem', { name: 'OpenCode TUI', exact: true }).click();
+		expect(open).toHaveBeenCalledOnce();
+		const url = new URL(String(open.mock.calls[0][0]), window.location.origin);
+		expect(url.pathname).toBe('/ai');
+		expect(url.searchParams.get('path')).toBe('/workspaces/plain folder');
+		expect(url.searchParams.get('tool')).toBe('opencode');
+		expect(url.searchParams.has('session')).toBe(false);
+	});
 
 	it('disables only AI actions when the backend is unavailable', async () => {
 		fixture(true);
@@ -100,6 +95,8 @@ describe('Open with', () => {
 			.element(page.getByRole('menuitem', { name: 'Terminal', exact: true }))
 			.toBeEnabled();
 		await expect.element(page.getByRole('menuitem', { name: 'OpenCode TUI' })).toBeDisabled();
-		await expect.element(page.getByRole('menuitem', { name: 'OpenChamber' })).toBeDisabled();
+		await expect
+			.element(page.getByRole('menuitem', { name: 'OpenChamber' }))
+			.not.toBeInTheDocument();
 	});
 });
