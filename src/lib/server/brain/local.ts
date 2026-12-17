@@ -1,11 +1,15 @@
 /** A private MCP listener for the dashboard-owned OpenCode server. */
 import { randomBytes } from 'node:crypto';
 import { createBrainServer } from './gateway.js';
+import type { JsonRpcResponse } from './mcp.js';
 
 /** The credential belongs to this process only and is never shared with the external listener. */
-export async function startLocalAiMcp(registerGateway: boolean) {
+export async function startLocalAiMcp(
+	registerGateway: boolean,
+	handle?: (message: unknown) => Promise<JsonRpcResponse | null>
+) {
 	const token = randomBytes(32).toString('base64url');
-	const server = createBrainServer({ token, port: 0 }, undefined, registerGateway, true);
+	const server = createBrainServer({ token, port: 0 }, handle, registerGateway, true);
 	try {
 		await new Promise<void>((resolve, reject) => {
 			server.once('error', reject);

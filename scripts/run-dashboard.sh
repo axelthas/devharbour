@@ -588,6 +588,13 @@ run_managed() {
 # Build a disposable instance and retain its resources on success or failure.
 run_build() {
   printf 'Test container name: %s\nImage: %s\n' "$TEST_NAME" "$IMAGE"
+  if [[ -f integrations/artifact-runner/Dockerfile ]]; then
+    local runner="devharbour-app-runner-local:$TEST_NAME"
+    local -a runner_args=(--load --progress=plain --tag "$runner")
+    if [[ -n "$PLATFORM" ]]; then runner_args+=(--platform "$PLATFORM"); fi
+    docker buildx build "${runner_args[@]}" integrations/artifact-runner
+    BUILD_ARGS+=(--build-arg "DEVHARBOUR_APP_RUNNER_IMAGE=$runner")
+  fi
   docker buildx build "${BUILD_ARGS[@]}" .
   docker run --detach "${ARGS[@]}" "${PUBLICATION[@]}" \
     --volume "$TEST_NAME-data:/data" --volume "$TEST_NAME-zsh:/dashboard-history" \

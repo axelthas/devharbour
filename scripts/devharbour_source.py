@@ -112,11 +112,30 @@ def prepare_image(source, cache, platform=None, rebuild=False):
         provenance = command(['docker', 'image', 'inspect', '--format', '{{ index .Config.Labels "org.opencontainers.image.revision" }}', image])
         if provenance != revision:
             raise SourceError('Cached image provenance differs. Use --rebuild explicitly; the running container was not changed.')
+    runner_dir = checkout / 'integrations' / 'artifact-runner'
+    runner = 'devharbour-app-runner-local:' + identity if (runner_dir / 'Dockerfile').is_file() else None
+    platform_args = ['--platform', platform] if platform else []
+    if runner:
+        runner_present = subprocess.run(['docker', 'image', 'inspect', runner], capture_output=True, check=False).returncode == 0
+        if runner_present and not rebuild:
+            runner_revision = command(['docker', 'image', 'inspect', '--format',
+                                       '{{ index .Config.Labels "org.opencontainers.image.revision" }}', runner])
+            if runner_revision != revision:
+                raise SourceError('Cached app runner provenance differs. Use --rebuild explicitly; the running container was not changed.')
+        if rebuild or not runner_present:
+            command(['docker', 'buildx', 'build', '--load', '--tag', runner,
+                     '--label', 'org.opencontainers.image.revision=' + revision,
+                     *platform_args, str(runner_dir)], capture=False)
+    if runner and present and not rebuild:
+        paired_runner = command(['docker', 'image', 'inspect', '--format',
+                                 '{{ index .Config.Labels "devharbour.artifact.runner" }}', image])
+        # Repair images built before the launcher embedded the matching companion reference.
+        present = paired_runner == runner
     if rebuild or not present:
         arguments = ['docker', 'buildx', 'build', '--load', '--tag', image,
-                     '--label', 'org.opencontainers.image.revision=' + revision]
-        if platform:
-            arguments += ['--platform', platform]
+                     '--label', 'org.opencontainers.image.revision=' + revision, *platform_args]
+        if runner:
+            arguments += ['--build-arg', 'DEVHARBOUR_APP_RUNNER_IMAGE=' + runner]
         command(arguments + [str(checkout)], capture=False)
     image_id = command(['docker', 'image', 'inspect', '--format', '{{.Id}}', image])
     if not re.fullmatch(r'sha256:[a-f0-9]{64}', image_id):

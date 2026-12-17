@@ -4,7 +4,7 @@
 	the DevHarbour grants that Brain also uses. Both views stay mounted while switching.
 -->
 <script lang="ts">
-	import { onMount } from 'svelte';
+	import { onMount, untrack } from 'svelte';
 	import { ChartColumn, MessageSquare, PanelLeftOpen, SquareTerminal } from 'lucide-svelte';
 	import type { ContainerData } from '$lib/types';
 	import { TOOL_DEFAULTS, usd, type AgentContainer, type AgentSession } from '$lib/chatTypes';
@@ -21,8 +21,9 @@
 	interface Props {
 		containers: ContainerData[];
 		visible: boolean;
+		requestedSession?: string | null;
 	}
-	let { containers, visible }: Props = $props();
+	let { containers, visible, requestedSession = null }: Props = $props();
 	const access = useBrainAccess();
 
 	let sessions = $state<AgentSession[]>([]);
@@ -153,6 +154,16 @@
 		renaming = null;
 		if (id === null) mode = 'chat';
 	}
+
+	// Follow a library link once, without resetting normal navigation within Agent.
+	$effect(() => {
+		const requested = requestedSession;
+		if (requested && /^ses[A-Za-z0-9_-]{1,120}$/.test(requested))
+			untrack(() => {
+				mode = 'chat';
+				open(requested);
+			});
+	});
 
 	// Running sessions and answers change without this browser: poll the history while visible.
 	$effect(() => {

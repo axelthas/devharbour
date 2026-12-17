@@ -69,3 +69,35 @@ test('cached local image with the wrong revision cannot be reused implicitly', (
 		t,
 		`path,revision=repository();s.acquire=lambda *a:(path,revision)\nclass Result: returncode=0\ns.subprocess.run=lambda *a,**k:Result()\ns.command=lambda *a,**k:'f'*40\ntry:s.prepare_image({'mode':'build'},directory/'cache');raise AssertionError('wrong image accepted')\nexcept s.SourceError as e:assert 'provenance differs' in str(e)\n`
 	));
+
+test('a cached dashboard is rebuilt if it lacks its matching runner reference', (t) =>
+	probe(
+		t,
+		`path,revision=repository()
+s.acquire=lambda *a:(path,revision)
+runner_dir=path/'integrations'/'artifact-runner'
+runner_dir.mkdir(parents=True)
+(runner_dir/'Dockerfile').write_text('FROM scratch')
+runner='devharbour-app-runner-local:'+revision[:16]
+class Result: returncode=0
+s.subprocess.run=lambda *a,**k:Result()
+calls=[]
+paired='devharbour/app-runner:template-v1'
+def command(argv,capture=True):
+ calls.append(argv)
+ if argv[:3]==['docker','image','inspect']:
+  if 'org.opencontainers.image.revision' in argv[-2]: return revision
+  if 'devharbour.artifact.runner' in argv[-2]: return paired
+  return 'sha256:'+'a'*64
+ return ''
+s.command=command
+s.prepare_image({'mode':'build'},directory/'cache')
+builds=[argv for argv in calls if 'buildx' in argv]
+assert len(builds)==1 and builds[0][-1]==str(path)
+assert 'DEVHARBOUR_APP_RUNNER_IMAGE='+runner in builds[0]
+calls.clear()
+paired=runner
+s.prepare_image({'mode':'build'},directory/'cache')
+assert not any('buildx' in argv for argv in calls)
+`
+	));

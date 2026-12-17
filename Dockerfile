@@ -26,6 +26,9 @@ COPY . .
 RUN npm run build && npm run build:server
 
 FROM ubuntu:noble
+ARG DEVHARBOUR_APP_RUNNER_IMAGE=devharbour/app-runner:template-v1
+LABEL devharbour.artifact.runner=$DEVHARBOUR_APP_RUNNER_IMAGE
+ENV DEVHARBOUR_APP_RUNNER_IMAGE=$DEVHARBOUR_APP_RUNNER_IMAGE
 ENV DEBIAN_FRONTEND=noninteractive
 RUN set -eu; \
     if id ubuntu >/dev/null 2>&1; then userdel -r ubuntu; fi; \
@@ -112,6 +115,7 @@ ENV OPENCHAMBER_DIST_DIR=/opt/openchamber-dist
 COPY plugins/tern-dev-bootstrap.sh /opt/dashboard/plugins/tern-dev-bootstrap.sh
 COPY scripts/ai-state.sh /opt/dashboard-ai/state.sh
 COPY scripts/opencode.sh /opt/dashboard-tools/bin/opencode
+COPY integrations/artifact-runner/template /opt/devharbour/artifact-template
 COPY docker-entrypoint.sh /app/docker-entrypoint.sh
 RUN chmod +x /app/docker-entrypoint.sh /opt/dashboard/plugins/tern-dev-bootstrap.sh \
        /opt/dashboard-ai/state.sh /opt/dashboard-tools/bin/opencode \

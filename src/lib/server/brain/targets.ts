@@ -32,6 +32,10 @@ export async function inspectBrainTarget(id: string): Promise<InspectedTarget> {
 	if (!info.State?.Running)
 		throw new BrainAccessError('Start the container before granting access.', 409);
 	const labels = info.Config?.Labels ?? {};
+	const appRole = labels['devharbour.artifact.role'];
+	if (appRole && appRole !== 'draft') {
+		throw new BrainAccessError('Only a web app draft can receive Agent access.', 409);
+	}
 	const remote = resolveRemoteUser(labels);
 	if (remote.remoteUserError)
 		throw new BrainAccessError(`Cannot resolve the user: ${remote.remoteUserError}`, 409);

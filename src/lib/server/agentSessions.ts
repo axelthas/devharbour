@@ -69,7 +69,14 @@ export function agentRules(tools: AgentTools, allowed: string[] = []): Permissio
 	if (tools.devharbour !== 'off') {
 		rules.push({ action: 'devharbour_*', resource: '*', effect: 'allow' });
 		if (tools.devharbour === 'ask')
-			for (const tool of ['execute', 'open_shell', 'write_stdin'])
+			for (const tool of [
+				'execute',
+				'open_shell',
+				'write_stdin',
+				'artifact_create',
+				'artifact_save',
+				'artifact_publish'
+			])
 				rules.push({ action: `devharbour_${tool}`, resource: '*', effect: 'ask' });
 	}
 	if (tools.openwork !== 'off')
@@ -186,7 +193,8 @@ export function contextText(worksIn: string[], tools: AgentTools = TOOL_DEFAULTS
 		where,
 		'For a long command, call devharbour_execute once and follow it with devharbour_read_output on the same execution_id.',
 		'To show a small chart or page in the reply, write one self-contained HTML document in an html code block.',
-		'To make a prototype the operator keeps, write one self-contained HTML file to artifacts/<name>/index.html with inline CSS and JavaScript and no network requests. Write it again to make a new version.'
+		'DevHarbour artifacts have two kinds: page (self-contained HTML, no network) and webapp (the fixed DevHarbour SvelteKit template). Use devharbour_artifact_create to create a library item if available. For a session Page you can also save artifacts/<name>/index.html with inline CSS and JavaScript and no network requests.',
+		'For a web app, ask the operator to open its draft and grant access to that container. Edit /app only through the granted target. Save with devharbour_artifact_save, then request a publish review with devharbour_artifact_publish. Only the operator can apply the publish or approve service bindings.'
 	].join('\n');
 }
 
@@ -218,7 +226,7 @@ async function artifactRoot(scratch: string): Promise<string> {
 }
 
 /** List HTML files up to two folders deep under artifacts/, newest first. Symlinks are skipped. */
-export async function listArtifacts(scratch: string): Promise<ArtifactInfo[]> {
+export async function listArtifacts(scratch: string, limit = 50): Promise<ArtifactInfo[]> {
 	const { readdir, lstat } = await import('node:fs/promises');
 	if (!(await artifactRoot(scratch).catch(() => undefined))) return [];
 	const found: ArtifactInfo[] = [];
@@ -237,7 +245,7 @@ export async function listArtifacts(scratch: string): Promise<ArtifactInfo[]> {
 		}
 	}
 	await walk('artifacts', 0);
-	return found.sort((a, b) => b.updated - a.updated).slice(0, 50);
+	return found.sort((a, b) => b.updated - a.updated).slice(0, limit);
 }
 
 /** Read one artifact as text. The path must stay inside artifacts/ after resolving symlinks. */
