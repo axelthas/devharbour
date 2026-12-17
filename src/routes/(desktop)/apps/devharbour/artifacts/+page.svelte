@@ -310,6 +310,12 @@
 		{form.message}
 	</p>
 {/if}
+{#if page.url.searchParams.get('published')}
+	<p role="status" class="border-b border-[#a3be8c]/35 bg-[#a3be8c]/10 px-4 py-2 text-sm">
+		Published {page.url.searchParams.get('published')}{#if page.url.searchParams.get('projectName')}
+			to <strong>{page.url.searchParams.get('projectName')}</strong>{/if}.
+	</p>
+{/if}
 {#if data.app}
 	{@const app = data.app}
 	{@const publishable = Boolean(app.draft?.saved && app.draft.saved !== app.commit)}
@@ -559,12 +565,6 @@
 						</section>
 						<section class="space-y-2" aria-label="Marketplace">
 							<h4 class="text-xs font-semibold tracking-wide uppercase opacity-60">Marketplace</h4>
-							{#if page.url.searchParams.get('published')}<p
-									class="rounded-md bg-[#a3be8c]/15 px-2 py-1.5 text-xs"
-									role="status"
-								>
-									Listed as {page.url.searchParams.get('published')}.
-								</p>{/if}
 							{#if app.origin && !app.marketplace}
 								<p class="text-xs opacity-75">
 									Installed from <code class="break-all">{app.origin.path}</code>. Remix it in the
@@ -1272,7 +1272,12 @@
 >
 	{@render dialogHeader('publish-marketplace-title', 'Publish to marketplace')}
 	{#if publishCard && (publishCard.app || publishCard.page)}
-		<form method="POST" action="?/marketplacePublish" use:enhance={submit} class="space-y-4 p-4">
+		<form
+			method="POST"
+			action="?/marketplacePublish"
+			use:enhance={closing(() => publishDialog)}
+			class="space-y-4 p-4"
+		>
 			<input type="hidden" name="id" value={publishCard.id} /><input
 				type="hidden"
 				name="kind"
@@ -1330,6 +1335,9 @@
 						!publishCard.description ||
 						publishCard.description.length < 20}><Store size={14} /> Publish</button
 				>
+				{#if form?.marketplacePublishId === publishCard.id}
+					<p role="alert" class="text-sm text-[#bf616a]">{form.message}</p>
+				{/if}
 				{#if publishCard.description && publishCard.description.length < 20}<p
 						class="text-xs text-[#bf616a]"
 					>

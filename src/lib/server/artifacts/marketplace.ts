@@ -118,16 +118,24 @@ function validationError(status: number, detail: string): MarketplaceError {
 			const wrapped = body?.message;
 			const fields =
 				wrapped && typeof wrapped === 'object' ? (wrapped as Record<string, unknown>) : body;
-			const taken = (value: unknown) =>
-				(Array.isArray(value) ? value : [value]).some(
-					(entry) => entry === 'has already been taken'
-				);
+			const entries = (value: unknown): unknown[] => (Array.isArray(value) ? value : [value]);
+			const isTaken = (entry: unknown) => entry === 'has already been taken';
+			const taken = (value: unknown) => entries(value).some(isTaken);
 			if (taken(fields?.path) || taken(fields?.['project_namespace.path'])) {
 				return new MarketplaceError(
 					'GitLab reports that the project path is taken. Choose another path.'
 				);
 			}
-			if (fields && taken(fields.name) && Object.keys(fields).length === 1) {
+			if (
+				fields &&
+				Object.keys(fields).length > 0 &&
+				Object.entries(fields).every(
+					([key, value]) =>
+						(key === 'name' || key === 'project_namespace.name') &&
+						entries(value).length > 0 &&
+						entries(value).every(isTaken)
+				)
+			) {
 				return new ProjectNameConflict(
 					'GitLab reports that the project name is taken in this namespace.'
 				);
@@ -517,6 +525,7 @@ export function createMarketplace(root = defaultRoot, fetcher: typeof fetch = fe
 	async function ensureProject(input: {
 		existing?: number;
 		name: string;
+		projectName?: string;
 		slug: string;
 		description: string;
 		visibility: 'internal' | 'private';
@@ -556,7 +565,8 @@ export function createMarketplace(root = defaultRoot, fetcher: typeof fetch = fe
 		const owner = await api<{ id: number }>(
 			`/namespaces/${encodeURIComponent(configured.publishTo)}`
 		);
-		const name = gitLabProjectName(input.name, slug);
+		const requestedName = input.projectName?.trim();
+		const name = gitLabProjectName(requestedName || input.name, slug);
 		const create = (projectName: string) =>
 			api<GitLabProject>('/projects', {
 				method: 'POST',
@@ -570,6 +580,10 @@ export function createMarketplace(root = defaultRoot, fetcher: typeof fetch = fe
 			});
 		const created = await create(name).catch(async (cause) => {
 			if (!(cause instanceof ProjectNameConflict)) throw cause;
+			const guidance =
+				'Choose a different GitLab project name. The artifact title and project path can stay the same.';
+			if (requestedName)
+				throw new MarketplaceError(`This GitLab project name is already taken. ${guidance}`);
 			// GitLab requires unique display names as well as paths. Disambiguate the name only.
 			const suffix = ` - ${slug}`;
 			const alternate = `${gitLabProjectName(name, slug, 255 - suffix.length)}${suffix}`;
@@ -577,9 +591,7 @@ export function createMarketplace(root = defaultRoot, fetcher: typeof fetch = fe
 				return await create(alternate);
 			} catch (retryCause) {
 				if (!(retryCause instanceof ProjectNameConflict)) throw retryCause;
-				throw new MarketplaceError(
-					'Both GitLab project names are taken. Choose another project path to use a different name.'
-				);
+				throw new MarketplaceError(`Both GitLab project names are taken. ${guidance}`);
 			}
 		});
 		return { ...project(created), empty: true, created: true };

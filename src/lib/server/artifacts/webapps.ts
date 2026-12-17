@@ -1065,7 +1065,12 @@ export async function publicationCommit(app: WebApp, description: string) {
  */
 export async function publishWebApp(
 	id: string,
-	input: { description: string; slug?: string; visibility?: 'internal' | 'private' }
+	input: {
+		description: string;
+		slug?: string;
+		projectName?: string;
+		visibility?: 'internal' | 'private';
+	}
 ) {
 	const description = artifactDescription(input.description);
 	if (!description || description.length < 20) {
@@ -1084,6 +1089,7 @@ export async function publishWebApp(
 		const project = await marketplace.ensureProject({
 			existing: app.marketplace?.projectId,
 			name: app.name,
+			projectName: input.projectName,
 			slug: input.slug || slugFor(app.name),
 			description,
 			visibility: input.visibility === 'private' ? 'private' : 'internal'
@@ -1115,7 +1121,7 @@ export async function publishWebApp(
 			marketplace: link,
 			share: { remote, tag }
 		});
-		return { path: project.path, tag };
+		return { path: project.path, tag, projectName: project.name };
 	});
 }
 

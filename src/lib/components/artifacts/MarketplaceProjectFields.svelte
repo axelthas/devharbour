@@ -9,8 +9,10 @@
 
 	let { title, namespace }: Props = $props();
 	let requested = $state('');
+	let requestedName = $state('');
 	const path = $derived(publishProjectPath(title, requested));
-	const name = $derived(gitLabProjectName(title, path));
+	const defaultName = $derived(gitLabProjectName(title, path));
+	const name = $derived(gitLabProjectName(requestedName.trim() || title, path));
 </script>
 
 <label class={label}>
@@ -24,6 +26,16 @@
 	/>
 </label>
 <p class="text-xs break-all opacity-75">GitLab path: <code>{namespace}/{path}</code></p>
-{#if name !== title}
-	<p class="text-xs opacity-75">GitLab project name: {name}. The library name stays the same.</p>
-{/if}
+<label class={label}>
+	GitLab project name
+	<input
+		name="projectName"
+		class={input}
+		placeholder={defaultName}
+		bind:value={requestedName}
+		maxlength="255"
+	/>
+</label>
+<p class="text-xs break-words opacity-75">
+	GitLab name: {name}. Changing it does not rename the artifact or change the project path.
+</p>

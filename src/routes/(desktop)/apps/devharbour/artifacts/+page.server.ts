@@ -110,13 +110,14 @@ function field(form: FormData, name: string) {
 }
 
 /** Return expected operator errors without leaking Docker or Git internals. */
-function failure(cause: unknown, fallback: string) {
+function failure(cause: unknown, fallback: string, marketplacePublishId?: string) {
 	const message =
 		cause instanceof MarketplaceError || (cause instanceof Error && cause.constructor === Error)
 			? cause.message
 			: fallback;
 	// IO and child-process errors carry implementation details in their messages.
 	return fail(400, {
+		...(marketplacePublishId ? { marketplacePublishId } : {}),
 		message:
 			cause && typeof cause === 'object' && ('code' in cause || 'statusCode' in cause)
 				? fallback
@@ -179,28 +180,34 @@ export const actions: Actions = {
 		redirect(303, `${url.pathname}?view=marketplace&rescan=1`);
 	},
 	marketplacePublish: async ({ request, url }) => {
-		let id: string;
-		let tag: string;
+		let id: string | undefined;
 		let kind: string;
+		let published: { tag: string; projectName: string };
 		try {
 			const form = await request.formData();
 			id = field(form, 'id');
 			kind = field(form, 'kind');
 			const options = {
 				slug: String(form.get('slug') ?? '').trim() || undefined,
+				projectName: String(form.get('projectName') ?? '').trim() || undefined,
 				visibility:
 					form.get('visibility') === 'private' ? ('private' as const) : ('internal' as const)
 			};
-			if (kind === 'page') ({ tag } = await pageLibrary.publish(id, options));
+			if (kind === 'page') published = await pageLibrary.publish(id, options);
 			else {
 				const app = await findWebApp(id);
 				if (!app?.description) throw new Error('Add a description before publishing.');
-				({ tag } = await publishWebApp(id, { description: app.description, ...options }));
+				published = await publishWebApp(id, { description: app.description, ...options });
 			}
 		} catch (cause) {
-			return failure(cause, 'Could not publish the app.');
+			return failure(cause, 'Could not publish the artifact.', id);
 		}
-		redirect(303, `${url.pathname}?${kind === 'page' ? 'page' : 'app'}=${id}&published=${tag}`);
+		const query = new URLSearchParams({
+			[kind === 'page' ? 'page' : 'app']: id,
+			published: published.tag,
+			projectName: published.projectName
+		});
+		redirect(303, `${url.pathname}?${query}`);
 	},
 	marketplaceInstall: async ({ request, url }) => {
 		let id: string;

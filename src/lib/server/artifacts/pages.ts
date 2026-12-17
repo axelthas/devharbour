@@ -484,7 +484,7 @@ export function createPageLibrary(root = ARTIFACT_ROOT, sessions = AGENT_ROOT) {
 	/** Publish a Page repository only to the configured GitLab marketplace. */
 	async function publish(
 		id: string,
-		input: { slug?: string; visibility?: 'internal' | 'private' }
+		input: { slug?: string; projectName?: string; visibility?: 'internal' | 'private' }
 	) {
 		if (publishing.has(id))
 			throw new Error('Another publication is already running for this Page.');
@@ -503,6 +503,7 @@ export function createPageLibrary(root = ARTIFACT_ROOT, sessions = AGENT_ROOT) {
 			const project = await marketplace.ensureProject({
 				existing: source.marketplace?.projectId,
 				name: source.name,
+				projectName: input.projectName,
 				slug: input.slug || slugFor(source.name),
 				description,
 				visibility: input.visibility === 'private' ? 'private' : 'internal'
@@ -559,7 +560,7 @@ export function createPageLibrary(root = ARTIFACT_ROOT, sessions = AGENT_ROOT) {
 			}
 			await marketplace.listProject(project.id, description);
 			await links(id, { marketplace: link, shareTag: tag });
-			return { path: project.path, tag };
+			return { path: project.path, tag, projectName: project.name };
 		} finally {
 			publishing.delete(id);
 		}

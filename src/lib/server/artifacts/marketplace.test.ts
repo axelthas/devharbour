@@ -383,13 +383,22 @@ describe('marketplace listing and publishing', () => {
 		expect(publishProjectPath('Board', ' Team / My___Board--v2 ')).toBe('team-my-board-v2');
 	});
 
-	it('retries a display-name conflict at the requested path', async () => {
+	it.each([
+		{ name: ['has already been taken'] },
+		{
+			message: {
+				name: ['has already been taken'],
+				'project_namespace.name': ['has already been taken']
+			}
+		},
+		{ message: { 'project_namespace.name': ['has already been taken'] } }
+	])('retries a display-name conflict at the requested path: %j', async (body) => {
 		const { fetcher, calls } = fakeFetch({
 			'GET /api/v4/namespaces/TernDev%2Fsandbox%2Faxel': () => ({ id: 42 }),
 			'POST /api/v4/projects': (_url, init) => {
 				const { name } = JSON.parse(String(init.body));
 				return name === flightBoard.name
-					? Response.json({ name: ['has already been taken'] }, { status: 400 })
+					? Response.json(body, { status: 400 })
 					: gitlabProject(8, `${source.publishTo}/${flightBoard.slug}`, { name });
 			}
 		});
@@ -422,6 +431,9 @@ describe('marketplace listing and publishing', () => {
 		],
 		[{ path: ['has already been taken'] }, 'project path is taken'],
 		[{ visibility: ['is not allowed'] }, 'HTTP 400'],
+		[{ name: ['has already been taken'], visibility: ['is not allowed'] }, 'HTTP 400'],
+		[{ name: ['has already been taken', 'is invalid'] }, 'HTTP 400'],
+		[{ 'project_namespace.path': ['has already been taken'] }, 'project path is taken'],
 		['Something else has already been taken', 'HTTP 400']
 	])('does not retry or misreport other validation errors: %j', async (message, expected) => {
 		const { fetcher, calls } = fakeFetch({
@@ -443,9 +455,34 @@ describe('marketplace listing and publishing', () => {
 		const market = createMarketplace(root, fetcher);
 		await market.configure(source, 'glpat-secret');
 		await expect(market.ensureProject(flightBoard)).rejects.toThrow(
-			'Both GitLab project names are taken'
+			'Both GitLab project names are taken. Choose a different GitLab project name.'
 		);
 		expect(calls.filter(({ init }) => init.method === 'POST')).toHaveLength(2);
+	});
+
+	it('uses an explicit GitLab name without changing the artifact-derived path or silently renaming it', async () => {
+		const explicit = 'Flight Board App';
+		const { fetcher, calls } = fakeFetch({
+			'GET /api/v4/namespaces/TernDev%2Fsandbox%2Faxel': () => ({ id: 42 }),
+			'POST /api/v4/projects': () =>
+				Response.json(
+					{ message: { 'project_namespace.name': ['has already been taken'] } },
+					{ status: 400 }
+				)
+		});
+		const market = createMarketplace(root, fetcher);
+		await market.configure(source, 'glpat-secret');
+		await expect(
+			market.ensureProject({ ...flightBoard, projectName: explicit, slug: '' })
+		).rejects.toThrow(
+			'This GitLab project name is already taken. Choose a different GitLab project name.'
+		);
+		const requests = calls.filter(({ init }) => init.method === 'POST');
+		expect(requests).toHaveLength(1);
+		expect(JSON.parse(String(requests[0].init.body))).toMatchObject({
+			name: explicit,
+			path: 'polaris-flight-board'
+		});
 	});
 
 	it('creates a missing project in the publish namespace', async () => {
