@@ -5,7 +5,7 @@
  * protocol steps. The marketplace module stores the grant and decides when to refresh it.
  */
 import { createHash, randomBytes } from 'node:crypto';
-import { MARKETPLACE_OAUTH_CALLBACK_PATH } from '$lib/artifactMarketplace';
+import { MARKETPLACE_OAUTH_CALLBACK_PATH } from '../../artifactMarketplace.js';
 
 /** One scope covers the REST API (list, publish, fork, topics) and Git over HTTPS. */
 export const OAUTH_SCOPE = 'api';
