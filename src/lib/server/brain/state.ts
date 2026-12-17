@@ -36,6 +36,8 @@ export interface BrainGrant {
 	localFolder?: string;
 	exposure: BrainExposure[];
 	allowScreenshot?: boolean;
+	/** Pointer and key input on the display. Only granted together with screenshots. */
+	allowInput?: boolean;
 	createdAt: number;
 	/** The operator can move this later with an extension; Brain cannot. */
 	expiresAt: number;

@@ -8,7 +8,7 @@ A DevHarbour operator can capture one view-only image of a running development o
 
 - The dashboard must show **Screenshot** on supported running container rows when Docker reports TCP port 5904. This includes an exposed but unpublished port. A matching devcontainer also shows the action in Local Workspaces.
 - **Screenshot** must open a viewer and request one frame. The operator can change quality, recapture, brighten or download the image. The viewer must show image dimensions and offer an actual-size view. If capture fails, the viewer must show an error and offer a retry.
-- Brain must receive a screenshot only if the operator opted in when granting access to that container. The option starts unchecked. The grant must still cover the same container run when the image is returned.
+- A regular operator grant includes screenshots when the container has a supported display. The grant dialog shows this before approval. The grant must still cover the same container run when the image is returned.
 
 ## Interfaces and constraints
 
@@ -16,11 +16,12 @@ A DevHarbour operator can capture one view-only image of a running development o
 - **Compact** limits the longest edge to 960 pixels (JPEG quality 65). **Balanced** limits it to 1920 pixels (quality 85, dashboard default). **Full resolution** preserves the source dimensions (quality 96, API value `native`). The existing framebuffer size limit still applies.
 - Brain defaults to `native` for dashboard links and `compact` for inline images and connector downloads. If the selected image exceeds the MCP size limit, the tool must report the limit without silently reducing quality. Use the dashboard download for larger images.
 - The server uses the target's Docker IPv4 endpoint and fixed TCP port 5904. The VNC server must support RFB 3.8 and offer security type None. DevHarbour does not publish or open any ports as part of capture.
+- `capture_screenshot` accepts an optional `crop` region in display pixels and reports `display`, `region` and `image_size`.
 - Capture uses a shared session and sends no keyboard, pointer or clipboard events. DevHarbour does not persist the image. Brain's image result can be retained by the MCP client.
 
 ## Out of scope
 
-Password-protected VNC, noVNC browser screenshots, recording, and interactive remote control.
+Password-protected VNC, noVNC browser screenshots, and recording. For pointer and key input, see [display input](../feature_display_input/feature_specification_display_input.md).
 
 ## Verification
 

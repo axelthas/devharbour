@@ -8,7 +8,7 @@ import { inspectBrainTarget } from '$lib/server/brain/targets';
 import type { RequestHandler } from './$types';
 
 /**
- * Grant Brain shell access to the container run that the operator reviewed. The server
+ * Grant Brain regular access to the container run that the operator reviewed. The server
  * inspects the container again, so a restart or a changed risk list needs a new review.
  */
 export const POST: RequestHandler = async ({ request }) => {
@@ -20,12 +20,11 @@ export const POST: RequestHandler = async ({ request }) => {
 		throw error(400, 'Invalid JSON body');
 	}
 	const fields = (body && typeof body === 'object' ? body : {}) as Record<string, unknown>;
-	const { containerId, startedAt, minutes, acceptRisks, allowScreenshot } = fields;
+	const { containerId, startedAt, minutes, acceptRisks } = fields;
 	if (
 		typeof containerId !== 'string' ||
 		typeof startedAt !== 'string' ||
 		typeof acceptRisks !== 'boolean' ||
-		(allowScreenshot !== undefined && typeof allowScreenshot !== 'boolean') ||
 		!BRAIN_GRANT_MINUTES.includes(minutes as BrainGrantMinutes)
 	)
 		throw error(400, 'Send containerId, startedAt, minutes and acceptRisks');
@@ -35,10 +34,7 @@ export const POST: RequestHandler = async ({ request }) => {
 			throw error(409, 'The container restarted after you reviewed it. Review it again.');
 		if (requiresAcceptance(target.exposure) && !acceptRisks)
 			throw error(400, 'Accept the listed risks to grant access to this container.');
-		const grant = createGrant(
-			{ ...target, allowScreenshot: allowScreenshot === true },
-			minutes as BrainGrantMinutes
-		);
+		const grant = createGrant(target, minutes as BrainGrantMinutes);
 		return json(grantView(grant), { status: 201 });
 	} catch (cause) {
 		brainHttpError(cause);
