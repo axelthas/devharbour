@@ -1,7 +1,17 @@
 import { execFile } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import { constants } from 'node:fs';
-import { mkdir, open, readdir, readFile, realpath, rename, writeFile } from 'node:fs/promises';
+import {
+	appendFile,
+	mkdir,
+	open,
+	readdir,
+	readFile,
+	realpath,
+	rename,
+	rm,
+	writeFile
+} from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { promisify } from 'node:util';
 import { AGENT_ROOT, listArtifacts, MAX_ARTIFACT } from '../agentSessions.js';
@@ -144,13 +154,34 @@ export function createPageLibrary(root = ARTIFACT_ROOT, sessions = AGENT_ROOT) {
 		}
 	}
 
+	const tombstones = join(root, '.deleted-pages');
+
+	/** Return the Page IDs that the operator deleted. */
+	async function deleted(): Promise<Set<string>> {
+		const text = await readFile(tombstones, 'utf8').catch(() => '');
+		return new Set(text.split('\n').filter((line) => ID.test(line)));
+	}
+
+	/** Delete every version of one Page and keep it from being imported again. */
+	async function remove(id: string) {
+		const path = await directory(id);
+		if (!path) throw new Error('Page not found.');
+		const source = await metadata(path).catch(() => undefined);
+		if (!source || source.kind !== 'page') throw new Error('Page not found.');
+		await appendFile(tombstones, `${id}\n`, { mode: 0o600 });
+		await rm(path, { recursive: true, force: true });
+		return { id, name: source.name };
+	}
+
 	/** Capture every currently visible Page in one genuine Agent scratch folder. */
 	async function capture(source: string, session?: string) {
 		if (!SCRATCH.test(source)) return;
 		const scratch = join(sessions, source);
 		if ((await realpath(scratch).catch(() => '')) !== scratch) return;
+		const removed = await deleted();
 		for (const entry of await listArtifacts(scratch, Infinity)) {
 			const id = createHash('sha256').update(`${source}/${entry.path}`).digest('hex');
+			if (removed.has(id)) continue;
 			await save({ id, kind: 'page', name: entry.name, source, path: entry.path, session }, () =>
 				readSource(join(scratch, entry.path))
 			);
@@ -216,12 +247,15 @@ export function createPageLibrary(root = ARTIFACT_ROOT, sessions = AGENT_ROOT) {
 			const history = await git(path, 'log', '--format=%H %cI', '-1', 'HEAD').catch(() => '');
 			if (!history) continue;
 			const [commit, updated] = history.trim().split(' ');
+			const first = await git(path, 'log', '--reverse', '--format=%cI', 'HEAD').catch(() => '');
+			const created = first.split('\n')[0]?.trim() || updated;
 			pages.push({
 				id: entry.name,
 				name: source.name,
 				kind: source.kind,
 				session: source.session,
 				commit,
+				created,
 				updated
 			});
 		}
@@ -251,7 +285,7 @@ export function createPageLibrary(root = ARTIFACT_ROOT, sessions = AGENT_ROOT) {
 		return { html: await git(path, 'show', `${selected}:index.html`), selected, versions };
 	}
 
-	return { capture, create, discover, list, preview, update };
+	return { capture, create, discover, list, preview, remove, update };
 }
 
 export const pageLibrary = createPageLibrary();

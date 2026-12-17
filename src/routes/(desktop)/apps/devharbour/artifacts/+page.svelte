@@ -19,8 +19,10 @@
 		Plus,
 		Search,
 		Square,
+		Trash2,
 		X
 	} from 'lucide-svelte';
+	import Timestamp from '$lib/components/artifacts/Timestamp.svelte';
 	import { withArtifactCsp } from '$lib/agentArtifactPreview';
 	import type { PageProps } from './$types';
 
@@ -34,6 +36,14 @@
 	let createMode = $state<'template' | 'git'>('template');
 	let createDialog = $state<HTMLDialogElement>();
 	let secretDialog = $state<HTMLDialogElement>();
+	let deleteDialog = $state<HTMLDialogElement>();
+	let deleteTarget = $state<{ id: string; kind: 'webapp' | 'page'; name: string } | null>(null);
+
+	/** Ask the operator to confirm before an artifact and all its versions are removed. */
+	function askDelete(target: { id: string; kind: 'webapp' | 'page'; name: string }) {
+		deleteTarget = target;
+		deleteDialog?.showModal();
+	}
 	const draft = $derived(page.url.searchParams.get('draft') === '1');
 	const library = resolve('/apps/devharbour/artifacts');
 
@@ -45,6 +55,8 @@
 		href: string;
 		meta: string;
 		date: string;
+		created: string;
+		updated: string;
 		search: string;
 		status?: Status;
 		live: boolean;
@@ -71,7 +83,9 @@
 				name: app.name,
 				href: `${library}?app=${app.id}`,
 				meta: app.commit.slice(0, 8),
-				date: String(app.created ?? ''),
+				date: app.updatedAt,
+				created: app.createdAt,
+				updated: app.updatedAt,
 				search: `${app.name} ${app.source?.remote ?? ''}`,
 				status: app.started ? 'running' : app.draft?.active ? 'draft' : 'stopped',
 				live: Boolean(app.started)
@@ -85,6 +99,8 @@
 				href: `${library}${queryFor(item.id)}`,
 				meta: item.updated.slice(0, 10),
 				date: item.updated,
+				created: item.created,
+				updated: item.updated,
 				search: `${item.name} ${item.session ?? ''}`,
 				live: true
 			})
@@ -241,6 +257,14 @@
 			{/if}
 			<button
 				type="button"
+				class="{iconBtn} hover:text-[#bf616a]"
+				aria-label="Delete web app"
+				title="Delete web app"
+				onclick={() => askDelete({ id: app.id, kind: 'webapp', name: app.name })}
+				><Trash2 size={16} /></button
+			>
+			<button
+				type="button"
 				class={iconBtn}
 				aria-label="Versions and sharing"
 				title="Versions and sharing"
@@ -303,6 +327,16 @@
 						>
 					</div>
 					<div class="min-h-0 flex-1 space-y-6 overflow-auto p-4">
+						<dl class="grid grid-cols-2 gap-3 text-xs">
+							<div>
+								<dt class="opacity-60">Created</dt>
+								<dd class="tabular-nums"><Timestamp value={app.createdAt} /></dd>
+							</div>
+							<div>
+								<dt class="opacity-60">Updated</dt>
+								<dd class="tabular-nums"><Timestamp value={app.updatedAt} /></dd>
+							</div>
+						</dl>
 						<p class="text-xs opacity-70">
 							Published revision <code title={app.commit}>{app.commit.slice(0, 12)}</code>
 						</p>
@@ -495,6 +529,11 @@
 			{@render back()}
 			<FileCode2 size={16} class="shrink-0 opacity-60" />
 			<h2 class="min-w-0 flex-1 truncate text-sm font-semibold">{detail.name}</h2>
+			<span class="hidden text-xs whitespace-nowrap tabular-nums opacity-60 lg:inline"
+				>Created <Timestamp value={detail.created} /> · Updated <Timestamp
+					value={detail.updated}
+				/></span
+			>
 			{#if detail.session}<a
 					class={btn}
 					href={`${resolve('/apps/devharbour/agent')}?${new URLSearchParams({ session: detail.session })}`}
@@ -521,6 +560,14 @@
 					{/each}
 				</ul>
 			</details>
+			<button
+				type="button"
+				class="{iconBtn} hover:text-[#bf616a]"
+				aria-label="Delete Page"
+				title="Delete Page"
+				onclick={() => askDelete({ id: detail.id, kind: 'page', name: detail.name })}
+				><Trash2 size={16} /></button
+			>
 		</header>
 		<iframe
 			class="min-h-0 w-full flex-1 border-0 bg-white"
@@ -594,10 +641,16 @@
 									<h3 class="min-w-0 flex-1 truncate text-sm font-medium">{card.name}</h3>
 									{#if card.status}{@render status(card.status)}{/if}
 								</div>
-								<p class="px-3 pt-0.5 pb-2.5 text-xs opacity-60">
-									{card.kind === 'webapp' ? 'Web app' : 'Page'} ·
-									<span class="font-mono">{card.meta}</span>
-								</p>
+								<dl class="grid grid-cols-2 gap-x-3 px-3 pt-1.5 pb-2.5 text-xs">
+									<div class="min-w-0">
+										<dt class="opacity-60">Created</dt>
+										<dd class="truncate tabular-nums"><Timestamp value={card.created} /></dd>
+									</div>
+									<div class="min-w-0">
+										<dt class="opacity-60">Updated</dt>
+										<dd class="truncate tabular-nums"><Timestamp value={card.updated} /></dd>
+									</div>
+								</dl>
 							</a>
 							{#if card.kind === 'webapp' && card.status === 'stopped'}
 								<form
@@ -777,6 +830,39 @@
 			<button class={primary} disabled={pending}>Save secret</button>
 		</div>
 	</form>
+</dialog>
+
+<dialog
+	bind:this={deleteDialog}
+	class="m-auto w-[min(26rem,calc(100vw-2rem))] rounded-xl border border-[#d8dee9] bg-[#eceff4] p-0 text-[#2e3440] shadow-2xl backdrop:bg-[#2e3440]/40 dark:border-[#434c5e] dark:bg-[#2e3440] dark:text-[#d8dee9]"
+	aria-labelledby="artifact-delete-title"
+	onclose={() => (deleteTarget = null)}
+>
+	{#if deleteTarget}
+		<form
+			method="POST"
+			action="?/delete"
+			use:enhance={closing(() => deleteDialog)}
+			class="space-y-4 p-5"
+		>
+			<input type="hidden" name="id" value={deleteTarget.id} />
+			<input type="hidden" name="kind" value={deleteTarget.kind} />
+			<h2 id="artifact-delete-title" class="text-sm font-semibold">Delete {deleteTarget.name}?</h2>
+			<p class="text-sm opacity-80">
+				{deleteTarget.kind === 'webapp'
+					? 'DevHarbour stops the app and its draft, and removes every saved version. Copies that you pushed to Git stay in the remote.'
+					: 'DevHarbour removes every version of this Page. The Agent does not import it again.'}
+			</p>
+			{#if form?.message}<p role="alert" class="text-sm text-[#bf616a]">{form.message}</p>{/if}
+			<div class="flex justify-end gap-2">
+				<button type="button" class={btn} onclick={() => deleteDialog?.close()}>Cancel</button>
+				<button
+					class="inline-flex h-8 items-center gap-1.5 rounded-md bg-[#bf616a] px-3 text-sm font-medium text-white hover:bg-[#a5535b] active:scale-[.98] disabled:opacity-50"
+					disabled={pending}><Trash2 size={14} /> {pending ? 'Deleting…' : 'Delete'}</button
+				>
+			</div>
+		</form>
+	{/if}
 </dialog>
 
 <!-- eslint-enable svelte/no-navigation-without-resolve -->

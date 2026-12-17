@@ -7,6 +7,7 @@ import {
 	appServiceTargets,
 	appSummary,
 	createWebApp,
+	deleteWebApp,
 	editWebApp,
 	pauseWebAppEdit,
 	reviewWebAppDraft,
@@ -230,5 +231,17 @@ export const actions: Actions = {
 			return failure(cause, 'Could not stop the web app.');
 		}
 		redirect(303, `${url.pathname}?app=${id}`);
+	},
+	delete: async ({ request, url }) => {
+		try {
+			const form = await request.formData();
+			const id = field(form, 'id');
+			if (!ID.test(id)) throw new Error('Unknown artifact.');
+			if (field(form, 'kind') === 'webapp') await deleteWebApp(id);
+			else await pageLibrary.remove(id);
+		} catch (cause) {
+			return failure(cause, 'Could not delete the artifact.');
+		}
+		redirect(303, url.pathname);
 	}
 };
