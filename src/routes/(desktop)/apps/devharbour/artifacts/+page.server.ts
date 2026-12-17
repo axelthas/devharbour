@@ -2,6 +2,7 @@ import { error, fail, redirect } from '@sveltejs/kit';
 import { pageLibrary } from '$lib/server/artifacts/pages';
 import { saveArtifactSecret } from '$lib/server/artifacts/secrets';
 import { MarketplaceError, marketplace } from '$lib/server/artifacts/marketplace';
+import { callbackUrl } from '$lib/server/artifacts/marketplaceOAuth';
 import {
 	applyAppChange,
 	appReview,
@@ -39,7 +40,7 @@ const ID = /^[a-f0-9]{64}$/;
 /** Return the library list or a review, app or immutable Page detail. */
 export const load: PageServerLoad = async ({ url, setHeaders }) => {
 	setHeaders({ 'cache-control': 'no-store' });
-	const market = await marketplace.status();
+	const market = { ...(await marketplace.status()), callback: publicCallback(url) };
 	const none = { market, listing: null };
 	const pageId = url.searchParams.get('page');
 	const appId = url.searchParams.get('app');
@@ -125,6 +126,26 @@ function failure(cause: unknown, fallback: string, marketplacePublishId?: string
 	});
 }
 
+/** Return the OAuth redirect URI of this DevHarbour. ORIGIN wins, as in the origin check. */
+function publicCallback(url: URL) {
+	return callbackUrl(process.env.ORIGIN || url.origin);
+}
+
+/** Save the marketplace source fields of the source dialog. */
+async function saveSource(form: FormData) {
+	const clientId = form.get('oauthClientId');
+	await marketplace.configure(
+		{
+			host: field(form, 'host'),
+			browseRoot: field(form, 'browseRoot'),
+			publishTo: field(form, 'publishTo'),
+			topic: field(form, 'topic'),
+			oauthClientId: typeof clientId === 'string' ? clientId : ''
+		},
+		String(form.get('token') ?? '')
+	);
+}
+
 /** Read a marketplace project ID from the form. */
 function projectId(form: FormData) {
 	const value = Number(field(form, 'project'));
@@ -164,20 +185,28 @@ export const actions: Actions = {
 	},
 	marketplaceSource: async ({ request, url }) => {
 		try {
-			const form = await request.formData();
-			await marketplace.configure(
-				{
-					host: field(form, 'host'),
-					browseRoot: field(form, 'browseRoot'),
-					publishTo: field(form, 'publishTo'),
-					topic: field(form, 'topic')
-				},
-				field(form, 'token')
-			);
+			await saveSource(await request.formData());
 		} catch (cause) {
 			return failure(cause, 'Could not save the marketplace source.');
 		}
 		redirect(303, `${url.pathname}?view=marketplace&rescan=1`);
+	},
+	// Save the source, then return the GitLab authorization URL for the browser to open.
+	marketplaceConnect: async ({ request, url }) => {
+		try {
+			await saveSource(await request.formData());
+			return { authorize: await marketplace.beginOAuth(publicCallback(url)) };
+		} catch (cause) {
+			return failure(cause, 'Could not start the GitLab sign-in.');
+		}
+	},
+	marketplaceDisconnect: async ({ url }) => {
+		try {
+			await marketplace.disconnect();
+		} catch (cause) {
+			return failure(cause, 'Could not disconnect from GitLab.');
+		}
+		redirect(303, `${url.pathname}?view=marketplace`);
 	},
 	marketplacePublish: async ({ request, url }) => {
 		let id: string | undefined;

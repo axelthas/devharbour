@@ -1,6 +1,8 @@
 <script lang="ts">
 	import { enhance } from '$app/forms';
 	import { resolve } from '$app/paths';
+	import { page } from '$app/state';
+	import { untrack } from 'svelte';
 	import { fade, fly } from 'svelte/transition';
 	import type { SubmitFunction } from '@sveltejs/kit';
 	import {
@@ -10,6 +12,8 @@
 		GitFork,
 		Globe,
 		FileCode2,
+		LogIn,
+		LogOut,
 		RefreshCw,
 		Settings,
 		Store,
@@ -18,12 +22,13 @@
 	import { btn, iconBtn, input, label, primary } from '$lib/artifactUi';
 	import {
 		lineage,
+		OAUTH_NOTICE,
 		remixSlug,
 		variantDepth,
 		type MarketplaceFamilyView,
 		type MarketplaceLink,
 		type MarketplaceListingView,
-		type MarketplaceSourceView
+		type MarketplaceStatusView
 	} from '$lib/artifactMarketplace';
 
 	interface Props {
@@ -34,7 +39,7 @@
 			checked: string;
 			error?: string;
 		} | null;
-		market: { source?: MarketplaceSourceView; hasToken: boolean };
+		market: MarketplaceStatusView;
 		apps: { id: string; kind?: 'page'; origin?: MarketplaceLink; marketplace?: MarketplaceLink }[];
 		query: string;
 		pending: boolean;
@@ -51,11 +56,36 @@
 			`${library}?${item?.kind === 'page' ? 'page' : 'app'}=${item?.id ?? ''}`
 	};
 	let sourceDialog = $state<HTMLDialogElement>();
+	/** Return the source dialog fields of a saved source, or the defaults. */
+	const fieldsOf = (saved = market.source) => ({
+		host: saved?.host ?? 'gitlab.com',
+		browseRoot: saved?.browseRoot ?? '',
+		publishTo: saved?.publishTo ?? '',
+		topic: saved?.topic ?? 'devharbour-artifact',
+		oauthClientId: saved?.oauthClientId ?? ''
+	});
+	// Typed values stay in state, so a failed save or connect keeps them. A newly saved source
+	// replaces them. The host also drives the link to the GitLab application settings.
+	let fields = $state(untrack(() => fieldsOf()));
+	$effect(() => {
+		const saved = fieldsOf(market.source);
+		untrack(() => (fields = saved));
+	});
+	const oauth = $derived(market.auth?.method === 'oauth' ? market.auth : undefined);
+	const notice = $derived(OAUTH_NOTICE[page.url.searchParams.get('gitlab') ?? '']);
 
-	/** Submit the source form and close the dialog once the server accepts it. */
+	/**
+	 * Submit the source form and close the dialog once the server accepts it. Connect returns the
+	 * GitLab authorization URL; the browser then leaves DevHarbour for GitLab.
+	 */
 	const saveSource: SubmitFunction = (input) => {
 		const after = submit(input);
 		return async (options) => {
+			const data = options.result.type === 'success' ? options.result.data : undefined;
+			if (typeof data?.authorize === 'string' && data.authorize.startsWith('https://')) {
+				window.location.assign(data.authorize);
+				return;
+			}
 			if (options.result.type === 'redirect') sourceDialog?.close();
 			if (typeof after === 'function') await after(options);
 			else await options.update();
@@ -105,6 +135,7 @@
 	{#if market.source}
 		<span class="font-mono">{market.source.host}/{market.source.browseRoot}</span>
 		<span class="opacity-70">topic <code class="font-mono">{market.source.topic}</code></span>
+		{#if oauth}<span class="opacity-70">signed in as <b>@{oauth.account}</b></span>{/if}
 		{#if listing && !listing.error}<span class="tabular-nums opacity-70"
 				>{listing.families.length} artifacts from {listing.scanned} projects{listing.skipped
 					? `, ${listing.skipped} without a valid manifest at a version tag`
@@ -126,6 +157,14 @@
 </div>
 {#if message}<p role="alert" class="border-b border-[#bf616a]/40 bg-[#bf616a]/10 px-4 py-2 text-sm">
 		{message}
+	</p>{:else if notice}<p
+		role={notice.ok ? 'status' : 'alert'}
+		class="border-b px-4 py-2 text-sm {notice.ok
+			? 'border-[#a3be8c]/40 bg-[#a3be8c]/15'
+			: 'border-[#bf616a]/40 bg-[#bf616a]/10'}"
+	>
+		{notice.text}{#if notice.ok && oauth}
+			Signed in as <b>@{oauth.account}</b>.{/if}
 	</p>{/if}
 
 <div class="relative min-h-0 flex-1 overflow-auto p-4">
@@ -367,18 +406,13 @@
 			<b>Publish to</b>.
 		</p>
 		<label class={label}
-			>GitLab host<input
-				name="host"
-				class={input}
-				value={market.source?.host ?? 'gitlab.com'}
-				required
-			/></label
+			>GitLab host<input name="host" class={input} bind:value={fields.host} required /></label
 		>
 		<label class={label}
 			>Browse from<input
 				name="browseRoot"
 				class="{input} font-mono"
-				value={market.source?.browseRoot ?? ''}
+				bind:value={fields.browseRoot}
 				placeholder="TernDev/sandbox"
 				required
 			/></label
@@ -387,7 +421,7 @@
 			>Publish to<input
 				name="publishTo"
 				class="{input} font-mono"
-				value={market.source?.publishTo ?? ''}
+				bind:value={fields.publishTo}
 				placeholder="TernDev/sandbox/your-name"
 				required
 			/></label
@@ -396,23 +430,82 @@
 			>Discovery topic<input
 				name="topic"
 				class="{input} font-mono"
-				value={market.source?.topic ?? 'devharbour-artifact'}
+				bind:value={fields.topic}
 			/></label
 		>
-		<label class={label}
-			>Access token<input
-				name="token"
-				type="password"
-				autocomplete="off"
-				class={input}
-				placeholder={market.hasToken
-					? 'Saved. Leave empty to keep it.'
-					: 'Personal access token with api scope'}
-			/></label
-		>
+		<fieldset class="space-y-2 rounded-lg border border-[#d8dee9] p-3 dark:border-[#434c5e]">
+			<legend class="px-1 text-xs font-semibold">GitLab sign-in</legend>
+			{#if oauth}
+				<input type="hidden" name="oauthClientId" value={market.source?.oauthClientId ?? ''} />
+				<div class="flex items-center justify-between gap-2">
+					<p class="flex items-center gap-1.5 text-sm">
+						<Check size={14} class="text-[#a3be8c]" /> Connected as <b>@{oauth.account}</b>
+					</p>
+					<button
+						class="{btn} h-7 text-xs"
+						formaction="?/marketplaceDisconnect"
+						formnovalidate
+						disabled={pending}><LogOut size={13} /> Disconnect</button
+					>
+				</div>
+			{:else}
+				<label class={label}
+					>OAuth application ID<input
+						name="oauthClientId"
+						class="{input} font-mono"
+						autocomplete="off"
+						bind:value={fields.oauthClientId}
+					/></label
+				>
+				<details class="text-xs" open={!market.source?.oauthClientId}>
+					<summary class="cursor-pointer opacity-80">Create the application in GitLab once</summary>
+					<ol class="mt-1.5 list-decimal space-y-1 pl-5 opacity-80">
+						<li>
+							Open
+							<!-- eslint-disable-next-line svelte/no-navigation-without-resolve -- external GitLab page -->
+							<a
+								class="underline"
+								href="https://{fields.host.trim() || 'gitlab.com'}/-/user_settings/applications"
+								target="_blank"
+								rel="noreferrer">Applications</a
+							> in your GitLab user settings and add a new application.
+						</li>
+						<li>
+							Set the redirect URI to <code class="font-mono break-all select-all"
+								>{market.callback}</code
+							>.
+						</li>
+						<li>Clear <b>Confidential</b>. Select the <code>api</code> scope.</li>
+						<li>Save the application and paste its application ID above.</li>
+					</ol>
+				</details>
+				<button
+					class="{primary} w-full justify-center"
+					formaction="?/marketplaceConnect"
+					disabled={pending}><LogIn size={14} /> Connect to GitLab</button
+				>
+			{/if}
+		</fieldset>
+		<details class="text-xs" open={market.auth?.method === 'token'}>
+			<summary class="cursor-pointer opacity-80">Use an access token instead</summary>
+			<label class="{label} mt-2"
+				>Access token<input
+					name="token"
+					type="password"
+					autocomplete="off"
+					class={input}
+					placeholder={market.auth?.method === 'token' || (oauth && market.hasToken)
+						? 'Saved. Leave empty to keep it.'
+						: 'Personal access token with api scope'}
+				/></label
+			>
+			<p class="mt-1 opacity-70">
+				For GitLab instances without an OAuth application. A GitLab sign-in replaces it.
+			</p>
+		</details>
 		<p class="text-xs opacity-70">
-			The token stays on this install. DevHarbour sends it only to this host, for the API and for
-			Git over HTTPS.
+			Sign-in tokens stay on this install. DevHarbour sends them only to this host, for the API and
+			for Git over HTTPS.
 		</p>
 		<div class="flex justify-end gap-2 pt-1">
 			<button type="button" class={btn} onclick={() => sourceDialog?.close()}>Cancel</button>

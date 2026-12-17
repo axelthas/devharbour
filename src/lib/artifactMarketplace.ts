@@ -34,7 +34,30 @@ export interface MarketplaceSourceView {
 	browseRoot: string;
 	publishTo: string;
 	topic: string;
+	oauthClientId?: string;
 }
+
+/** Source, sign-in method and OAuth redirect URI, as the artifacts page loads them. */
+export interface MarketplaceStatusView {
+	source?: MarketplaceSourceView;
+	hasToken: boolean;
+	auth?: { method: 'oauth'; account: string } | { method: 'token' };
+	callback: string;
+}
+
+/** Operator text for the result of a GitLab sign-in, keyed by the gitlab query value. */
+export const OAUTH_NOTICE: Record<string, { ok: boolean; text: string }> = {
+	connected: { ok: true, text: 'Connected to GitLab.' },
+	denied: { ok: false, text: 'GitLab sign-in was cancelled.' },
+	expired: {
+		ok: false,
+		text: 'The GitLab sign-in expired or the source changed. Connect to GitLab again.'
+	},
+	failed: {
+		ok: false,
+		text: 'GitLab sign-in failed. Check the application ID, the redirect URI, the api scope and that Confidential is cleared.'
+	}
+};
 
 export interface MarketplaceLink {
 	projectId: number;
