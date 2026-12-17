@@ -85,7 +85,8 @@ describe.skipIf(!image)('web app networks', () => {
 		].join('');
 		const result = await call('execute', {
 			target_id: target,
-			command: `node -e "${probe.replace(/"/g, '\\"')}"`,
+			// Pass the probe over stdin so the shell never interprets its JavaScript.
+			command: `printf '%s' '${Buffer.from(probe).toString('base64')}' | base64 -d | node --input-type=commonjs`,
 			goal: 'Check internet, sibling HTTP and multicast from the draft.',
 			wait_seconds: 30
 		});
