@@ -8,6 +8,7 @@
 	import { serviceShellCommand } from '$lib/containerOpenTargets';
 	import { setDockPromotion } from '$lib/dockPromotion';
 	import BrainAccessButton from './BrainAccessButton.svelte';
+	import ContainerScreenshot from './ContainerScreenshot.svelte';
 	import DevcontainerControls from './DevcontainerControls.svelte';
 	import PortList from './PortList.svelte';
 	import ServiceIdentityDialog from './ServiceIdentityDialog.svelte';
@@ -175,6 +176,9 @@
 					<span>{container.isPromoted ? 'In dock' : 'Add to dock'}</span>
 				</button>
 				<BrainAccessButton {container} />
+			{/if}
+			{#if !transition && container.hasVnc && container.state === 'running'}
+				<ContainerScreenshot {container} />
 			{/if}
 			<DevcontainerControls
 				{container}

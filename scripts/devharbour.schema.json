@@ -104,6 +104,14 @@
 					"maximum": 65535,
 					"default": 3100
 				},
+				"brain-public-screenshots": {
+					"type": "boolean",
+					"title": "One-time public screenshot links",
+					"description": "When public MCP access is on, allow anyone holding a screenshot link to download that frame once within 60 seconds. Brain still needs a screenshot grant.",
+					"x-section": "ai",
+					"x-apply": "recreate",
+					"default": false
+				},
 				"brain-token-file": {
 					"type": "string",
 					"title": "MCP token file",

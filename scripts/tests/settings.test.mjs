@@ -138,6 +138,15 @@ test('remote exposure requires explicit approval', (t) => {
 		true
 	);
 });
+test('one-time public screenshots are a managed JSON setting and require exposure approval', (t) => {
+	const f = fixture(t);
+	const before = read(f);
+	f.config.settings['brain-public-screenshots'] = true;
+	const payload = { operation: 'save', revision: before.revision, config: f.config };
+	assert.equal(request(f, payload).status, 409);
+	assert.equal(request(f, { ...payload, allowExposure: true }).ok, true);
+	assert.equal(JSON.parse(readFileSync(f.path, 'utf8')).settings['brain-public-screenshots'], true);
+});
 test('password rotation uses a private new file and keeps the previous file', (t) => {
 	const f = fixture(t);
 	const before = read(f);

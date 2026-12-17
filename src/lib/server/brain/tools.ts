@@ -9,7 +9,16 @@
  */
 import { BRAIN_GRANT_MINUTES, type BrainGrantMinutes } from '../../brainTypes.js';
 import type { BrainExecution, BrainGrant } from './state.js';
-import { GOAL_LIMIT, brainState, recordAudit } from './state.js';
+import { GOAL_LIMIT, brainDocker, brainState, recordAudit } from './state.js';
+import {
+	publicScreenshotScope,
+	screenshotDashboardOrigin,
+	screenshotFileScope,
+	screenshotGrantIsCurrent,
+	screenshotViews
+} from './screenshotFiles.js';
+import { containerScreenshot, ScreenshotError } from '../vncScreenshot.js';
+import { isScreenshotQuality, SCREENSHOT_QUALITIES } from '../../screenshotQuality.js';
 import {
 	BrainAccessError,
 	grantView,
@@ -48,7 +57,10 @@ export interface ToolDefinition {
 }
 
 export interface ToolResult {
-	content: { type: 'text'; text: string }[];
+	content: (
+		| { type: 'text'; text: string }
+		| { type: 'image'; data: string; mimeType: 'image/jpeg' }
+	)[];
 	structuredContent?: Record<string, unknown>;
 	isError?: boolean;
 }
@@ -70,6 +82,34 @@ export const BRAIN_TOOLS: ToolDefinition[] = [
 		description:
 			'List the containers that the operator granted to you. Only these targets accept commands. Grants expire, and they end when a container stops, restarts or is rebuilt; call this tool again when a target_id is rejected. Choose the target that matches the task. If more than one target could match, ask the user which one to use.',
 		inputSchema: { type: 'object', properties: {}, additionalProperties: false },
+		annotations: { readOnlyHint: true, openWorldHint: false }
+	},
+	{
+		name: 'capture_screenshot',
+		title: 'Capture a granted container display',
+		description:
+			'Capture the granted display and return a private dashboard link when configured. Requires a target_id from list_targets with screenshot_allowed true. No input goes to the display.',
+		inputSchema: {
+			type: 'object',
+			properties: {
+				target_id: id,
+				brighten: { type: 'boolean' },
+				delivery: {
+					type: 'string',
+					enum: ['link', 'inline', 'file', 'public'],
+					description:
+						'Use link for a signed-in dashboard view, file for an authenticated connector download, or public for a one-time link when the operator enables it.'
+				},
+				quality: {
+					type: 'string',
+					enum: SCREENSHOT_QUALITIES,
+					description:
+						'Defaults to native for dashboard and one-time links, and compact otherwise. Large images may exceed the inline size limit.'
+				}
+			},
+			required: ['target_id'],
+			additionalProperties: false
+		},
 		annotations: { readOnlyHint: true, openWorldHint: false }
 	},
 	{
@@ -393,10 +433,11 @@ export async function callTool(name: string, input: unknown): Promise<ToolResult
 		const known =
 			cause instanceof ToolInputError ||
 			cause instanceof BrainAccessError ||
+			cause instanceof ScreenshotError ||
 			cause instanceof BrainExecutionError;
 		const message = known ? (cause as Error).message : 'The tool failed unexpectedly';
 		const denied =
-			(cause instanceof BrainAccessError && [404, 410].includes(cause.status)) ||
+			(cause instanceof BrainAccessError && [403, 404, 410].includes(cause.status)) ||
 			(cause instanceof BrainExecutionError && cause.status === 404);
 		recordAudit({
 			tool: name,
@@ -437,6 +478,97 @@ async function runTool(
 	describe: (target: string | undefined, detail: string) => void,
 	links: AuditLinks
 ): Promise<ToolResult> {
+	if (name === 'capture_screenshot') {
+		const args = argumentsOf(input, ['target_id', 'brighten', 'quality', 'delivery']);
+		const origin = screenshotDashboardOrigin();
+		const publicShare = publicScreenshotScope.getStore();
+		const delivery = args.delivery ?? (publicShare ? 'public' : origin ? 'link' : 'inline');
+		const quality =
+			args.quality === undefined
+				? delivery === 'link' || delivery === 'public'
+					? 'native'
+					: 'compact'
+				: args.quality;
+		if (!isScreenshotQuality(quality))
+			throw new ToolInputError('quality must be compact, balanced, or native');
+		const targetId = text(args, 'target_id', true, 64);
+		const boost = flag(args, 'brighten');
+		if (
+			delivery !== 'link' &&
+			delivery !== 'inline' &&
+			delivery !== 'file' &&
+			delivery !== 'public'
+		)
+			throw new ToolInputError('delivery must be link, inline, file, or public');
+		const files = screenshotFileScope.getStore();
+		const grant = await liveGrant(targetId);
+		links.grantId = grant.id;
+		describe(grant.containerName, 'Capture container display');
+		if (!grant.allowScreenshot)
+			throw new BrainAccessError('The operator did not allow screenshots for this grant.', 403);
+		const info = await brainDocker().getContainer(grant.containerId).inspect();
+		if (info.Id !== grant.containerId || info.State.StartedAt !== grant.startedAt)
+			throw new BrainAccessError(
+				'The container run changed. Ask the operator for a new grant.',
+				410
+			);
+		if (delivery === 'public' && !publicShare)
+			throw new ScreenshotError(
+				'The operator has not enabled public screenshot links on this listener.',
+				502
+			);
+		if (delivery === 'file' && !files)
+			throw new ScreenshotError('File delivery requires the authenticated MCP listener.', 502);
+		if (delivery === 'link' && !origin)
+			throw new ScreenshotError(
+				'Set the DevHarbour dashboard ORIGIN to create browser links.',
+				502
+			);
+		const image = await containerScreenshot(info, { boost, quality });
+		if ((await liveGrant(targetId)) !== grant || !screenshotGrantIsCurrent(grant))
+			throw new BrainAccessError('Screenshot access ended.', 410);
+		if (delivery === 'public' && publicShare) {
+			const file = publicShare.files.issue(grant, image);
+			const url = new URL(file.path, publicShare.origin).href;
+			return {
+				content: [
+					{ type: 'text', text: `One-time screenshot download: ${url} (expires ${file.expiresAt})` }
+				],
+				structuredContent: { ...file, url }
+			};
+		}
+		if (delivery === 'link' && origin) {
+			const view = screenshotViews.issue(grant, image);
+			const url = new URL(view.path, origin).href;
+			return {
+				content: [
+					{
+						type: 'text',
+						text: `Open screenshot in DevHarbour: ${url} (expires ${view.expiresAt})`
+					}
+				],
+				structuredContent: { url, expiresAt: view.expiresAt }
+			};
+		}
+		if (delivery === 'file' && files) {
+			const file = files.issue(grant, image);
+			return {
+				content: [
+					{
+						type: 'text',
+						text: 'Screenshot captured. Download it with the authenticated DevHarbour connection.'
+					}
+				],
+				structuredContent: { file }
+			};
+		}
+		if (image.length > 750_000)
+			throw new ScreenshotError(
+				'Screenshot exceeds the MCP image size limit. Use authenticated file delivery, choose a lower quality, or download from the dashboard.',
+				502
+			);
+		return { content: [{ type: 'image', data: image.toString('base64'), mimeType: 'image/jpeg' }] };
+	}
 	if (name === 'list_targets') {
 		argumentsOf(input, []);
 		pruneExpiredGrants();
@@ -444,6 +576,7 @@ async function runTool(
 			const view = grantView(grant);
 			return {
 				target_id: view.id,
+				...(view.allowScreenshot ? { screenshot_allowed: true } : {}),
 				name: view.containerName,
 				kind: view.kind,
 				...(view.composeProject ? { compose_project: view.composeProject } : {}),

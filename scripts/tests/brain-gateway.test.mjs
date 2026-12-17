@@ -8,7 +8,7 @@ import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, before, test } from 'node:test';
-import { loadBrain } from './brain-harness.mjs';
+import { fakeDocker, loadBrain, runningContainer, target } from './brain-harness.mjs';
 
 const TOKEN = 'a'.repeat(40);
 let brain;
@@ -18,8 +18,13 @@ before(async () => {
 after(() => brain.cleanup());
 
 /** Start a listener on an ephemeral loopback port and close it after the test. */
-async function listen(t, handle) {
-	const server = brain.gateway.createBrainServer({ token: TOKEN, port: 0 }, handle);
+async function listen(t, handle, settings = {}, localOnly = false) {
+	const server = brain.gateway.createBrainServer(
+		{ token: TOKEN, port: 0, ...settings },
+		handle,
+		true,
+		localOnly
+	);
 	await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
 	t.after(() => new Promise((resolve) => server.close(resolve)));
 	return `http://127.0.0.1:${server.address().port}`;
@@ -193,4 +198,182 @@ test('local AI listener enables grant controls without enabling an external endp
 		await local.close();
 	}
 	assert.equal(brain.access.brainStatus().enabled, false);
+});
+
+/** Issue one file through the authenticated request context with a fake Docker target. */
+async function screenshotFixture(t) {
+	const id = '2'.repeat(64);
+	const info = runningContainer(id);
+	brain.state.resetBrainStateForTesting(fakeDocker(new Map([[id, info]])));
+	const grant = brain.access.createGrant(target(id, { allowScreenshot: true }), 60);
+	const bytes = Buffer.alloc(800_000, 123); // Above the inline MCP cap.
+	const base = await listen(t, async ({ id: requestId, expired }) => {
+		const store = brain.screenshotFiles.screenshotFileScope.getStore();
+		const file = store.issue(grant, bytes, expired ? Date.now() - 121_000 : Date.now());
+		return { jsonrpc: '2.0', id: requestId, result: { structuredContent: { file } } };
+	});
+	return { base, bytes, grant, info };
+}
+
+/** Request file metadata via MCP, not through an unauthenticated download. */
+async function issueScreenshot(base, expired = false) {
+	const reply = await post(base, { jsonrpc: '2.0', id: 1, expired });
+	assert.equal(reply.status, 200);
+	return (await reply.json()).result.structuredContent.file;
+}
+
+const fileHeaders = { Authorization: `Bearer ${TOKEN}` };
+
+test('screenshot references are private, listener-scoped and usable only once', async (t) => {
+	const { base, bytes } = await screenshotFixture(t);
+	const peer = await listen(t, async () => null);
+	const file = await issueScreenshot(base);
+	const url = base + file.path;
+	assert.match(file.path, /^\/mcp\/screenshot-files\/[0-9a-f]{48}$/);
+	assert.equal(file.sizeBytes, bytes.length);
+	assert.equal((await fetch(url)).status, 401);
+	assert.equal((await fetch(url, { headers: { Authorization: 'Bearer wrong' } })).status, 401);
+	assert.equal(
+		(await fetch(url, { headers: { ...fileHeaders, Origin: 'https://example.test' } })).status,
+		403
+	);
+	assert.equal((await fetch(peer + file.path, { headers: fileHeaders })).status, 404);
+	const results = await Promise.all([
+		fetch(url, { headers: fileHeaders }),
+		fetch(url, { headers: fileHeaders })
+	]);
+	assert.deepEqual(results.map((response) => response.status).sort(), [200, 404]);
+	const image = results.find((response) => response.ok);
+	assert.equal(image.headers.get('content-type'), file.mimeType);
+	assert.equal(image.headers.get('cache-control'), 'no-store');
+	assert.match(image.headers.get('content-disposition'), /container-screenshot\.jpg/);
+	assert.deepEqual(Buffer.from(await image.arrayBuffer()), bytes);
+});
+
+test('expired screenshot references and restarted or revoked grants cannot release bytes', async (t) => {
+	const { base, grant, info } = await screenshotFixture(t);
+	const checkDenied = async (file) => {
+		const response = await fetch(base + file.path, { headers: fileHeaders });
+		assert.equal(response.status, 404);
+		assert.deepEqual(await response.json(), { error: 'Screenshot unavailable' });
+	};
+	await checkDenied(await issueScreenshot(base, true));
+	const restarted = await issueScreenshot(base);
+	info.State.StartedAt = 'changed';
+	await checkDenied(restarted);
+	assert.equal(brain.state.brainState.grants.has(grant.id), false);
+	info.State.StartedAt = grant.startedAt;
+	const next = brain.access.createGrant(target(grant.containerId, { allowScreenshot: true }), 60);
+	const files = new brain.screenshotFiles.ScreenshotFiles();
+	const revoked = files.issue(next, Buffer.from('private'));
+	brain.access.revokeGrant(next.id, 'Test revocation');
+	assert.equal(await files.redeem(revoked.path.split('/').at(-1)), undefined);
+});
+
+test('dashboard screenshot links allow repeat views only while their grant is current', async () => {
+	const { screenshotDashboardOrigin, screenshotViews } = brain.screenshotFiles;
+	assert.equal(
+		screenshotDashboardOrigin('https://dashboard.example:8443/'),
+		'https://dashboard.example:8443'
+	);
+	assert.equal(screenshotDashboardOrigin('https://dashboard.example/mcp'), undefined);
+	assert.equal(screenshotDashboardOrigin('https://user:secret@dashboard.example'), undefined);
+	const id = '3'.repeat(64);
+	const info = runningContainer(id);
+	brain.state.resetBrainStateForTesting(fakeDocker(new Map([[id, info]])));
+	const grant = brain.access.createGrant(target(id, { allowScreenshot: true }), 60);
+	const bytes = Buffer.from('screenshot fixture');
+	try {
+		const { path } = screenshotViews.issue(grant, bytes);
+		assert.match(path, /^\/screenshots\/[a-f0-9]{48}$/);
+		const ref = path.split('/').at(-1);
+		assert.deepEqual(await screenshotViews.redeem(ref), bytes);
+		assert.deepEqual(await screenshotViews.redeem(ref), bytes);
+		const expired = screenshotViews
+			.issue(grant, bytes, Date.now() - 301_000)
+			.path.split('/')
+			.at(-1);
+		assert.equal(await screenshotViews.redeem(expired), undefined);
+		brain.access.revokeGrant(grant.id, 'Test revocation');
+		assert.equal(await screenshotViews.redeem(ref), undefined);
+	} finally {
+		screenshotViews.clear();
+	}
+});
+
+test('public screenshots only enable from an explicit true in managed JSON', async (t) => {
+	const { brainSettings } = brain.gateway;
+	const directory = await mkdtemp(join(tmpdir(), 'ddash-screenshot-settings-'));
+	t.after(() => rm(directory, { recursive: true, force: true }));
+	const path = join(directory, 'config.json');
+	const env = { BRAIN_MCP_TOKEN: TOKEN, BRAIN_MCP_PUBLIC_SCREENSHOTS: '1' };
+	assert.equal(brainSettings(env).publicScreenshotLinks, undefined);
+	assert.equal(brainSettings({ ...env, DEVHARBOUR_CONFIG: path }).publicScreenshotLinks, undefined);
+	for (const [value, enabled] of [
+		[undefined, undefined],
+		[false, undefined],
+		['true', undefined],
+		[true, true]
+	]) {
+		await writeFile(
+			path,
+			JSON.stringify({ schemaVersion: 1, settings: { 'brain-public-screenshots': value } })
+		);
+		assert.equal(brainSettings({ ...env, DEVHARBOUR_CONFIG: path }).publicScreenshotLinks, enabled);
+	}
+	await writeFile(path, '{');
+	assert.equal(brainSettings({ ...env, DEVHARBOUR_CONFIG: path }).publicScreenshotLinks, undefined);
+});
+
+/** Issue a public reference using the same request-local store as capture_screenshot. */
+async function publicFixture(t, enabled = true, localOnly = false) {
+	const id = '4'.repeat(64);
+	const info = runningContainer(id);
+	brain.state.resetBrainStateForTesting(fakeDocker(new Map([[id, info]])));
+	const grant = brain.access.createGrant(target(id, { allowScreenshot: true }), 60);
+	const bytes = Buffer.from('fixture');
+	const base = await listen(
+		t,
+		async ({ expired }) => {
+			const context = brain.screenshotFiles.publicScreenshotScope.getStore();
+			return {
+				origin: context?.origin,
+				file: context?.files.issue(grant, bytes, Date.now() - (expired ? 61_000 : 0))
+			};
+		},
+		{ publicScreenshotLinks: enabled, publicUrl: 'https://gateway.example:10000/mcp' },
+		localOnly
+	);
+	return { base, grant, bytes };
+}
+
+test('public screenshot routes are off by default and unavailable on the local listener', async (t) => {
+	for (const [enabled, local] of [
+		[false, false],
+		[true, true]
+	]) {
+		const { base } = await publicFixture(t, enabled, local);
+		assert.deepEqual(await (await post(base, {})).json(), {});
+		assert.equal((await fetch(base + '/mcp/screenshot-download/' + 'a'.repeat(48))).status, 404);
+	}
+});
+
+test('public screenshot download needs only its link; it is single-use and grant-bound', async (t) => {
+	const { base, grant, bytes } = await publicFixture(t);
+	assert.equal((await post(base, {}, { Authorization: '' })).status, 401);
+	const { origin, file } = await (await post(base, {})).json();
+	assert.equal(origin, 'https://gateway.example:10000');
+	assert.match(file.path, /^\/mcp\/screenshot-download\/[a-f0-9]{48}$/);
+	assert.ok(Date.parse(file.expiresAt) - Date.now() <= 60_000);
+	assert.equal((await fetch(base + file.path, { method: 'HEAD' })).status, 405);
+	const results = await Promise.all([fetch(base + file.path), fetch(base + file.path)]);
+	assert.deepEqual(results.map((r) => r.status).sort(), [200, 404]);
+	const download = results.find((r) => r.ok);
+	assert.equal(download.headers.get('cache-control'), 'no-store');
+	assert.deepEqual(Buffer.from(await download.arrayBuffer()), bytes);
+	const expired = (await (await post(base, { expired: true })).json()).file;
+	assert.equal((await fetch(base + expired.path)).status, 404);
+	const revoked = (await (await post(base, {})).json()).file;
+	brain.access.revokeGrant(grant.id, 'Test revocation');
+	assert.equal((await fetch(base + revoked.path)).status, 404);
 });

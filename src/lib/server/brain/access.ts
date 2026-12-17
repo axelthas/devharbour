@@ -200,6 +200,7 @@ export async function reconcileGrants(now = Date.now()): Promise<void> {
 export function grantView(grant: BrainGrant): BrainGrantView {
 	return {
 		id: grant.id,
+		...(grant.allowScreenshot ? { allowScreenshot: true } : {}),
 		intent: grant.intent,
 		...(grant.timeRequest?.status === 'pending'
 			? { timeRequest: { ...grant.timeRequest, at: new Date(grant.timeRequest.at).toISOString() } }

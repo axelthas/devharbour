@@ -1,7 +1,7 @@
 /**
  * Dedicated HTTP listener for the Brain MCP endpoint. It is separate from the dashboard
  * listener, so publishing it (for example with Tailscale Funnel) never exposes the dashboard
- * UI, its cookies or its other routes. Every request needs the bearer token.
+ * UI or its cookies. Only opt-in, single-use screenshot downloads omit bearer authentication.
  */
 import { createHash, timingSafeEqual } from 'node:crypto';
 import { readFileSync } from 'node:fs';
@@ -10,11 +10,21 @@ import type { IncomingMessage, Server, ServerResponse } from 'node:http';
 import { pruneExpiredGrants } from './access.js';
 import { handleMcpMessage, type JsonRpcResponse } from './mcp.js';
 import { brainState } from './state.js';
+import {
+	SCREENSHOT_FILE_ROUTE,
+	PUBLIC_SCREENSHOT_ROUTE,
+	publicScreenshotScope,
+	screenshotPublicOrigin,
+	ScreenshotFiles,
+	screenshotFileScope,
+	screenshotViews
+} from './screenshotFiles.js';
 
 export interface BrainSettings {
 	token: string;
 	port: number;
 	publicUrl?: string;
+	publicScreenshotLinks?: boolean;
 }
 
 export const MCP_PATH = '/mcp';
@@ -55,7 +65,23 @@ export function brainSettings(env: Record<string, string | undefined>): BrainSet
 		if (parsed.protocol !== 'https:' || parsed.username || parsed.password)
 			throw new Error('BRAIN_MCP_PUBLIC_URL must be an HTTPS URL without credentials');
 	}
-	return { token, port, publicUrl };
+	return {
+		token,
+		port,
+		publicUrl,
+		...(publicScreenshotsConfigured(env.DEVHARBOUR_CONFIG) ? { publicScreenshotLinks: true } : {})
+	};
+}
+
+/** Read the managed JSON setting at startup. Missing, unreadable or invalid config stays off. */
+function publicScreenshotsConfigured(path: string | undefined): boolean {
+	if (!path?.startsWith('/')) return false;
+	try {
+		const config = JSON.parse(readFileSync(path, 'utf8'));
+		return config?.schemaVersion === 1 && config?.settings?.['brain-public-screenshots'] === true;
+	} catch {
+		return false;
+	}
 }
 
 /** Compare fixed-length digests, so timing reveals neither content nor length. */
@@ -111,16 +137,30 @@ export function createBrainServer(
 	registerGateway = true,
 	localOnly = false
 ): Server {
-	if (registerGateway) brainState.gateway = { publicUrl: settings.publicUrl, localOnly };
+	const gateway = { publicUrl: settings.publicUrl, localOnly };
+	if (registerGateway) brainState.gateway = gateway;
 	let active = 0;
+	const files = new ScreenshotFiles();
+	const publicFiles =
+		settings.publicScreenshotLinks && !localOnly ? new ScreenshotFiles(false, true) : undefined;
 	// Expired grants also end while nobody calls the endpoint or opens the dashboard.
-	const sweep = setInterval(() => pruneExpiredGrants(), 5000);
+	const sweep = setInterval(() => {
+		pruneExpiredGrants();
+		files.sweep();
+		publicFiles?.sweep();
+		screenshotViews.sweep();
+	}, 5000);
 	sweep.unref();
 
 	async function serve(request: IncomingMessage, response: ServerResponse): Promise<void> {
-		const path = new URL(request.url ?? '/', 'http://localhost').pathname;
-		if (path !== MCP_PATH) return send(response, 404, { error: 'Not found' });
-		if (!bearerMatches(request.headers.authorization, settings.token))
+		const requestUrl = new URL(request.url ?? '/', 'http://localhost');
+		const path = requestUrl.pathname;
+		const publicFile =
+			publicFiles && !requestUrl.search ? PUBLIC_SCREENSHOT_ROUTE.exec(path) : null;
+		const file = SCREENSHOT_FILE_ROUTE.exec(path);
+		if (path !== MCP_PATH && !file && !publicFile)
+			return send(response, 404, { error: 'Not found' });
+		if (!publicFile && !bearerMatches(request.headers.authorization, settings.token))
 			return send(
 				response,
 				401,
@@ -130,6 +170,41 @@ export function createBrainServer(
 		// Brain calls server to server. A browser origin indicates a cross-site request.
 		if (request.headers.origin)
 			return send(response, 403, { error: 'Browser requests are not accepted' });
+		if (file || publicFile) {
+			if (request.method !== 'GET')
+				return send(response, 405, { error: 'Use GET' }, { Allow: 'GET' });
+			if (active >= MAX_CONCURRENT_REQUESTS)
+				return send(response, 503, { error: 'Too many concurrent requests' });
+			active++;
+			try {
+				const image = publicFile
+					? await publicFiles?.redeem(publicFile[1])
+					: await files.redeem(file![1]);
+				if (!image) return send(response, 404, { error: 'Screenshot unavailable' });
+				response.writeHead(200, {
+					'Cache-Control': 'no-store',
+					'Content-Type': 'image/jpeg',
+					'Content-Length': image.length,
+					'Content-Disposition': 'attachment; filename="container-screenshot.jpg"',
+					'X-Content-Type-Options': 'nosniff',
+					'Referrer-Policy': 'no-referrer',
+					'X-Robots-Tag': 'noindex, nofollow'
+				});
+				const deadline = setTimeout(() => response.destroy(), 15_000);
+				try {
+					await new Promise<void>((resolve) => {
+						if (response.destroyed) return resolve();
+						response.once('close', resolve);
+						response.end(image, resolve);
+					});
+				} finally {
+					clearTimeout(deadline);
+				}
+			} finally {
+				active--;
+			}
+			return;
+		}
 		if (request.method !== 'POST')
 			return send(response, 405, { error: 'Use POST' }, { Allow: 'POST' });
 		if (!/^application\/json\s*(;|$)/i.test(request.headers['content-type'] ?? ''))
@@ -156,7 +231,12 @@ export function createBrainServer(
 					error: { code: -32700, message: 'Parse error' }
 				});
 			}
-			const reply = await handle(message);
+			const origin = publicFiles && screenshotPublicOrigin(gateway.publicUrl);
+			const reply = await screenshotFileScope.run(files, () =>
+				publicFiles && origin
+					? publicScreenshotScope.run({ files: publicFiles, origin }, () => handle(message))
+					: handle(message)
+			);
 			if (!reply) return send(response, 202);
 			send(response, 200, reply);
 		} finally {
@@ -173,7 +253,9 @@ export function createBrainServer(
 	});
 	server.on('close', () => {
 		clearInterval(sweep);
-		if (registerGateway) brainState.gateway = undefined;
+		files.clear();
+		publicFiles?.clear();
+		if (registerGateway && brainState.gateway === gateway) brainState.gateway = undefined;
 	});
 	return server;
 }

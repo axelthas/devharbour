@@ -194,7 +194,11 @@ export async function listDashboardContainers(): Promise<ContainerData[]> {
 			...(composeKind ? { composeKind } : {}),
 			...(composePresenter ? { composePresenter } : {}),
 			networks: containerNetworks(c.NetworkSettings?.Networks),
-			networkPresets: resolveNetworkPresets(labels)
+			networkPresets: resolveNetworkPresets(labels),
+			hasVnc:
+				c.State === 'running' &&
+				!labels['devharbour.artifact.role'] &&
+				(c.Ports ?? []).some((port) => port.PrivatePort === 5904 && port.Type === 'tcp')
 		});
 	}
 

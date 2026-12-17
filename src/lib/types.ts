@@ -45,6 +45,8 @@ export interface ContainerData {
 	composePresenter?: 'generic' | 'web' | 'database' | 'profile';
 	/** Docker networks of the container, sorted by name. Empty or missing when unknown. */
 	networks?: ContainerNetwork[];
+	/** Container declares TCP 5904 in Docker metadata; reachability is checked on capture. */
+	hasVnc?: boolean;
 	/** Networks and seats declared in devcontainer.json under customizations.devcontainer-dashboard */
 	networkPresets?: NetworkPreset[];
 }

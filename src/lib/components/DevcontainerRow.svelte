@@ -17,6 +17,7 @@
 	import NetworkChips from './NetworkChips.svelte';
 	import DevcontainerControls from './DevcontainerControls.svelte';
 	import BrainAccessButton from './BrainAccessButton.svelte';
+	import ContainerScreenshot from './ContainerScreenshot.svelte';
 	import ServiceIdentityDialog from './ServiceIdentityDialog.svelte';
 
 	interface Props {
@@ -190,6 +191,9 @@
 				</span>
 			{/if}
 			{#if !transition}<BrainAccessButton {container} />{/if}
+			{#if !transition && container.hasVnc && container.state === 'running'}
+				<ContainerScreenshot {container} />
+			{/if}
 			<DevcontainerControls
 				{container}
 				{actions}
