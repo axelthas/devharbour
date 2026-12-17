@@ -1,7 +1,9 @@
 import { AUTH_COOKIE_NAME, assertAuthConfigured, isSessionValid } from '$lib/server/auth';
 import { sameOrigin } from '$lib/server/requestPolicy';
 import type { Handle } from '@sveltejs/kit';
-const PUBLIC_PATHS = new Set(['/login', '/setup', '/robots.txt']);
+import { MARKETPLACE_OAUTH_CALLBACK_PATH } from '$lib/artifactMarketplace';
+// The GitLab OAuth callback checks its own single-use state; see its route for the reason.
+const PUBLIC_PATHS = new Set(['/login', '/setup', '/robots.txt', MARKETPLACE_OAUTH_CALLBACK_PATH]);
 
 /** Prevent an embedded service from navigating its frame into the operator UI. */
 function protectDocument(response: Response, route: string | null): Response {

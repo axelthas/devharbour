@@ -1,4 +1,5 @@
-import { mkdtemp, rm, stat } from 'node:fs/promises';
+import { pkceChallenge } from './marketplaceOAuth';
+import { mkdtemp, readFile, rm, stat } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
@@ -520,5 +521,197 @@ describe('marketplace listing and publishing', () => {
 		await market.configure(source, 'glpat-secret');
 		expect(await market.versionFor(9, 'b'.repeat(40))).toEqual({ tag: 'v3', pushed: true });
 		expect(await market.versionFor(9, 'c'.repeat(40))).toEqual({ tag: 'v4', pushed: false });
+	});
+});
+
+/** Read a form-encoded request body from a recorded fake fetch call. */
+const formBody = (init: RequestInit) => new URLSearchParams(String(init.body));
+
+/** A fake GitLab that issues OAuth tokens and answers the user endpoint. */
+function oauthGitLab(extra: Record<string, Route> = {}) {
+	let issued = 0;
+	return fakeFetch({
+		'POST /oauth/token': () => {
+			issued++;
+			return {
+				access_token: `access-${issued}`,
+				refresh_token: `refresh-${issued}`,
+				expires_in: 7200,
+				scope: 'api',
+				token_type: 'Bearer'
+			};
+		},
+		'GET /api/v4/user': () => ({ username: 'axel' }),
+		'POST /oauth/revoke': () => ({}),
+		...extra
+	});
+}
+
+const oauthSource = { ...source, oauthClientId: 'app-id-123' };
+const callback = 'https://devharbour.example.ts.net/api/artifacts/marketplace/oauth/callback';
+
+/** Start a sign-in and return its state and challenge from the authorization URL. */
+async function begin(market: ReturnType<typeof createMarketplace>) {
+	const url = new URL(await market.beginOAuth(callback));
+	return {
+		url,
+		state: url.searchParams.get('state')!,
+		challenge: url.searchParams.get('code_challenge')!
+	};
+}
+
+describe('GitLab OAuth sign-in', () => {
+	it('matches the RFC 7636 Appendix B S256 example', () => {
+		expect(pkceChallenge('dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk')).toBe(
+			'E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM'
+		);
+	});
+
+	it('asks for the application ID before it starts a sign-in', async () => {
+		const market = createMarketplace(root, oauthGitLab().fetcher);
+		await market.configure(source, '');
+		await expect(market.beginOAuth(callback)).rejects.toThrow('application ID');
+		expect(() => parseMarketplaceSource({ ...source, oauthClientId: 'has space' })).toThrow(
+			'application ID'
+		);
+	});
+
+	it('builds a PKCE authorization request for the configured host', async () => {
+		const market = createMarketplace(root, oauthGitLab().fetcher);
+		await market.configure(oauthSource, '');
+		const { url, state, challenge } = await begin(market);
+		expect(url.origin + url.pathname).toBe('https://gitlab.com/oauth/authorize');
+		expect(Object.fromEntries(url.searchParams)).toMatchObject({
+			client_id: 'app-id-123',
+			redirect_uri: callback,
+			response_type: 'code',
+			scope: 'api',
+			code_challenge_method: 'S256'
+		});
+		expect(state).toMatch(/^[A-Za-z0-9_-]{43}$/);
+		expect(challenge).toMatch(/^[A-Za-z0-9_-]{43}$/);
+	});
+
+	it('exchanges the code with the verifier, stores the grant privately and uses it', async () => {
+		const { fetcher, calls } = oauthGitLab({
+			'GET /api/v4/groups/TernDev%2Fsandbox/projects': () => []
+		});
+		const market = createMarketplace(root, fetcher);
+		await market.configure(oauthSource, '');
+		const { state } = await begin(market);
+		expect(await market.completeOAuth({ state, code: 'the-code', error: '' })).toBe('connected');
+
+		const exchange = formBody(calls.find((call) => call.url.endsWith('/oauth/token'))!.init);
+		expect(exchange.get('grant_type')).toBe('authorization_code');
+		expect(exchange.get('code')).toBe('the-code');
+		expect(exchange.get('redirect_uri')).toBe(callback);
+		expect(exchange.has('client_secret')).toBe(false);
+		expect(exchange.get('code_verifier')).toMatch(/^[A-Za-z0-9_-]{64}$/);
+
+		const status = await market.status();
+		expect(status).toMatchObject({ hasToken: true, auth: { method: 'oauth', account: 'axel' } });
+		expect(JSON.stringify(status)).not.toContain('access-1');
+		expect((await stat(join(root, 'oauth.json'))).mode & 0o077).toBe(0);
+
+		await market.list(true);
+		const headers = calls.at(-1)!.init.headers as Record<string, string>;
+		expect(headers.authorization).toBe('Bearer access-1');
+		expect(headers['PRIVATE-TOKEN']).toBeUndefined();
+		const env = await market.gitEnv('https://gitlab.com/TernDev/sandbox/axel/app.git');
+		expect(Buffer.from(env.GIT_CONFIG_VALUE_0.split(' ').at(-1)!, 'base64').toString()).toBe(
+			'oauth2:access-1'
+		);
+	});
+
+	it('accepts a state once and reports cancelled sign-ins', async () => {
+		const market = createMarketplace(root, oauthGitLab().fetcher);
+		await market.configure(oauthSource, '');
+		expect(await market.completeOAuth({ state: 'forged', code: 'x', error: '' })).toBe('expired');
+		const first = await begin(market);
+		expect(
+			await market.completeOAuth({ state: first.state, code: '', error: 'access_denied' })
+		).toBe('denied');
+		const second = await begin(market);
+		expect(await market.completeOAuth({ state: second.state, code: 'c', error: '' })).toBe(
+			'connected'
+		);
+		expect(await market.completeOAuth({ state: second.state, code: 'c', error: '' })).toBe(
+			'expired'
+		);
+	});
+
+	it('expires a pending sign-in after ten minutes', async () => {
+		let clock = 1_000_000;
+		const market = createMarketplace(root, oauthGitLab().fetcher, () => clock);
+		await market.configure(oauthSource, '');
+		const { state } = await begin(market);
+		clock += 10 * 60_000 + 1;
+		expect(await market.completeOAuth({ state, code: 'c', error: '' })).toBe('expired');
+	});
+
+	it('refreshes an expiring token once and keeps the rotated refresh token', async () => {
+		let clock = 1_000_000;
+		const { fetcher, calls } = oauthGitLab();
+		const market = createMarketplace(root, fetcher, () => clock);
+		await market.configure(oauthSource, '');
+		const { state } = await begin(market);
+		await market.completeOAuth({ state, code: 'c', error: '' });
+		clock += 2 * 60 * 60_000;
+		const remote = 'https://gitlab.com/TernDev/sandbox/axel/app.git';
+		const [a, b] = await Promise.all([market.gitEnv(remote), market.gitEnv(remote)]);
+		expect(a).toEqual(b);
+		expect(Buffer.from(a.GIT_CONFIG_VALUE_0.split(' ').at(-1)!, 'base64').toString()).toBe(
+			'oauth2:access-2'
+		);
+		const refreshes = calls.filter(
+			(call) =>
+				call.url.endsWith('/oauth/token') &&
+				formBody(call.init).get('grant_type') === 'refresh_token'
+		);
+		expect(refreshes).toHaveLength(1);
+		expect(formBody(refreshes[0].init).get('refresh_token')).toBe('refresh-1');
+		const saved = JSON.parse(await readFile(join(root, 'oauth.json'), 'utf8'));
+		expect(saved.refreshToken).toBe('refresh-2');
+	});
+
+	it('removes the grant when GitLab refuses the refresh token', async () => {
+		let clock = 1_000_000;
+		let refuse = false;
+		const base = oauthGitLab();
+		const fetcher = (async (input: string | URL, init: RequestInit = {}) =>
+			refuse && String(input).endsWith('/oauth/token')
+				? new Response(JSON.stringify({ error: 'invalid_grant' }), { status: 400 })
+				: base.fetcher(input, init)) as typeof fetch;
+		const market = createMarketplace(root, fetcher, () => clock);
+		await market.configure(oauthSource, '');
+		const { state } = await begin(market);
+		await market.completeOAuth({ state, code: 'c', error: '' });
+		refuse = true;
+		clock += 3 * 60 * 60_000;
+		await expect(market.list(true)).rejects.toThrow('Connect to GitLab again');
+		expect((await market.status()).auth).toBeUndefined();
+	});
+
+	it('prefers the OAuth grant over a saved token and ends it on a host change', async () => {
+		const market = createMarketplace(root, oauthGitLab().fetcher);
+		await market.configure(oauthSource, 'glpat-secret');
+		const { state } = await begin(market);
+		await market.completeOAuth({ state, code: 'c', error: '' });
+		expect((await market.status()).auth).toEqual({ method: 'oauth', account: 'axel' });
+		await market.configure({ ...oauthSource, host: 'gitlab.example.com' }, '');
+		expect((await market.status()).auth).toEqual({ method: 'token' });
+		await expect(stat(join(root, 'oauth.json'))).rejects.toThrow();
+	});
+
+	it('disconnects and asks GitLab to revoke the token', async () => {
+		const { fetcher, calls } = oauthGitLab();
+		const market = createMarketplace(root, fetcher);
+		await market.configure(oauthSource, '');
+		const { state } = await begin(market);
+		await market.completeOAuth({ state, code: 'c', error: '' });
+		await market.disconnect();
+		expect((await market.status()).hasToken).toBe(false);
+		const revoke = calls.find((call) => call.url.endsWith('/oauth/revoke'))!;
+		expect(formBody(revoke.init).get('token')).toBe('access-1');
 	});
 });

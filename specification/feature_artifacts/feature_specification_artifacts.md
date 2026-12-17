@@ -346,13 +346,40 @@ production behavior.
 - The Artifacts app has a **Library** and a **Marketplace** view. The Marketplace view is
   `?view=marketplace` and reads the forge only when it opens.
 - The operator configures one source: provider (GitLab), host, **Browse from** group,
-  **Publish to** group, discovery topic (default `devharbour-artifact`) and an access token
-  with the `api` scope. **Publish to** must be **Browse from** or a group below it, so
+  **Publish to** group, discovery topic (default `devharbour-artifact`) and a GitLab sign-in.
+  **Publish to** must be **Browse from** or a group below it, so
   the operator's own artifacts are listed. Example for Tern: browse `TernDev/sandbox`,
   publish to `TernDev/sandbox/<person>`.
-- The source and token are stored below the artifact root in `.marketplace/`, with mode 0600. Reads report only whether a token exists. The API refuses redirects. Git receives
-  the token only for HTTPS remotes on the configured host, through Git configuration
+- The source, the OAuth grant and the token are stored below the artifact root in `.marketplace/`, with mode 0600. Reads report only the sign-in method and the GitLab account name. The API refuses redirects. Git receives
+  the credential only for HTTPS remotes on the configured host, through Git configuration
   environment variables and not through command arguments.
+
+### GitLab sign-in
+
+Every DevHarbour has one dedicated owner, so DevHarbour acts as the GitLab account of that owner.
+
+- **Connect to GitLab** is the default. The owner creates one OAuth application in GitLab
+  (user settings, Applications) with the redirect URI that the source dialog shows,
+  **Confidential** cleared and the `api` scope, and saves its application ID in the source.
+  The redirect URI is `<origin>/api/artifacts/marketplace/oauth/callback`. `ORIGIN` sets the
+  origin when it is set; otherwise the request origin is used.
+- DevHarbour is a public client: authorization code with PKCE (S256), no client secret.
+  The state is random, single use, kept in process memory and valid for ten minutes. A
+  restart drops pending sign-ins.
+- The callback route is public, because the SameSite=Strict session cookie is not sent on the
+  redirect from GitLab. It accepts only a state that this process issued. It answers with a
+  page that navigates to the marketplace from the DevHarbour origin, so that navigation
+  carries the session cookie. The page sends no referrer.
+- The `api` scope covers the REST API and Git over HTTPS. The API receives the access token
+  as `Authorization: Bearer`; Git receives it with the `oauth2` user name.
+- DevHarbour refreshes the access token five minutes before it expires, one refresh at a
+  time, and stores the rotated refresh token. When GitLab refuses the refresh token,
+  DevHarbour removes the grant and asks the owner to connect again.
+- A change of host or application ID removes the grant. **Disconnect** removes the grant and
+  asks GitLab to revoke the access token.
+- A personal access token with the `api` scope stays available under **Use an access token
+  instead**, for instances without an OAuth application. When both exist, the OAuth grant is
+  used.
 
 ### Listing
 
@@ -393,8 +420,13 @@ production behavior.
 
 ### Marketplace verification
 
-- Configure the Tern source with a personal token. Publish a web app from the library and
-  confirm the project, the tag, the description and the topic in GitLab.
+- Configure the Tern source and connect to GitLab. Confirm the account name in the source
+  dialog. Publish a web app from the library and confirm the project, the tag, the
+  description and the topic in GitLab.
+- Publish again more than two hours after connecting. Confirm that the push succeeds after
+  a token refresh.
+- Disconnect. Confirm that the application no longer has access in GitLab (user settings,
+  Applications, Authorized applications).
 - From a second DevHarbour with another person's token, install that tag. Confirm the
   install review, the Stopped state and the origin.
 - Remix it, publish the fork, and confirm that it appears as a variant of the original.

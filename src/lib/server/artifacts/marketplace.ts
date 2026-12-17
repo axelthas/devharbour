@@ -2,7 +2,8 @@
  * Artifact marketplace on a Git forge. Listings are web app repositories under one configured
  * namespace that carry the discovery topic and a valid manifest at a version tag. DevHarbour
  * publishes to one configured namespace and remixes by forking into it. Only GitLab is supported.
- * The access token stays in a private file; reads report only whether it exists.
+ * The owner signs in with GitLab OAuth, or saves a personal access token as a fallback. The OAuth
+ * grant and the token stay in private files; reads report only the sign-in method and account.
  */
 import { randomUUID } from 'node:crypto';
 import { constants } from 'node:fs';
@@ -16,6 +17,16 @@ import {
 	type AppNeed
 } from './manifest.js';
 import { defaultPreview, PREVIEW_LIMIT, validPreview } from './preview.js';
+import {
+	authorizeUrl,
+	createFlows,
+	OAuthError,
+	parseClientId,
+	parseGrant,
+	pkcePair,
+	tokenRequest,
+	type OAuthGrant
+} from './marketplaceOAuth.js';
 
 export const DEFAULT_TOPIC = 'devharbour-artifact';
 const HOST = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$/;
@@ -25,6 +36,9 @@ const TOPIC = /^[a-z0-9][a-z0-9-]{0,63}$/;
 const SLUG = /^[a-z0-9](?:[a-z0-9-]{0,98}[a-z0-9])?$/;
 const TAG = /^v([1-9][0-9]{0,8})$/;
 const MAX_TOKEN = 1024;
+const MAX_GRANT = 16_384;
+/** Refresh an OAuth access token this long before it expires, so a Git push does not race it. */
+const REFRESH_MARGIN = 5 * 60_000;
 const MAX_PAGES = 5;
 const defaultRoot = join(
 	process.env.DASHBOARD_ARTIFACT_ROOT ?? '/dashboard-ai/artifacts',
@@ -37,12 +51,22 @@ export interface MarketplaceSource {
 	browseRoot: string;
 	publishTo: string;
 	topic: string;
+	/** Application ID of the GitLab OAuth application. Not a secret. */
+	oauthClientId?: string;
 }
+
+/** How DevHarbour signs in to GitLab. OAuth wins when both are present. */
+export type MarketplaceAuth = { method: 'oauth'; account: string } | { method: 'token' };
 
 export interface MarketplaceStatus {
 	source?: MarketplaceSource;
+	/** True when DevHarbour has a credential for the source: an OAuth grant or a token. */
 	hasToken: boolean;
+	auth?: MarketplaceAuth;
 }
+
+/** Result of the OAuth callback, used as the query value of the return page. */
+export type OAuthOutcome = 'connected' | 'denied' | 'expired' | 'failed';
 
 /** One installable repository at its newest version tag. */
 export interface MarketplaceListing {
@@ -175,7 +199,20 @@ export function parseMarketplaceSource(input: Record<string, unknown>): Marketpl
 	if (!TOPIC.test(topic)) {
 		throw new MarketplaceError('Use a topic of lowercase letters, digits and hyphens.');
 	}
-	return { provider: 'gitlab', host, browseRoot, publishTo, topic };
+	let oauthClientId: string | undefined;
+	try {
+		oauthClientId = parseClientId(input.oauthClientId);
+	} catch (cause) {
+		throw new MarketplaceError((cause as Error).message);
+	}
+	return {
+		provider: 'gitlab',
+		host,
+		browseRoot,
+		publishTo,
+		topic,
+		...(oauthClientId ? { oauthClientId } : {})
+	};
 }
 
 /** Validate the last path segment of a new project. */
@@ -278,8 +315,15 @@ function project(value: GitLabProject): ForgeProject {
 }
 
 /** Create a marketplace bound to one state directory and one fetch implementation. */
-export function createMarketplace(root = defaultRoot, fetcher: typeof fetch = fetch) {
+export function createMarketplace(
+	root = defaultRoot,
+	fetcher: typeof fetch = fetch,
+	now: () => number = Date.now
+) {
 	let cache: { key: string; at: number; result: MarketplaceListResult } | undefined;
+	const flows = createFlows(now);
+	// One refresh at a time: GitLab rotates the refresh token, so a second refresh would fail.
+	let refreshing: Promise<OAuthGrant> | undefined;
 
 	/** Read the saved source, or undefined when the operator has not configured one. */
 	async function source(): Promise<MarketplaceSource | undefined> {
@@ -292,19 +336,33 @@ export function createMarketplace(root = defaultRoot, fetcher: typeof fetch = fe
 		}
 	}
 
-	/** Read the token without following links and refuse files that others can read. */
-	async function token(): Promise<string | undefined> {
-		const file = await open(join(root, 'token'), constants.O_RDONLY | constants.O_NOFOLLOW).catch(
+	/** Read a private state file without following links. Refuse files that others can read. */
+	async function privateFile(name: string, limit: number): Promise<string | undefined> {
+		const file = await open(join(root, name), constants.O_RDONLY | constants.O_NOFOLLOW).catch(
 			() => undefined
 		);
 		if (!file) return undefined;
 		try {
 			const stat = await file.stat();
-			if (!stat.isFile() || stat.mode & 0o077 || stat.size > MAX_TOKEN) return undefined;
+			if (!stat.isFile() || stat.mode & 0o077 || stat.size > limit) return undefined;
 			return (await file.readFile('utf8')).trim() || undefined;
 		} finally {
 			await file.close();
 		}
+	}
+
+	/** Read the personal access token. */
+	const token = () => privateFile('token', MAX_TOKEN);
+
+	/** Read the OAuth grant when it belongs to the configured host and application. */
+	async function grant(configured?: MarketplaceSource): Promise<OAuthGrant | undefined> {
+		const text = await privateFile('oauth.json', MAX_GRANT);
+		const value = text ? parseGrant(text) : undefined;
+		if (!value || !configured) return undefined;
+		if (value.host !== configured.host || value.clientId !== configured.oauthClientId) {
+			return undefined;
+		}
+		return value;
 	}
 
 	/** Write one private state file atomically. */
@@ -325,36 +383,102 @@ export function createMarketplace(root = defaultRoot, fetcher: typeof fetch = fe
 		await rm(join(root, 'listing.json'), { force: true });
 	}
 
-	/** Report the source and whether a token exists. Never return the token. */
+	/** Report the source and the sign-in method. Never return a token. Makes no network call. */
 	async function status(): Promise<MarketplaceStatus> {
-		return { source: await source(), hasToken: Boolean(await token()) };
+		const configured = await source();
+		const [oauth, secret] = await Promise.all([grant(configured), token()]);
+		const auth: MarketplaceAuth | undefined = oauth
+			? { method: 'oauth', account: oauth.account }
+			: secret
+				? { method: 'token' }
+				: undefined;
+		return { source: configured, hasToken: Boolean(auth), ...(auth ? { auth } : {}) };
 	}
 
-	/** Save the source. An empty token keeps the saved one. */
+	/**
+	 * Save the source. An empty token keeps the saved one. A new host or application ID ends the
+	 * OAuth grant, because the grant belongs to one application on one host.
+	 */
 	async function configure(input: Record<string, unknown>, newToken?: string) {
 		const parsed = parseMarketplaceSource(input);
 		const value = newToken?.trim();
 		if (value && (value.length > MAX_TOKEN || /\s/.test(value))) {
 			throw new MarketplaceError('The token must be one line of up to 1024 characters.');
 		}
+		const previous = await source();
+		const kept = await grant(previous);
 		await write('source.json', JSON.stringify(parsed));
 		if (value) await write('token', value);
+		if (kept && (kept.host !== parsed.host || kept.clientId !== parsed.oauthClientId)) {
+			await rm(join(root, 'oauth.json'), { force: true });
+		}
 		await forget();
 		return parsed;
 	}
 
-	/** Return the configured source and token, or explain what is missing. */
+	/** Return a valid access token, refreshing the grant when it expires soon. */
+	async function fresh(value: OAuthGrant): Promise<OAuthGrant> {
+		if (value.expiresAt - REFRESH_MARGIN > now()) return value;
+		refreshing ??= (async () => {
+			try {
+				const next = await tokenRequest(
+					fetcher,
+					value.host,
+					{
+						client_id: value.clientId,
+						refresh_token: value.refreshToken,
+						grant_type: 'refresh_token',
+						redirect_uri: value.redirectUri,
+						code_verifier: value.codeVerifier
+					},
+					now
+				);
+				const updated = { ...value, ...next };
+				await write('oauth.json', JSON.stringify(updated));
+				return updated;
+			} catch (cause) {
+				if (cause instanceof OAuthError && cause.grant) {
+					// The grant is gone at GitLab. Remove it so the UI asks the owner to connect again.
+					await rm(join(root, 'oauth.json'), { force: true });
+				}
+				throw new MarketplaceError(
+					cause instanceof OAuthError ? cause.message : 'Could not refresh the GitLab sign-in.'
+				);
+			} finally {
+				refreshing = undefined;
+			}
+		})();
+		return refreshing;
+	}
+
+	/** Return the credential to send: a fresh OAuth access token, else the saved token. */
+	async function credential(configured: MarketplaceSource) {
+		const oauth = await grant(configured);
+		if (oauth) return { method: 'oauth' as const, secret: (await fresh(oauth)).accessToken };
+		const secret = await token();
+		return secret ? { method: 'token' as const, secret } : undefined;
+	}
+
+	/** Return the configured source and credential, or explain what is missing. */
 	async function requireSource() {
-		const [configured, secret] = await Promise.all([source(), token()]);
+		const configured = await source();
 		if (!configured) throw new MarketplaceError('Set up the marketplace source first.');
-		if (!secret) throw new MarketplaceError('Add a GitLab access token to the marketplace source.');
-		return { configured, secret };
+		const auth = await credential(configured);
+		if (!auth) {
+			throw new MarketplaceError('Connect to GitLab in the marketplace source first.');
+		}
+		return { configured, auth };
 	}
 
 	/** Call the GitLab REST API. Redirects are refused so the token never leaves the host. */
 	async function api<T>(path: string, init: { method?: string; body?: unknown } = {}): Promise<T> {
-		const { configured, secret } = await requireSource();
+		const { configured, auth } = await requireSource();
 		const method = init.method ?? 'GET';
+		// GitLab takes OAuth tokens as Bearer and personal access tokens in PRIVATE-TOKEN.
+		const credentialHeader: Record<string, string> =
+			auth.method === 'oauth'
+				? { authorization: `Bearer ${auth.secret}` }
+				: { 'PRIVATE-TOKEN': auth.secret };
 		let url = `https://${configured.host}/api/v4${path}`;
 		let response: Response | undefined;
 		// Follow only redirects that stay on the configured host and API, so the token never leaves it.
@@ -364,7 +488,7 @@ export function createMarketplace(root = defaultRoot, fetcher: typeof fetch = fe
 				redirect: 'manual',
 				signal: AbortSignal.timeout(20_000),
 				headers: {
-					'PRIVATE-TOKEN': secret,
+					...credentialHeader,
 					accept: 'application/json',
 					...(init.body ? { 'content-type': 'application/json' } : {})
 				},
@@ -403,9 +527,20 @@ export function createMarketplace(root = defaultRoot, fetcher: typeof fetch = fe
 			if (hop === 3) throw new MarketplaceError('GitLab redirected too many times.');
 		}
 		response = response!;
-		if (response.status === 401) throw new MarketplaceError('GitLab rejected the access token.');
+		const oauth = auth.method === 'oauth';
+		if (response.status === 401) {
+			throw new MarketplaceError(
+				oauth
+					? 'GitLab rejected the sign-in. Connect to GitLab again.'
+					: 'GitLab rejected the access token.'
+			);
+		}
 		if (response.status === 403) {
-			throw new MarketplaceError('The access token lacks permission for this action.');
+			throw new MarketplaceError(
+				oauth
+					? 'Your GitLab account lacks permission for this action.'
+					: 'The access token lacks permission for this action.'
+			);
 		}
 		if (response.status === 404) {
 			throw new MarketplaceError('GitLab did not find that project or group.');
@@ -724,12 +859,13 @@ export function createMarketplace(root = defaultRoot, fetcher: typeof fetch = fe
 	}
 
 	/**
-	 * Return Git configuration environment that sends the token only to the configured host over
-	 * HTTPS. Environment variables keep the token out of the process argument list.
+	 * Return Git configuration environment that sends the credential only to the configured host
+	 * over HTTPS. Environment variables keep it out of the process argument list. GitLab accepts
+	 * OAuth access tokens and personal access tokens with the oauth2 user name.
 	 */
 	async function gitEnv(remote: string): Promise<Record<string, string>> {
-		const [configured, secret] = await Promise.all([source(), token()]);
-		if (!configured || !secret) return {};
+		const configured = await source();
+		if (!configured) return {};
 		let url: URL;
 		try {
 			url = new URL(remote);
@@ -737,7 +873,9 @@ export function createMarketplace(root = defaultRoot, fetcher: typeof fetch = fe
 			return {};
 		}
 		if (url.protocol !== 'https:' || url.hostname !== configured.host || url.port) return {};
-		const basic = Buffer.from(`oauth2:${secret}`).toString('base64');
+		const auth = await credential(configured);
+		if (!auth) return {};
+		const basic = Buffer.from(`oauth2:${auth.secret}`).toString('base64');
 		return {
 			GIT_CONFIG_COUNT: '1',
 			GIT_CONFIG_KEY_0: `http.https://${configured.host}/.extraHeader`,
@@ -745,9 +883,119 @@ export function createMarketplace(root = defaultRoot, fetcher: typeof fetch = fe
 		};
 	}
 
+	/**
+	 * Start a GitLab sign-in. Return the authorization URL for the browser. The PKCE verifier and
+	 * the state stay on the server.
+	 */
+	async function beginOAuth(redirectUri: string): Promise<string> {
+		const configured = await source();
+		if (!configured) throw new MarketplaceError('Set up the marketplace source first.');
+		if (!configured.oauthClientId) {
+			throw new MarketplaceError('Add the application ID of your GitLab OAuth application.');
+		}
+		const { verifier, challenge } = pkcePair();
+		const state = flows.start({
+			host: configured.host,
+			clientId: configured.oauthClientId,
+			redirectUri,
+			verifier
+		});
+		return authorizeUrl({
+			host: configured.host,
+			clientId: configured.oauthClientId,
+			redirectUri,
+			state,
+			challenge
+		});
+	}
+
+	/**
+	 * Finish a GitLab sign-in from the callback query. Only a state that this process issued, for
+	 * the source that is still configured, is accepted. Errors are logged without secrets.
+	 */
+	async function completeOAuth(input: {
+		state: string;
+		code: string;
+		error: string;
+	}): Promise<OAuthOutcome> {
+		const flow = input.state ? flows.take(input.state) : undefined;
+		if (!flow) return 'expired';
+		if (input.error) return input.error === 'access_denied' ? 'denied' : 'failed';
+		const configured = await source();
+		if (
+			!input.code ||
+			!configured ||
+			configured.host !== flow.host ||
+			configured.oauthClientId !== flow.clientId
+		) {
+			return 'expired';
+		}
+		try {
+			const issued = await tokenRequest(
+				fetcher,
+				flow.host,
+				{
+					client_id: flow.clientId,
+					code: input.code,
+					grant_type: 'authorization_code',
+					redirect_uri: flow.redirectUri,
+					code_verifier: flow.verifier
+				},
+				now
+			);
+			// Read the account name with the new token. It is the only identity DevHarbour shows.
+			const response = await fetcher(`https://${flow.host}/api/v4/user`, {
+				redirect: 'manual',
+				signal: AbortSignal.timeout(20_000),
+				headers: { authorization: `Bearer ${issued.accessToken}`, accept: 'application/json' }
+			});
+			if (!response.ok)
+				throw new OAuthError(`GitLab did not return the account (${response.status}).`);
+			const user = (await response.json()) as { username?: unknown };
+			if (typeof user.username !== 'string' || !user.username) {
+				throw new OAuthError('GitLab did not return the account name.');
+			}
+			const value: OAuthGrant = {
+				host: flow.host,
+				clientId: flow.clientId,
+				redirectUri: flow.redirectUri,
+				codeVerifier: flow.verifier,
+				account: user.username,
+				...issued
+			};
+			await write('oauth.json', JSON.stringify(value));
+			await forget();
+			return 'connected';
+		} catch (cause) {
+			const reason = cause instanceof OAuthError ? cause.message : 'unexpected error';
+			console.error(`[marketplace] GitLab sign-in failed: ${reason}`);
+			return 'failed';
+		}
+	}
+
+	/** End the GitLab sign-in: remove the grant and ask GitLab to revoke the token. */
+	async function disconnect() {
+		const text = await privateFile('oauth.json', MAX_GRANT);
+		const value = text ? parseGrant(text) : undefined;
+		await rm(join(root, 'oauth.json'), { force: true });
+		await forget();
+		if (!value) return;
+		// Best effort: the grant is already gone here even when GitLab cannot be reached.
+		await fetcher(`https://${value.host}/oauth/revoke`, {
+			method: 'POST',
+			redirect: 'manual',
+			signal: AbortSignal.timeout(10_000),
+			headers: { 'content-type': 'application/x-www-form-urlencoded' },
+			body: new URLSearchParams({ client_id: value.clientId, token: value.accessToken }).toString()
+		}).catch(() => undefined);
+	}
+
 	return {
 		status,
 		configure,
+		beginOAuth,
+		completeOAuth,
+		disconnect,
 		list,
 		find,
 		pageContent,
