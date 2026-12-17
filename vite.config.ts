@@ -39,6 +39,11 @@ function terminalDevPlugin(): Plugin {
 export default defineConfig({
 	// wraith() keeps Wraith's worker, Wasm, and font URLs intact during dependency prebundling.
 	plugins: [tailwindcss(), sveltekit(), wraith(), terminalDevPlugin()],
+	build: {
+		// The pixel puffin is small enough to inline. Keep it a file, so the favicon is cacheable
+		// and loads from a URL before sign-in.
+		assetsInlineLimit: (file) => (file.endsWith('/src/lib/assets/favicon.svg') ? false : undefined)
+	},
 	server: {
 		host: '0.0.0.0',
 		allowedHosts: true,

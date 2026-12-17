@@ -1,13 +1,13 @@
 /**
- * Generate the raster app icons from the DevHarbour puffin vector.
+ * Generate the raster app icons from the DevHarbour pixel puffin vector.
  *
  * iOS Safari ignores SVG icons for "Add to Home Screen". Without a PNG
  * apple-touch-icon it uses a page screenshot or a letter tile. This script
  * renders `src/lib/assets/favicon.svg` into `static/apple-touch-icon.png`.
  *
  * The icon is a full square without transparency: iOS applies its own corner
- * mask and fills transparent pixels with black. The puffin tile is scaled
- * into the square so that the iOS corner mask does not cut its frame.
+ * mask and fills transparent pixels with black. The puffin badge is scaled
+ * into the square so that the iOS corner mask does not cut its ring.
  *
  * Usage: node scripts/generate-app-icons.mjs
  * Requires the Playwright Chromium browser (`npx playwright install chromium`).
@@ -17,9 +17,9 @@ import { readFile } from 'node:fs/promises';
 import { chromium } from 'playwright';
 
 const SOURCE = 'src/lib/assets/favicon.svg';
-/** Nord polar night, the same colour as the tile background in the vector. */
+/** Nord polar night, the opaque background behind the badge. */
 const BACKGROUND = '#2e3440';
-/** Share of the square that the puffin tile fills. */
+/** Share of the square that the puffin badge fills. */
 const ARTWORK_SCALE = 0.84;
 const ICONS = [{ path: 'static/apple-touch-icon.png', size: 180 }];
 

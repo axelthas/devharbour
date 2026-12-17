@@ -1,9 +1,12 @@
 # DevHarbour
 
-Formerly Devcontainer Dashboard. Use DevHarbour in visible product text. The Nord
-puffin icon is `src/lib/assets/favicon.svg`; the full logo is `static/devharbour-logo.svg`.
-`static/apple-touch-icon.png` is rendered from the puffin icon by
-`node scripts/generate-app-icons.mjs`; regenerate and commit it when the icon changes.
+Formerly Devcontainer Dashboard. Use DevHarbour in visible product text. The brand
+is the pixel puffin and DEVHARBOUR lettering of the CLI banner in
+`scripts/devharbour_banner.py`. `python3 scripts/generate-brand-svgs.py` draws the
+puffin icon `src/lib/assets/favicon.svg` and the full logo `static/devharbour-logo.svg`
+from it; do not edit the vectors by hand. `static/apple-touch-icon.png` is rendered
+from the puffin icon by `node scripts/generate-app-icons.mjs`. After a banner change,
+run both scripts and commit the banner, vectors and PNG together.
 New CLI and direct registry launches use the container name `devharbour`.
 Isolated checkout builds default to unique `devharbour-local-*` names. Existing
 saved configurations retain their name unless the operator explicitly sets

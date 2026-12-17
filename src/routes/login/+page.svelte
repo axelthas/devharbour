@@ -23,7 +23,7 @@
 			<img src={brandIcon} alt="" aria-hidden="true" width="56" height="56" class="shrink-0" />
 			<div>
 				<h1 id="login-title" class="text-xl font-bold text-[#2e3440] dark:text-[#eceff4]">
-					<span>Dev</span><span class="text-[#5e81ac] dark:text-[#88c0d0]">Harbour</span>
+					<span>Dev</span><span class="text-[#41668d] dark:text-[#88c0d0]">Harbour</span>
 				</h1>
 				<p class="text-sm text-[#4c566a] dark:text-[#d8dee9]/70">
 					Enter your password to continue.

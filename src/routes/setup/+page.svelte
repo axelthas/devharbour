@@ -47,7 +47,7 @@
 			<div class="flex items-center gap-2.5">
 				<img src={brandIcon} alt="" aria-hidden="true" width="32" height="32" class="shrink-0" />
 				<span class="font-semibold text-[#2e3440] dark:text-[#eceff4]"
-					>Dev<span class="text-[#5e81ac] dark:text-[#88c0d0]">Harbour</span></span
+					>Dev<span class="text-[#41668d] dark:text-[#88c0d0]">Harbour</span></span
 				>
 			</div>
 			<h1
