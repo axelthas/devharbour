@@ -880,6 +880,12 @@ test('dashboard policy refuses service-origin writes and reads while allowing lo
 			`import { sameOrigin } from ${JSON.stringify(
 				new URL('../../src/lib/server/requestPolicy.ts', import.meta.url).href
 			)};`
+		],
+		[
+			"import { MARKETPLACE_OAUTH_CALLBACK_PATH } from '$lib/artifactMarketplace';",
+			`import { MARKETPLACE_OAUTH_CALLBACK_PATH } from ${JSON.stringify(
+				new URL('../../src/lib/artifactMarketplace.ts', import.meta.url).href
+			)};`
 		]
 	]);
 	const invoke = (method, headers, path = '/api/containers', valid = true, routeId = path) =>
@@ -906,6 +912,30 @@ test('dashboard policy refuses service-origin writes and reads while allowing lo
 	assert.equal((await invoke('POST', { origin: dashboardOrigin })).status, 200);
 	assert.equal((await invoke('POST', { origin: dashboardOrigin }, '/login', false)).status, 200);
 	assert.equal((await invoke('GET', {}, '/api/containers', false)).status, 401);
+	const callback = '/api/artifacts/marketplace/oauth/callback';
+	assert.equal(
+		(
+			await invoke(
+				'GET',
+				{ 'sec-fetch-site': 'cross-site', 'sec-fetch-mode': 'navigate' },
+				callback,
+				false
+			)
+		).status,
+		200
+	);
+	assert.equal(
+		(
+			await invoke(
+				'GET',
+				{ 'sec-fetch-site': 'cross-site', 'sec-fetch-mode': 'cors' },
+				callback,
+				false
+			)
+		).status,
+		403
+	);
+	assert.equal((await invoke('GET', {}, `${callback}/other`, false)).status, 401);
 	const shell = await invoke('GET', {}, '/');
 	assert.equal(shell.headers.get('content-security-policy'), "frame-ancestors 'none'");
 	assert.equal(shell.headers.get('x-frame-options'), 'DENY');

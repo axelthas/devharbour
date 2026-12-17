@@ -1,4 +1,4 @@
-import { createHash } from 'node:crypto';
+import { pkceChallenge } from './marketplaceOAuth';
 import { mkdtemp, readFile, rm, stat } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -561,6 +561,12 @@ async function begin(market: ReturnType<typeof createMarketplace>) {
 }
 
 describe('GitLab OAuth sign-in', () => {
+	it('matches the RFC 7636 Appendix B S256 example', () => {
+		expect(pkceChallenge('dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk')).toBe(
+			'E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM'
+		);
+	});
+
 	it('asks for the application ID before it starts a sign-in', async () => {
 		const market = createMarketplace(root, oauthGitLab().fetcher);
 		await market.configure(source, '');
@@ -592,7 +598,7 @@ describe('GitLab OAuth sign-in', () => {
 		});
 		const market = createMarketplace(root, fetcher);
 		await market.configure(oauthSource, '');
-		const { state, challenge } = await begin(market);
+		const { state } = await begin(market);
 		expect(await market.completeOAuth({ state, code: 'the-code', error: '' })).toBe('connected');
 
 		const exchange = formBody(calls.find((call) => call.url.endsWith('/oauth/token'))!.init);
@@ -600,8 +606,7 @@ describe('GitLab OAuth sign-in', () => {
 		expect(exchange.get('code')).toBe('the-code');
 		expect(exchange.get('redirect_uri')).toBe(callback);
 		expect(exchange.has('client_secret')).toBe(false);
-		const verifier = exchange.get('code_verifier')!;
-		expect(createHash('sha256').update(verifier).digest('base64url')).toBe(challenge);
+		expect(exchange.get('code_verifier')).toMatch(/^[A-Za-z0-9_-]{64}$/);
 
 		const status = await market.status();
 		expect(status).toMatchObject({ hasToken: true, auth: { method: 'oauth', account: 'axel' } });

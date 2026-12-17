@@ -1,3 +1,6 @@
+/** Exact route GitLab navigates to after marketplace OAuth consent. */
+export const MARKETPLACE_OAUTH_CALLBACK_PATH = '/api/artifacts/marketplace/oauth/callback';
+
 /** Client-safe marketplace shapes and helpers. The server module returns these shapes. */
 
 export interface MarketplaceNeedView {

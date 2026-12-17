@@ -5,11 +5,10 @@
  * protocol steps. The marketplace module stores the grant and decides when to refresh it.
  */
 import { createHash, randomBytes } from 'node:crypto';
+import { MARKETPLACE_OAUTH_CALLBACK_PATH } from '$lib/artifactMarketplace';
 
 /** One scope covers the REST API (list, publish, fork, topics) and Git over HTTPS. */
 export const OAUTH_SCOPE = 'api';
-/** The callback route. GitLab redirects the browser here after the owner approves access. */
-export const CALLBACK_PATH = '/api/artifacts/marketplace/oauth/callback';
 const CLIENT_ID = /^[A-Za-z0-9_-]{1,128}$/;
 const FLOW_TTL = 10 * 60_000;
 const MAX_FLOWS = 8;
@@ -61,16 +60,21 @@ export function parseClientId(value: unknown): string | undefined {
 
 /** Build the callback URL from the public origin of this DevHarbour. */
 export function callbackUrl(origin: string): string {
-	return new URL(CALLBACK_PATH, origin).href;
+	return new URL(MARKETPLACE_OAUTH_CALLBACK_PATH, origin).href;
 }
 
 /** Encode bytes as base64url without padding, as RFC 7636 requires. */
 const base64url = (value: Buffer) => value.toString('base64url');
 
+/** Derive the S256 challenge from a PKCE verifier as specified by RFC 7636. */
+export function pkceChallenge(verifier: string): string {
+	return base64url(createHash('sha256').update(verifier).digest());
+}
+
 /** Create a PKCE verifier and its S256 challenge. */
 export function pkcePair(): { verifier: string; challenge: string } {
 	const verifier = base64url(randomBytes(48));
-	const challenge = base64url(createHash('sha256').update(verifier).digest());
+	const challenge = pkceChallenge(verifier);
 	return { verifier, challenge };
 }
 
