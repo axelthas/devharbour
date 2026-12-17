@@ -1,5 +1,7 @@
 <script lang="ts">
 	import {
+		Maximize2,
+		Minimize2,
 		Sun,
 		Moon,
 		Box,
@@ -140,6 +142,13 @@
 	});
 	provideNotices();
 	const dock = new AppDock();
+	// Maximize changes classes only, so app frames, terminals and editors stay mounted.
+	let maximized = $state(false);
+
+	/** Leave maximized mode with Escape when the shell, not an app frame, has focus. */
+	function restoreWithEscape(event: KeyboardEvent) {
+		if (maximized && event.key === 'Escape' && !event.defaultPrevented) maximized = false;
+	}
 	const selected = $derived(dockService(page.params.serviceRef, page.params.port));
 	const appRoute = $derived(page.route.id === '/(desktop)/apps/[serviceRef]/[port]');
 	const containerRoute = $derived(page.route.id === '/(desktop)/containers/[id]/[app]');
@@ -972,6 +981,8 @@
 	}
 </script>
 
+<svelte:window onkeydown={restoreWithEscape} />
+
 <div class={dark ? 'dark' : ''}>
 	{#if !activityRoute && !settingsRoute && !artifactsRoute}{@render children()}{/if}
 	<div
@@ -981,7 +992,9 @@
 			<nav
 				id="devharbour-app-dock"
 				aria-label="DevHarbour app dock"
-				class="relative flex shrink-0 flex-col gap-2 border-r border-[#d8dee9] bg-[#e5e9f0] p-2 dark:border-[#434c5e] dark:bg-[#292f3b] {dockExpanded
+				class="relative {maximized
+					? 'hidden'
+					: 'flex'} shrink-0 flex-col gap-2 border-r border-[#d8dee9] bg-[#e5e9f0] p-2 dark:border-[#434c5e] dark:bg-[#292f3b] {dockExpanded
 					? ''
 					: 'w-14'}"
 				style:width={dockExpanded ? `${dockWidth}px` : undefined}
@@ -1234,7 +1247,9 @@
 				<!-- Toolbar popovers must extend below the header, above the active app. -->
 				<header
 					aria-label="App header"
-					class="relative z-40 flex h-14 shrink-0 items-center gap-1 overflow-x-clip border-b border-[#d8dee9] bg-[#e5e9f0] px-3 dark:border-[#434c5e] dark:bg-[#3b4252]"
+					class="relative z-40 {maximized
+						? 'hidden'
+						: 'flex'} h-14 shrink-0 items-center gap-1 overflow-x-clip border-b border-[#d8dee9] bg-[#e5e9f0] px-3 dark:border-[#434c5e] dark:bg-[#3b4252]"
 				>
 					{#if appRoute && selected}
 						{@const graphic = serviceGraphic(
@@ -1434,6 +1449,14 @@
 							aria-label="Phone layout"
 							title="Phone layout"><Smartphone size={18} /></a
 						><!-- eslint-enable svelte/no-navigation-without-resolve -->
+						<button
+							type="button"
+							class="dock-action"
+							aria-label="Maximize the app area"
+							aria-pressed={maximized}
+							title="Maximize the app area. Press Escape or use Restore to return."
+							onclick={() => (maximized = true)}><Maximize2 size={18} /></button
+						>
 						<a
 							href={resolve('/apps/devharbour/settings')}
 							class="dock-action {settingsRoute ? 'bg-[#d8dee9] dark:bg-[#434c5e]' : ''}"
@@ -1451,6 +1474,15 @@
 				</header>
 				<div class="relative flex min-h-0 flex-1">
 					<div class="relative min-w-0 flex-1">
+						{#if maximized}
+							<button
+								type="button"
+								class="absolute top-2 left-1/2 z-50 flex -translate-x-1/2 items-center gap-1.5 rounded-full border border-[#d8dee9] bg-[#e5e9f0]/90 px-3 py-1 text-xs opacity-40 shadow-md transition-opacity hover:opacity-100 focus-visible:opacity-100 dark:border-[#434c5e] dark:bg-[#3b4252]/90"
+								aria-label="Restore the DevHarbour layout"
+								title="Restore the dock, header and Brain pane (Escape)"
+								onclick={() => (maximized = false)}><Minimize2 size={14} /> Restore</button
+							>
+						{/if}
 						<div
 							class="absolute inset-0 overflow-auto {inApp ? 'pointer-events-none invisible' : ''}"
 							inert={inApp}
@@ -1727,7 +1759,7 @@
 							</div>
 						</div>
 					</div>
-					{#if brainPaneOpen}
+					{#if brainPaneOpen && !maximized}
 						<!-- The WAI-ARIA window splitter is a focusable separator controlled by arrows and Home. -->
 						<!-- svelte-ignore a11y_no_noninteractive_tabindex, a11y_no_noninteractive_element_interactions -->
 						<div
@@ -1750,7 +1782,7 @@
 						</div>
 					{/if}
 					<aside
-						hidden={!brainPaneOpen}
+						hidden={!brainPaneOpen || maximized}
 						id="brain-split-pane"
 						aria-label="Brain"
 						class="absolute inset-y-0 right-0 z-30 w-full sm:w-96 lg:relative lg:z-0 lg:h-full lg:w-[var(--brain-width)] lg:shrink-0"
