@@ -19,6 +19,7 @@ const BRAIN_MODULES = [
 	'viewers',
 	'access',
 	'screenshotFiles',
+	'recordings',
 	'tools',
 	'mcp',
 	'gateway',

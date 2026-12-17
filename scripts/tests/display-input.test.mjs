@@ -67,7 +67,7 @@ async function fakeRfb(t, { failFrame = false } = {}) {
 					buffer = buffer.subarray(size);
 					if (type === 3) {
 						if (failFrame) socket.write(Buffer.from([255]));
-						else sendUpdate(socket);
+						else sendUpdate(socket, messages.at(-1).bytes);
 					}
 					if (type === 5 && messages.at(-1).bytes[1] === 0 && messages.some((m) => m.type === 3))
 						reportRelease(messages.at(-1));
@@ -82,18 +82,24 @@ async function fakeRfb(t, { failFrame = false } = {}) {
 }
 
 /** Send a bell, clipboard text, then one raw rectangle where each pixel's red byte is x+10y. */
-function sendUpdate(socket) {
+function sendUpdate(socket, request) {
+	const x0 = request.readUInt16BE(2);
+	const y0 = request.readUInt16BE(4);
+	const width = request.readUInt16BE(6);
+	const height = request.readUInt16BE(8);
 	const clip = Buffer.from('copied');
 	const cut = Buffer.alloc(8);
 	cut[0] = 3;
 	cut.writeUInt32BE(clip.length, 4);
 	const header = Buffer.alloc(16);
 	header.writeUInt16BE(1, 2);
-	header.writeUInt16BE(WIDTH, 8);
-	header.writeUInt16BE(HEIGHT, 10);
-	const pixels = Buffer.alloc(WIDTH * HEIGHT * 4);
-	for (let y = 0; y < HEIGHT; y++)
-		for (let x = 0; x < WIDTH; x++) pixels[(y * WIDTH + x) * 4] = x + 10 * y;
+	header.writeUInt16BE(x0, 4);
+	header.writeUInt16BE(y0, 6);
+	header.writeUInt16BE(width, 8);
+	header.writeUInt16BE(height, 10);
+	const pixels = Buffer.alloc(width * height * 4);
+	for (let y = 0; y < height; y++)
+		for (let x = 0; x < width; x++) pixels[(y * width + x) * 4] = x0 + x + 10 * (y0 + y);
 	socket.write(Buffer.concat([Buffer.from([2]), cut, clip, header, pixels]));
 }
 
@@ -361,4 +367,26 @@ test('hold defaults to left and must be the final action', () => {
 		() => parseActions([hold, { type: 'wait', ms: 25 }]),
 		/hold must be the final action/
 	);
+});
+
+test('recording requests repeated cropped frames on one read-only shared session', async (t) => {
+	const { port, messages } = await fakeRfb(t);
+	const socket = net.connect({ host: '127.0.0.1', port });
+	const source = await brain.vnc.recordingFrameSession(socket, { x: 2, y: 1, width: 3, height: 2 });
+	try {
+		for (let i = 0; i < 2; i++) {
+			const frame = await source.read();
+			assert.equal(frame.width, 3);
+			assert.equal(frame.height, 2);
+			assert.deepEqual(
+				[...frame.pixels].filter((_, i) => i % 4 === 0),
+				[12, 13, 14, 22, 23, 24]
+			);
+		}
+		assert.equal(messages.filter(({ type }) => type === 'shared').length, 1);
+		assert.equal(messages.filter(({ type }) => type === 3).length, 2);
+		assert.deepEqual(inputOf(messages), []);
+	} finally {
+		source.close();
+	}
 });

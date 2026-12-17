@@ -435,3 +435,15 @@ test('environment edits replace every duplicate assignment of the updated key', 
 	assert.match(content, /TERN_USE_CCACHE=0/);
 	assert.match(content, /# retained/);
 });
+
+test('one-time public recording links are a separate managed exposure setting', (t) => {
+	const f = fixture(t);
+	const before = read(f);
+	f.config.settings['brain-public-recordings'] = true;
+	const payload = { operation: 'save', revision: before.revision, config: f.config };
+	assert.equal(request(f, payload).status, 409);
+	assert.equal(request(f, { ...payload, allowExposure: true }).ok, true);
+	const settings = JSON.parse(readFileSync(f.path, 'utf8')).settings;
+	assert.equal(settings['brain-public-recordings'], true);
+	assert.notEqual(settings['brain-public-screenshots'], true);
+});

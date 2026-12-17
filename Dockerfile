@@ -41,7 +41,8 @@ RUN set -eu; \
     done; \
     apt-get install -y --no-install-recommends \
        curl ca-certificates git openssh-client zsh python3 python3.12-venv \
-       python3-pip-whl locales util-linux passwd sudo which tar make g++; \
+       python3-pip-whl locales util-linux passwd sudo which tar make g++ ffmpeg; \
+    ffmpeg -hide_banner -encoders | grep -q '[[:space:]]libx264[[:space:]]'; \
     locale-gen en_US.UTF-8; \
     rm -rf /var/lib/apt/lists/*
 ENV LANG=en_US.UTF-8 LANGUAGE=en_US:en LC_ALL=en_US.UTF-8

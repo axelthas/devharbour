@@ -15,6 +15,7 @@ import {
 } from '../../brainTypes.js';
 import type { BrainGrant } from './state.js';
 import { AUDIT_LIMIT, brainDocker, brainState, recordAudit } from './state.js';
+import { revokeDisplayRecordings } from './recordings.js';
 import { executionView, isActive, stopExecution } from './executions.js';
 
 export const MAX_GRANTS = 16;
@@ -36,6 +37,7 @@ export function revokeGrant(id: string, reason: string, now = Date.now()): boole
 	const grant = brainState.grants.get(id);
 	if (!grant) return false;
 	brainState.grants.delete(id);
+	revokeDisplayRecordings(id);
 	for (const execution of brainState.executions.values())
 		if (execution.grantId === id && isActive(execution))
 			void stopExecution(execution.id, reason).catch(() => undefined);
