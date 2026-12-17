@@ -1295,7 +1295,7 @@
 						<Layers size={19} />
 						<div class="min-w-0">
 							<h1 class="font-semibold">Artifacts</h1>
-							<p class="text-xs opacity-70">Across Agent sessions</p>
+							<p class="text-xs opacity-70">Pages and web apps</p>
 						</div>
 					{:else if settingsRoute}
 						<Settings size={19} />

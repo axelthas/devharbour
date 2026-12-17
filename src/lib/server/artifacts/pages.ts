@@ -171,6 +171,18 @@ export function createPageLibrary(root = ARTIFACT_ROOT, sessions = AGENT_ROOT) {
 		return { id, name: label, kind: 'page' };
 	}
 
+	/** Save new HTML as the next version of an existing Page. */
+	async function update(id: string, html: string) {
+		if (Buffer.byteLength(html) > MAX_ARTIFACT) throw new Error('Invalid Page content.');
+		const path = await directory(id);
+		if (!path) throw new Error('Page not found.');
+		const source = await metadata(path).catch(() => undefined);
+		if (!source || source.kind !== 'page') throw new Error('Page not found.');
+		await save(source, async () => html);
+		const commit = (await git(path, 'rev-parse', 'HEAD')).trim();
+		return { id, name: source.name, kind: 'page', commit };
+	}
+
 	/** Import old and offline-session Pages without depending on OpenCode availability. */
 	async function discover() {
 		const entries = await readdir(sessions, { withFileTypes: true }).catch(
@@ -239,7 +251,7 @@ export function createPageLibrary(root = ARTIFACT_ROOT, sessions = AGENT_ROOT) {
 		return { html: await git(path, 'show', `${selected}:index.html`), selected, versions };
 	}
 
-	return { capture, create, discover, list, preview };
+	return { capture, create, discover, list, preview, update };
 }
 
 export const pageLibrary = createPageLibrary();

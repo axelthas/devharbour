@@ -256,3 +256,34 @@ DevHarbour has exactly two artifact kinds. Each kind has a fixed contract.
   Check an update with the same manifest. It still requires an explicit apply. Confirm
   rollback keeps version history and does not restore revoked permissions.
 - Stop a web app. The runner is removed; the artifact, versions and bindings remain.
+
+## Library and app screens
+
+- The library shows one grid of cards for web apps and Pages, sorted by most recent change.
+  A segmented control filters by kind, and search matches names, sources and sessions.
+- Each card shows a preview. A Page preview renders its latest HTML in an opaque-origin
+  sandbox with the artifact CSP. A running web app shows a live, scaled, non-interactive frame.
+  A stopped web app shows a placeholder. Previews load only when the card is near the viewport.
+- **New** opens one dialog with two tabs: **Web app from template** and **Install from Git**.
+  **App secrets** opens a separate dialog from the key button. Neither form takes library space.
+- A web app, draft or Page uses one 48 px toolbar: back, name, status, **Published** or
+  **Draft**, and the primary action for the current state. Connections and Git actions are icon
+  buttons. Git sharing, updates and rollback open in a side panel over the app.
+
+Screenshots from a disposable dashboard: [Library](screenshots/library.jpg),
+[New dialog](screenshots/new-dialog.jpg), [Web app](screenshots/webapp.jpg),
+[Versions panel](screenshots/versions-panel.jpg) and [Draft](screenshots/draft.jpg).
+
+## Agent access to web app drafts
+
+- `artifact_create` with `kind: webapp` creates the app, starts its draft and returns a
+  `target_id`. `artifact_edit` starts an existing draft and returns the same kind of access.
+- DevHarbour grants this access without an operator review only after it verifies that the
+  container is the draft runner of that app. The draft runner is networkless, runs as a
+  non-root user, and has no Docker socket, service bindings or secrets. A runner that needs
+  risk acceptance still needs an operator review.
+- The grant lasts 240 minutes and ends when the draft stops. The operator can revoke it
+  from Brain access at any time.
+- `artifact_update` saves new HTML as the next version of an existing Page.
+- Published runners never receive automatic access. Publishing, connections, secrets and
+  Git actions stay with the operator.
