@@ -32,7 +32,9 @@ import {
 	removeDraftWorkspace,
 	stopDraftApp,
 	type DraftBuild,
-	type AppBuild
+	type AppBuild,
+	appNetwork,
+	appsNetwork
 } from './runner.js';
 
 const exec = promisify(execFile);
@@ -76,6 +78,8 @@ interface WebApp extends Review {
 	versions?: string[];
 	draft?: DraftBuild & { active: boolean; saved?: string; base: string };
 	createdAt?: string;
+	/** Docker network IDs that both runners join, besides the managed internet network. */
+	networks?: string[];
 	updatedAt?: string;
 	share?: { remote: string; tag: string };
 	running?: { id: string; build: AppBuild };
@@ -390,7 +394,14 @@ export async function startWebApp(id: string) {
 		if (app.running) await stop(app);
 		const { build, plan, secrets } = await buildSelected(app);
 		try {
-			const runner = await startPublishedApp(docker, build, id.slice(0, 20), plan, secrets);
+			const runner = await startPublishedApp(
+				docker,
+				build,
+				id.slice(0, 20),
+				plan,
+				secrets,
+				app.networks ?? []
+			);
 			try {
 				const next = { ...app, running: { id: runner.id, build } };
 				await state(pathOf(id), 'webapp.json', next);
@@ -519,7 +530,8 @@ export async function editWebApp(id: string) {
 			source,
 			runnerImage,
 			old?.workspace,
-			draftHost
+			draftHost,
+			app.networks ?? []
 		);
 		try {
 			await state(path, 'webapp.json', {
@@ -699,7 +711,14 @@ async function switchRevision(current: WebApp, next: WebApp) {
 			renamed = true;
 		}
 		if (previous?.running) {
-			replacement = await startPublishedApp(docker, build, slug, plan, secrets);
+			replacement = await startPublishedApp(
+				docker,
+				build,
+				slug,
+				plan,
+				secrets,
+				current.networks ?? []
+			);
 		}
 		await state(path, 'webapp.json', {
 			...next,
@@ -886,9 +905,11 @@ export function appSummary({
 	share,
 	draft,
 	createdAt,
-	updatedAt
+	updatedAt,
+	networks
 }: WebApp) {
 	return {
+		networks: networks ?? [],
 		id,
 		name,
 		commit,
@@ -931,5 +952,94 @@ export async function appServiceTargets() {
 					}
 				]
 			: [];
+	});
+}
+
+type NetworkInfo = Awaited<ReturnType<typeof docker.listNetworks>>[number];
+
+/** Describe one network for the UI and the Agent tools. */
+function networkView(network: Pick<NetworkInfo, 'Id' | 'Name' | 'Driver' | 'IPAM'>) {
+	return {
+		id: network.Id,
+		name: network.Name,
+		driver: network.Driver,
+		subnets: (network.IPAM?.Config ?? [])
+			.map(({ Subnet }) => Subnet)
+			.filter((subnet): subnet is string => Boolean(subnet))
+	};
+}
+
+/** Return the container IDs of the runners that run now. */
+function liveRunners(app: WebApp) {
+	return [app.running?.id, app.draft?.active ? app.draft.container : undefined].filter(
+		(value): value is string => Boolean(value)
+	);
+}
+
+/** List the managed internet network, the app's networks, and the networks it can join. */
+export async function webAppNetworks(id: string) {
+	const app = await requireWebApp(id);
+	const internet = await appsNetwork(docker);
+	const attached = new Set(app.networks ?? []);
+	const all = await docker.listNetworks();
+	const joinable = (network: NetworkInfo) =>
+		!['host', 'none', 'bridge'].includes(network.Name) &&
+		['bridge', 'macvlan', 'ipvlan'].includes(network.Driver) &&
+		network.Scope === 'local' &&
+		network.Id !== internet.Id;
+	return {
+		internet: networkView(internet),
+		attached: all.filter(({ Id }) => attached.has(Id)).map(networkView),
+		available: all
+			.filter((network) => joinable(network) && !attached.has(network.Id))
+			.map(networkView)
+			.sort((a, b) => a.name.localeCompare(b.name))
+	};
+}
+
+/** Add a Docker network to one app and connect its running runners immediately. */
+export async function connectWebAppNetwork(id: string, ref: string) {
+	return exclusive(id, async () => {
+		const app = await requireWebApp(id);
+		const network = await appNetwork(docker, ref);
+		for (const container of liveRunners(app))
+			await docker
+				.getNetwork(network.Id)
+				.connect({ Container: container })
+				.catch((cause: Error) => {
+					// Docker reports an existing endpoint as an error; the result is the same.
+					if (!/already exists|already attached/i.test(String(cause?.message))) throw cause;
+				});
+		const networks = [...new Set([...(app.networks ?? []), network.Id])];
+		await state(pathOf(id), 'webapp.json', { ...app, networks });
+		console.info(`[artifacts] connected ${app.name} to network ${network.Name}`);
+		return networkView(network);
+	});
+}
+
+/** Remove a Docker network from one app and disconnect its running runners immediately. */
+export async function disconnectWebAppNetwork(id: string, ref: string) {
+	return exclusive(id, async () => {
+		const app = await requireWebApp(id);
+		const network = await docker
+			.getNetwork(ref)
+			.inspect()
+			.catch(() => {
+				throw new Error('Network not found.');
+			});
+		if (!(app.networks ?? []).includes(network.Id))
+			throw new Error('The app is not connected to that network.');
+		for (const container of liveRunners(app))
+			await docker
+				.getNetwork(network.Id)
+				.disconnect({ Container: container })
+				.catch((cause: Error & { statusCode?: number }) => {
+					if (cause?.statusCode !== 404 && !/is not connected/i.test(String(cause?.message)))
+						throw cause;
+				});
+		const networks = (app.networks ?? []).filter((value) => value !== network.Id);
+		await state(pathOf(id), 'webapp.json', { ...app, networks });
+		console.info(`[artifacts] disconnected ${app.name} from network ${network.Name}`);
+		return networkView(network);
 	});
 }

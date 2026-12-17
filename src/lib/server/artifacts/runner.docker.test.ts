@@ -50,7 +50,7 @@ afterEach(async () => {
 });
 
 describe.skipIf(!image)('isolated artifact runner (Docker)', () => {
-	it('runs a writable networkless draft and keeps its private edits when paused', async () => {
+	it('runs a writable draft on the managed apps network and keeps its private edits when paused', async () => {
 		const app = randomBytes(32).toString('hex');
 		const slug = `test-${app.slice(0, 12)}`;
 		project = await mkdtemp(join(tmpdir(), 'devharbour-artifact-draft-'));
@@ -62,7 +62,7 @@ describe.skipIf(!image)('isolated artifact runner (Docker)', () => {
 		let draft = await startDraftApp(docker, app, slug, source, image!);
 		try {
 			const info = await docker.getContainer(draft.container).inspect();
-			expect(Object.keys(info.NetworkSettings.Networks)).toEqual(['none']);
+			expect(Object.keys(info.NetworkSettings.Networks)).toEqual(['devharbour-apps']);
 			expect(info.Config.User).toBe('node');
 			expect(info.Mounts.map(({ Destination }) => Destination)).toEqual(['/app']);
 			const before = await execCapture(draft.container, [
@@ -156,7 +156,9 @@ describe.skipIf(!image)('isolated artifact runner (Docker)', () => {
 		expect(info.Config.User).toBe('node');
 		expect(info.HostConfig.ReadonlyRootfs).toBe(true);
 		expect(Object.values(info.NetworkSettings.Ports ?? {}).filter(Boolean)).toEqual([]);
-		expect(Object.keys(info.NetworkSettings.Networks)).toEqual([name]);
+		expect(Object.keys(info.NetworkSettings.Networks).sort()).toEqual(
+			[name, 'devharbour-apps'].sort()
+		);
 		expect(info.Mounts.map(({ Destination }) => Destination).sort()).toEqual([
 			'/output',
 			'/run/devharbour-secrets'
