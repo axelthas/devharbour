@@ -149,11 +149,12 @@ def save_config(path, old, payload, publish=True):
             raise SettingsError('Use the dedicated control or the configuration file for ' + key)
     before_source = old.get('source', {})
     source = config.get('source', {})
-    if any(source.get(k) != before_source.get(k) for k in ('checkout', 'revision')):
+    if any(source.get(k) != before_source.get(k) for k in ('checkout', 'revision', 'bundle')):
         raise SettingsError('Resolved source paths and revisions are host-CLI managed.')
     if (source.get('mode'), source.get('ref')) != (before_source.get('mode'), before_source.get('ref')):
         source.pop('checkout', None)
         source.pop('revision', None)
+        source.pop('bundle', None)
         if source.get('mode') == 'published':
             if before_source.get('mode') == 'build' and config['settings'].get('image') == old['settings'].get('image'):
                 config['settings']['image'] = cli.DEFAULTS['image']
@@ -287,31 +288,50 @@ def apply_review(path, config, payload):
     if active and active['phase'] in apply.ACTIVE:
         raise SettingsError('An apply operation is already active.', 409)
     current = apply.owned_instance(path, config, require_self=True)
-    candidate = save_config(path, config, {'config': payload.get('config', config), 'allowExposure': True}, publish=False)
+    refresh = payload.get('branchTip') is True
+    candidate = config if refresh else save_config(path, config, {'config': payload.get('config', config), 'allowExposure': True}, publish=False)
     requested = cli.normalized(candidate, path.parent)
     state_path = path.with_name(path.name + '.state.json')
     state = cli.read_json(state_path) if state_path.exists() else {}
     previous = state.get('deployment', {})
+    target = None
+    if refresh:
+        from devharbour_source import branch_tip
+        source = config.get('source', {})
+        if source.get('mode') != 'build' or not source.get('revision') or not source.get('ref'):
+            raise SettingsError('Apply a local branch build before updating to its tip.', 409)
+        if (not cli.deployed(current, cli.desired_fingerprint(config, requested), state)
+                or current.get('Image') != requested['image'] or current.get('State', {}).get('Status') != 'running'):
+            raise SettingsError('Apply or discard pending settings before updating the branch.', 409)
+        target = branch_tip(source['ref'])
+        if target == source['revision']:
+            return {'upToDate': True, 'ref': source['ref'], 'runningRevision': target}
     changes = []
-    for key in sorted(set(previous) | set(requested)):
-        if key not in {'instanceName', 'restartPolicy'} and previous.get(key) != requested.get(key):
-            changes.append({'key': key, 'before': previous.get(key), 'after': requested.get(key)})
-    if previous.get('restartPolicy') != candidate['restartPolicy']:
-        changes.append({'key': 'restartPolicy', 'before': previous.get('restartPolicy'), 'after': candidate['restartPolicy']})
-    if candidate.get('source', {}).get('mode') == 'build':
-        changes.append({'key': 'source', 'before': 'Running image: ' + current['Image'], 'after': candidate['source']})
-    inputs = [key for key in [requested['password-file'], *requested.get('env-file', [])]
-              if state.get('inputDigests', {}).get(key) != cli.file_digest(key)]
-    if inputs:
-        changes.append({'key': 'private inputs', 'before': 'Previously applied files', 'after': 'Credentials or environment changed (values hidden)'})
-    exposure = any(apply_value != cli.exposed(previous).get(key) for key, apply_value in cli.exposed(requested).items())
+    exposure = False
+    if target:
+        changes.append({'key': candidate['source']['ref'], 'before': candidate['source']['revision'], 'after': target})
+    else:
+        for key in sorted(set(previous) | set(requested)):
+            if key not in {'instanceName', 'restartPolicy'} and previous.get(key) != requested.get(key):
+                changes.append({'key': key, 'before': previous.get(key), 'after': requested.get(key)})
+        if previous.get('restartPolicy') != candidate['restartPolicy']:
+            changes.append({'key': 'restartPolicy', 'before': previous.get('restartPolicy'), 'after': candidate['restartPolicy']})
+        if candidate.get('source', {}).get('mode') == 'build':
+            changes.append({'key': 'source', 'before': 'Running image: ' + current['Image'], 'after': candidate['source']})
+        inputs = [key for key in [requested['password-file'], *requested.get('env-file', [])]
+                  if state.get('inputDigests', {}).get(key) != cli.file_digest(key)]
+        if inputs:
+            changes.append({'key': 'private inputs', 'before': 'Previously applied files', 'after': 'Credentials or environment changed (values hidden)'})
+        exposure = any(apply_value != cli.exposed(previous).get(key) for key, apply_value in cli.exposed(requested).items())
     token = secrets.token_hex(16)
     review = {'token': token, 'expiresAt': int(time.time()) + 600, 'revision': revision(path, config),
               'config': candidate, 'fingerprint': cli.desired_fingerprint(candidate, requested),
               'containerId': current['Id'], 'requiresExposure': exposure,
-              'previousUrl': address(previous) if previous else None, 'targetUrl': address(requested), 'changes': changes}
+              'previousUrl': address(requested) if target else address(previous) if previous else None, 'targetUrl': address(requested), 'changes': changes}
+    if target:
+        review['branchTarget'] = target
     cli.atomic_json(path.with_name(path.name + '.review.json'), review)
-    return {key: review[key] for key in ('token', 'expiresAt', 'revision', 'requiresExposure', 'previousUrl', 'targetUrl', 'changes')}
+    return {key: review[key] for key in ('token', 'expiresAt', 'revision', 'requiresExposure', 'previousUrl', 'targetUrl', 'changes', 'branchTarget') if key in review}
 
 
 def apply_queue(path, config, payload):
@@ -339,12 +359,17 @@ def apply_queue(path, config, payload):
               'startedAt': now, 'updatedAt': now, 'message': apply.MESSAGES['queued'],
               'containerId': current['Id'], 'targetUrl': review['targetUrl'], 'previousUrl': review['previousUrl']}
     argv = apply.helper_arguments(path, record, desired, current)
-    cli.atomic_json(path, desired)
+    if review.get('branchTarget'):
+        record['branchTarget'] = review['branchTarget']
+    else:
+        cli.atomic_json(path, desired)
     record['revision'] = revision(path, desired)
     cli.atomic_json(apply.ledger(path), record)
     result = cli.run(argv, capture=True, check=False)
     if result.returncode:
         apply.advance(path, identifier, 'failed')
+        if review.get('branchTarget'):
+            raise SettingsError('The branch update worker could not start. The current deployment is unchanged.', 409)
         raise SettingsError('Settings were saved, but the independent worker could not start. Run devharbour restart on the host.', 409)
     return {'operation': apply.public(record)}
 

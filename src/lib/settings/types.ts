@@ -5,7 +5,7 @@ export interface ManagedConfig {
 	instanceName: string;
 	restartPolicy: string;
 	settings: Record<string, SettingValue>;
-	source?: { mode: string; ref?: string; checkout?: string; revision?: string };
+	source?: { mode: string; ref?: string; checkout?: string; revision?: string; bundle?: string };
 }
 export interface SettingDefinition {
 	type: string;
@@ -102,7 +102,17 @@ export const SECTIONS = [
 /** Redacted persistent operation state, readable after login to a replacement. */
 export interface ApplyOperation {
 	id: string;
-	phase: 'queued' | 'validate' | 'image' | 'recreate' | 'health' | 'succeeded' | 'failed';
+	phase:
+		| 'queued'
+		| 'validate'
+		| 'image'
+		| 'bundle'
+		| 'recreate'
+		| 'health'
+		| 'rollback'
+		| 'restored'
+		| 'succeeded'
+		| 'failed';
 	message: string;
 	startedAt: number;
 	updatedAt: number;
@@ -110,6 +120,7 @@ export interface ApplyOperation {
 	previousUrl: string | null;
 }
 export interface ApplyReview {
+	branchTarget?: string;
 	token: string;
 	revision: string;
 	expiresAt: number;

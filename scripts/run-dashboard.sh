@@ -88,7 +88,7 @@ HELP
 # Parse flags and reject mode conflicts before reading secrets or touching Docker.
 parse_arguments() {
   VALIDATE_ONLY=0 MANAGED_NAME='' MANAGED_OWNER='' MANAGED_FINGERPRINT=''
-  MANAGED_CONFIG=''
+  MANAGED_CONFIG='' MANAGED_APP_BUNDLE=''
   MANAGED_DATA_VOLUME='' MANAGED_HISTORY_VOLUME='' RESTART_POLICY=''
   MODE=registry SHOW_HELP=0
   WORKSPACE='' SOCKET='' PORT='' BIND_ADDRESS='' ORIGIN=''
@@ -106,10 +106,11 @@ parse_arguments() {
   while (( $# )); do
     case "$1" in
       --help|-h) SHOW_HELP=1; return ;;
-      --managed-config|--managed-name|--managed-owner|--managed-fingerprint|--managed-data-volume|--managed-history-volume|--restart-policy|--workspace|--socket|--port|--ai-state-volume|--bind-address|--origin|--password|--password-file|--env-file|--host-user|--host-uid|--host-gid|--host-home|--host-name|--ssh-agent-socket|--gateway-host|--gateway-ports|--vscode-ssh-host|--image|--platform|--name|--health-timeout|--tailscale-socket|--tailscale-ports|--tailscale-gateway-port|--brain-token-file|--brain-port|--brain-funnel-port|--ssh-known-hosts)
+      --managed-app-bundle|--managed-config|--managed-name|--managed-owner|--managed-fingerprint|--managed-data-volume|--managed-history-volume|--restart-policy|--workspace|--socket|--port|--ai-state-volume|--bind-address|--origin|--password|--password-file|--env-file|--host-user|--host-uid|--host-gid|--host-home|--host-name|--ssh-agent-socket|--gateway-host|--gateway-ports|--vscode-ssh-host|--image|--platform|--name|--health-timeout|--tailscale-socket|--tailscale-ports|--tailscale-gateway-port|--brain-token-file|--brain-port|--brain-funnel-port|--ssh-known-hosts)
         [[ $# -ge 2 && -n "$2" ]] || fail "$1 requires a value"
         case "$1" in
           --managed-config) MANAGED_CONFIG=$2 ;;
+          --managed-app-bundle) MANAGED_APP_BUNDLE=$2 ;;
           --managed-name) MANAGED_NAME=$2 ;;
           --managed-owner) MANAGED_OWNER=$2 ;;
           --managed-fingerprint) MANAGED_FINGERPRINT=$2 ;;
@@ -359,12 +360,15 @@ validate_options() {
       [[ "$value" =~ ^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,127}$ ]] || fail 'Invalid managed resource name'
     done
     [[ "$MANAGED_OWNER" =~ ^[a-f0-9]{64}$ && "$MANAGED_FINGERPRINT" =~ ^[a-f0-9]{64}$ ]] || fail 'Managed labels must be SHA-256 values'
+    if [[ -n "$MANAGED_APP_BUNDLE" ]]; then
+      [[ "$MANAGED_APP_BUNDLE" == /* && "$MANAGED_APP_BUNDLE" != *,* && "$MANAGED_APP_BUNDLE" != *$'\n'* && "$MANAGED_APP_BUNDLE" != *$'\r'* && "$IMAGE" =~ ^sha256:[a-f0-9]{64}$ ]] || fail 'Invalid managed app bundle or image'
+    fi
     if [[ -n "$MANAGED_CONFIG" ]]; then
       [[ "$MANAGED_CONFIG" == /* && "$MANAGED_CONFIG" != *,* && "$MANAGED_CONFIG" != *$'\n'* && "$MANAGED_CONFIG" != *$'\r'* ]] || fail 'Invalid managed config path'
     fi
     case "$RESTART_POLICY" in always|unless-stopped|on-failure|no) ;; *) fail 'Invalid managed restart policy' ;; esac
   else
-    [[ -z "$MANAGED_CONFIG$MANAGED_OWNER$MANAGED_FINGERPRINT$MANAGED_DATA_VOLUME$MANAGED_HISTORY_VOLUME$RESTART_POLICY" ]] || fail 'Managed options require --managed-name'
+    [[ -z "$MANAGED_APP_BUNDLE$MANAGED_CONFIG$MANAGED_OWNER$MANAGED_FINGERPRINT$MANAGED_DATA_VOLUME$MANAGED_HISTORY_VOLUME$RESTART_POLICY" ]] || fail 'Managed options require --managed-name'
   fi
 }
 
@@ -464,6 +468,9 @@ prepare_arguments() {
   ARGS+=(--env "DEVHARBOUR_CONFIG=$MANAGED_CONFIG")
   if [[ -n "$MANAGED_CONFIG" ]]; then
     ARGS+=(--mount "type=bind,source=${MANAGED_CONFIG%/*},target=${MANAGED_CONFIG%/*}")
+  fi
+  if [[ -n "$MANAGED_APP_BUNDLE" ]]; then
+    ARGS+=(--mount "type=bind,source=$MANAGED_APP_BUNDLE,target=/app/build,readonly")
   fi
   # Managed registry publication always targets container port 3000.
   # Tailscale host-network mode appends its explicit PORT override below.

@@ -561,8 +561,8 @@ devharbour reset-password</pre>
 											<GitRefMenu
 												id="source-ref"
 												api={SOURCE_REF_API}
-												currentBranch={draft.source.ref ?? 'main'}
-												currentTag={draft.source.ref ?? 'main'}
+												currentBranch={(draft.source.ref ?? 'main').replace(/^refs\/heads\//, '')}
+												currentTag={(draft.source.ref ?? 'main').replace(/^refs\/tags\//, '')}
 												open={versionMenu === 'ref'}
 												checkingOut={false}
 												onToggle={() => (versionMenu = versionMenu === 'ref' ? null : 'ref')}
@@ -570,9 +570,9 @@ devharbour reset-password</pre>
 												onCheckout={(target) =>
 													selectSourceRef(
 														'branch' in target
-															? target.branch
+															? `refs/heads/${target.branch}`
 															: 'tag' in target
-																? target.tag
+																? `refs/tags/${target.tag}`
 																: target.remote
 													)}
 												onCustom={selectSourceRef}
@@ -586,6 +586,18 @@ devharbour reset-password</pre>
 												>The branch or tag of the DevHarbour repository to build. The devharbour
 												command resolves it to a commit when it builds.</small
 											>
+											{#if snapshot?.config.source?.mode === 'build' && snapshot.config.source.revision}
+												<small
+													>Saved commit: <code>{snapshot.config.source.revision.slice(0, 12)}</code
+													></small
+												>
+												<ApplyControl
+													{snapshot}
+													branchTip
+													label="Update to branch tip"
+													disabled={busy || changes.length > 0 || snapshot.pending}
+												/>
+											{/if}
 										</div>{:else}<div class="special">
 											<label for="image-version">Version <ApplyPill policy="recreate" /></label>
 											<GitRefMenu

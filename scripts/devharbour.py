@@ -525,6 +525,9 @@ def launch_argv(config, settings, owner, fingerprint, config_path=None):
     arguments.extend(['--managed-name', config['instanceName'], '--managed-owner', owner,
                       '--managed-fingerprint', fingerprint, '--managed-data-volume', data,
                       '--managed-history-volume', history, '--restart-policy', config['restartPolicy']])
+    if config.get('source', {}).get('mode') == 'build' and config['source'].get('bundle'):
+        from devharbour_source import verified_bundle
+        arguments.extend(['--managed-app-bundle', str(verified_bundle(config['source'], settings['image']))])
     if 'ai-state-volume' not in settings:
         arguments.extend(['--ai-state-volume', ai])
     return arguments
@@ -763,6 +766,57 @@ def ensure_instance(config, settings, args, owner, fingerprint, applied):
     run(launch_argv(config, settings, owner, fingerprint, config_path=args.config))
 
 
+
+def replace_branch_instance(config, settings, args, owner, fingerprint, timeout, progress):
+    """Keep the exact old container until a reviewed branch replacement is ready."""
+    name = config['instanceName']
+    previous = inspect(name)
+    if not previous or previous['Id'] != args.expected_container:
+        raise CliError('Reviewed container changed before replacement; no action taken')
+    validate_volume_use(config, settings, args, previous)
+    backup = 'devharbour-rollback-' + previous['Id']
+    if inspect(backup):
+        raise CliError('A previous rollback container exists. Review it on the host before retrying.')
+    old_id = previous['Id']
+    try:
+        run(['docker', 'stop', old_id])
+        run(['docker', 'rename', old_id, backup])
+        run(launch_argv(config, settings, owner, fingerprint, config_path=args.config))
+        progress('health')
+        wait_ready(name, timeout, settings)
+        candidate = inspect(name)
+        if not branch_candidate(candidate, owner, fingerprint, settings['image']):
+            raise CliError('Unexpected container after branch readiness check')
+    except Exception:
+        progress('rollback')
+        restore_branch_instance(name, old_id, owner, fingerprint, settings, timeout)
+        progress('restored')
+        raise
+    return candidate['Id'], old_id
+
+
+def branch_candidate(container, owner, fingerprint, image):
+    """Identify only the candidate made for this update, not an unrelated container."""
+    if not container or container.get('Image') != image:
+        return False
+    labels = container.get('Config', {}).get('Labels') or {}
+    return labels.get(LABEL_OWNER) == owner and labels.get(LABEL_FINGERPRINT) == fingerprint
+
+
+def restore_branch_instance(name, old_id, owner, fingerprint, settings, timeout):
+    """Remove only the failed update candidate and restore the old container by ID."""
+    current = inspect(name)
+    if current and current['Id'] != old_id:
+        if not branch_candidate(current, owner, fingerprint, settings['image']):
+            raise CliError('The instance name is now occupied; restore the retained container on the host.')
+        run(['docker', 'rm', '-f', current['Id']])
+        current = None
+    if not current:
+        run(['docker', 'rename', old_id, name])
+    run(['docker', 'start', old_id])
+    wait_ready(name, timeout, settings)
+
+
 def image_changed(name, image):
     """Report whether the container of this instance runs another image than the selected one."""
     container = inspect(name)
@@ -803,7 +857,7 @@ def resume_as_new_command(args, config, settings, update):
     devharbour_selfupdate.resume(runtime, arguments)
 
 
-def main(*, apply_guard=None, progress=None, source_cache=None):
+def main(*, apply_guard=None, progress=None, source_cache=None, branch_update=None):
     """Apply desired state; optional worker guard runs inside the shared CLI lock."""
     args = parser().parse_args()
     if args.version:
@@ -823,6 +877,8 @@ def main(*, apply_guard=None, progress=None, source_cache=None):
             raise CliError('No saved config; run devharbour first')
         if args.rebuild and config.get('source', {}).get('mode') != 'build':
             raise CliError('--rebuild requires a local build; select one with devharbour use --branch <ref>')
+        if args.rebuild:
+            config['source'].pop('bundle', None)
         if args.command in {'use', 'update'}:
             args.command = 'run'
         elif args.command == 'restart' and old is not None and pending_changes(config, path, owner):
@@ -831,6 +887,8 @@ def main(*, apply_guard=None, progress=None, source_cache=None):
             args.command = 'run'
         if apply_guard is not None:
             args.expected_container = apply_guard(config)
+        if branch_update is not None and (apply_guard is None or progress is None or source_cache is None):
+            raise CliError('Branch updates require the reviewed worker.')
         if args.command in {'status', 'logs', 'stop', 'restart', 'open', 'reset-password'}:
             if old is None:
                 raise CliError('No saved config; run devharbour first')
@@ -888,20 +946,33 @@ def main(*, apply_guard=None, progress=None, source_cache=None):
                 stream.write(pending + '\n')
             # The setup link is printed when DevHarbour is ready, also after a failed first start.
             atomic_json(setup_pending_path(path), {'schemaVersion': 1})
-        atomic_json(path, config)
-        status('ok', 'Saved the configuration in ' + short_path(path))
-        if progress is not None:
-            progress('image')
-        if config.get('source', {}).get('mode') == 'build':
-            from devharbour_source import prepare_image
-            status('note', 'Building the DevHarbour image from ' + str(config['source'].get('ref', 'the selected ref')) + '. This takes some minutes. A running DevHarbour keeps running.')
-            cache = source_cache or Path(os.environ.get('XDG_DATA_HOME', str(Path.home() / '.local/share'))) / 'devharbour/source'
-            image, checkout, revision = prepare_image(config['source'], cache, settings.get('platform'), args.rebuild)
-            settings['image'] = image
-            config['source'].update({'checkout': str(checkout), 'revision': revision})
-            config['settings']['image'] = image
+        if branch_update is None:
             atomic_json(path, config)
-            status('ok', 'Built DevHarbour from ' + str(config['source'].get('ref', revision)) + ' (' + str(revision)[:12] + ')')
+            status('ok', 'Saved the configuration in ' + short_path(path))
+            if progress is not None:
+                progress('image')
+        if config.get('source', {}).get('mode') == 'build':
+            from devharbour_source import prepare_branch_update, prepare_image, verified_bundle
+            cache = source_cache or Path(os.environ.get('XDG_DATA_HOME', str(Path.home() / '.local/share'))) / 'devharbour/source'
+            source = config['source']
+            if branch_update is not None:
+                selected = {'mode': 'build', 'ref': source['ref'], 'revision': branch_update}
+                image, checkout, revision, bundle = prepare_branch_update(selected, cache, settings['image'], settings.get('platform'), progress)
+                source = config['source'] = selected
+                if bundle is not None:
+                    source['bundle'] = str(bundle)
+            elif source.get('bundle') and not args.rebuild:
+                image, checkout, revision = settings['image'], Path(source['checkout']), source['revision']
+                verified_bundle(source, image)
+            else:
+                source.pop('bundle', None)
+                status('note', 'Preparing the DevHarbour image. The current instance keeps running.')
+                image, checkout, revision = prepare_image(source, cache, settings.get('platform'), args.rebuild)
+            settings['image'] = config['settings']['image'] = image
+            source.update({'checkout': str(checkout), 'revision': revision})
+            if branch_update is None:
+                atomic_json(path, config)
+            status('ok', 'Prepared DevHarbour from ' + str(source.get('ref', revision)) + ' (' + str(revision)[:12] + ')')
         if config.get('source', {}).get('mode') != 'build':
             if update or run(['docker', 'image', 'inspect', settings['image']], capture=True, check=False).returncode:
                 status('note', 'Pulling ' + settings['image'] + '. This can take a minute.')
@@ -916,24 +987,39 @@ def main(*, apply_guard=None, progress=None, source_cache=None):
             args.image_changed = image_changed(config['instanceName'], settings['image'])
             if not args.image_changed:
                 status('ok', 'DevHarbour already runs the newest image')
+        if branch_update is not None:
+            # Builds can take minutes. Check inputs and identity again before stopping anything.
+            apply_guard(old)
         fingerprint = desired_fingerprint(config, settings)
         state_path = path.with_name(path.name + '.state.json')
         applied = read_json(state_path) if state_path.exists() or state_path.is_symlink() else None
         if applied is not None and (not isinstance(applied, dict) or applied.get('schemaVersion') != 1 or not isinstance(applied.get('deployment', {}), dict) or not isinstance(applied.get('inputDigests', {}), dict)):
             raise CliError('Invalid last-applied state; inspect the private state file before retrying')
+        execution = dict(settings)
+        execution.pop('health-timeout', None)
+        timeout = settings.get('health-timeout', 180)
+        retained = None
         try:
-            execution = dict(settings)
-            execution.pop('health-timeout', None)
             if progress is not None:
                 progress('recreate')
-            ensure_instance(config, execution, args, owner, fingerprint, applied)
-            if progress is not None:
-                progress('health')
-            wait_ready(config['instanceName'], settings.get('health-timeout', 180), settings)
+            if branch_update is not None:
+                container_id, retained = replace_branch_instance(config, execution, args, owner, fingerprint, timeout, progress)
+            else:
+                ensure_instance(config, execution, args, owner, fingerprint, applied)
+                if progress is not None:
+                    progress('health')
+                wait_ready(config['instanceName'], timeout, settings)
+                container_id = inspect(config['instanceName'])['Id']
         except CliError:
-            print('Configuration is saved, but the instance is not confirmed ready. Last-applied state is unchanged.', file=sys.stderr)
+            message = ('The branch update did not pass readiness.' if branch_update is not None else
+                       'Configuration is saved, but the instance is not confirmed ready.')
+            print(message + ' Last-applied state is unchanged.', file=sys.stderr)
             raise
-        atomic_json(state_path, {'schemaVersion': 1, 'fingerprint': fingerprint, 'containerId': inspect(config['instanceName'])['Id'], 'appliedAt': int(time.time()), 'deployment': {'instanceName': config['instanceName'], 'restartPolicy': config['restartPolicy'], **execution}, 'inputDigests': {source: file_digest(source) for source in [settings['password-file'], *settings.get('env-file', [])]}})
+        if branch_update is not None:
+            atomic_json(path, config)
+        atomic_json(state_path, {'schemaVersion': 1, 'fingerprint': fingerprint, 'containerId': container_id, 'appliedAt': int(time.time()), 'deployment': {'instanceName': config['instanceName'], 'restartPolicy': config['restartPolicy'], **execution}, 'inputDigests': {source: file_digest(source) for source in [settings['password-file'], *settings.get('env-file', [])]}})
+        if retained is not None and run(['docker', 'rm', retained], capture=True, check=False).returncode:
+            print('The update is ready, but the previous stopped container needs host cleanup.', file=sys.stderr)
         address = settings.get('origin') or 'http://' + ('[::1]' if settings['bind-address'] == '::1' else '127.0.0.1' if settings['bind-address'] in {'0.0.0.0', '::'} else settings['bind-address']) + ':' + str(settings['port'])
         local = settings['bind-address'] in {'127.0.0.1', '::1'} and not settings.get('origin')
         status('ok', 'DevHarbour is running ' + ('on this computer only' if local else 'at ' + address))

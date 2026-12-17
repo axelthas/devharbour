@@ -15,7 +15,12 @@
 	let interrupted = $state(false);
 	let login = $state(false);
 	let dismissed = $state('');
-	const steps = ['queued', 'validate', 'image', 'recreate', 'health', 'succeeded'];
+	const steps = ['queued', 'validate', 'prepare', 'recreate', 'health', 'succeeded'];
+	const phase = $derived(
+		operation?.phase === 'image' || operation?.phase === 'bundle'
+			? 'prepare'
+			: (operation?.phase ?? '')
+	);
 	const pending = $derived((snapshot ?? initial)?.pending ?? false);
 	const active = $derived(!!operation && !['succeeded', 'failed'].includes(operation.phase));
 	const success = $derived(showSuccess && operation?.phase === 'succeeded' && !pending);
@@ -103,11 +108,11 @@
 		</div>
 		{#if operation && (active || interrupted)}<ol aria-label="Apply progress">
 				{#each steps.slice(1, -1) as step (step)}<li
-						class:complete={steps.indexOf(operation.phase) > steps.indexOf(step)}
-						class:current={operation.phase === step}
+						class:complete={steps.indexOf(phase) > steps.indexOf(step)}
+						class:current={phase === step}
 					>
-						{step === 'image'
-							? 'Prepare image'
+						{step === 'prepare'
+							? 'Prepare build'
 							: step === 'recreate'
 								? 'Recreate'
 								: step === 'health'
