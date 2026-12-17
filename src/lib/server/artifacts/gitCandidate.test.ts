@@ -57,6 +57,27 @@ describe('web app Git review', () => {
 		);
 	});
 
+	it('accepts dashes in hosts, groups and repository names', () => {
+		expect(artifactRemote('git@gitlab.com:TernDev/sandbox/axel/polaris-flight-board.git')).toBe(
+			'ssh://git@gitlab.com/TernDev/sandbox/axel/polaris-flight-board.git'
+		);
+		expect(artifactRemote('ssh://git@git-lab.example/dev-tools/flight-board.git')).toBe(
+			'ssh://git@git-lab.example/dev-tools/flight-board.git'
+		);
+		expect(artifactRemote('https://gitlab.com/TernDev/sandbox/axel/polaris-flight-board.git')).toBe(
+			'https://gitlab.com/TernDev/sandbox/axel/polaris-flight-board.git'
+		);
+	});
+
+	it.each([
+		'-uhttps://gitlab.example/a.git',
+		'https://gitlab.example/a\u0000.git',
+		'https://gitlab.example/a b.git',
+		'https://gitlab.example/a\\b.git'
+	])('still rejects option-like, spaced, control-character and backslash input: %j', (url) => {
+		expect(() => artifactRemote(url)).toThrow();
+	});
+
 	it.each([
 		'file:///tmp/app',
 		'ext::git',

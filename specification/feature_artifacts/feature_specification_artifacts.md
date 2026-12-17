@@ -171,6 +171,8 @@ DevHarbour has exactly two artifact kinds. Each kind has a fixed contract.
 - **Push** pushes the commits and the tag of the current version. DevHarbour uses the Git
   credentials of this install, the same as repository clone and fetch.
 - Share through Git shows the install URL: the repository URL and the tag.
+- Git over HTTPS to the configured marketplace host uses the marketplace access token
+  (see [Marketplace](#marketplace)). Other remotes use the Git credentials of this install.
 
 ### Install from Git
 
@@ -228,7 +230,9 @@ DevHarbour has exactly two artifact kinds. Each kind has a fixed contract.
 ## Out of scope
 
 - Other artifact kinds or web app stacks.
-- A catalog or marketplace of shared apps. Sharing is a Git repository URL.
+- A marketplace service or database. The marketplace in [Marketplace](#marketplace) is a
+  view of Git forge projects.
+
 - Automatic update and merge of installed apps.
 - Runner resource limits and capacity policy for this iteration.
 - Per-user permissions for artifacts.
@@ -319,3 +323,102 @@ Screenshots from a disposable dashboard: [Library](screenshots/library.jpg),
   because a runner on several networks otherwise sends multicast through its first network.
 - DevHarbour runs on the host network, so an app can reach host ports that listen on all
   interfaces. Service bindings and secrets stay operator-only and published-runner-only.
+
+## Descriptions
+
+- Each web app and each Page has an optional description of up to 280 characters: what it
+  is for and when to use it. Library cards show it. A card without one says so.
+- The operator edits the description from the Versions and sharing panel of a web app or
+  from the header of a Page. Search matches the description.
+- The description is library state. It never enters the Page history. For a web app,
+  publishing copies it to the forge project. `devharbour.app.json` accepts an optional
+  `description`; installs use it when the operator gives no other description. It never
+  changes access, so it does not require a binding review.
+
+## Marketplace
+
+The [marketplace mockup](https://app.clickup.com/9012329445/artifact/8cjuez5-138372?version=1)
+illustrates the views and flows with simulated data. The requirements below govern
+production behavior.
+
+### Source
+
+- The Artifacts app has a **Library** and a **Marketplace** view. The Marketplace view is
+  `?view=marketplace` and reads the forge only when it opens.
+- The operator configures one source: provider (GitLab), host, **Browse from** group,
+  **Publish to** group, discovery topic (default `devharbour-artifact`) and an access token
+  with the `api` scope. **Publish to** must be **Browse from** or a group below it, so
+  the operator's own artifacts are listed. Example for Tern: browse `TernDev/sandbox`,
+  publish to `TernDev/sandbox/<person>`.
+- The source and token are stored below the artifact root in `.marketplace/`, with mode 0600. Reads report only whether a token exists. The API refuses redirects. Git receives
+  the token only for HTTPS remotes on the configured host, through Git configuration
+  environment variables and not through command arguments.
+
+### Listing
+
+- A project is listed when it is below **Browse from** (subgroups included), the token can
+  read it, it has the discovery topic, it has a `vN` tag, and `devharbour.app.json` at the
+  highest `vN` tag is a valid web app manifest. The topic makes a project discoverable; the
+  manifest decides whether it is installable. Other projects count as skipped.
+- One card is one artifact family: the original and its listed forks at any depth, grouped
+  by the forge fork relationship. A fork whose source is not listed starts its own family.
+- A card shows the name, the description, the owner (the first group below **Browse
+  from**), the tag and the number of variants. It shows **Yours** for the operator's own
+  projects and **Installed** for listings in this library.
+- The detail panel lists the variants in lineage order. The selected variant shows its
+  description, needs, repository, tag, commit and date. Results are cached for one minute;
+  **Rescan** reads the forge again.
+
+### Install and remix
+
+- **Install** accepts only a project in the current listing. It stages the listed tag and
+  continues with [Install from Git](#install-from-git). The app records the listing as its
+  origin.
+- **Remix** forks the listing into **Publish to**, removes the discovery topic from the
+  fork, and stages the fork at the listed tag for the same install review. The original
+  stays unchanged. The fork becomes a listed variant only when the operator publishes it.
+- An app installed from a colleague cannot be published directly. The operator remixes it.
+
+### Publish
+
+- **Publish to marketplace** requires a description of at least 20 characters. It checks
+  the installed revision against the runner template, then:
+  1. reuses the app's project, or an empty project at the chosen path from an earlier
+     attempt, or creates the project in **Publish to** (internal or private);
+  2. selects the tag that already names the revision, or the next free `vN` tag;
+  3. pushes the tag, and `main` when the project is empty, without force;
+  4. sets the project description and adds the discovery topic.
+- Each step is safe to repeat. A failed push names the project and keeps it; a retry
+  reuses it. Bindings, App secrets, runner state and drafts are never pushed.
+
+### Marketplace verification
+
+- Configure the Tern source with a personal token. Publish a web app from the library and
+  confirm the project, the tag, the description and the topic in GitLab.
+- From a second DevHarbour with another person's token, install that tag. Confirm the
+  install review, the Stopped state and the origin.
+- Remix it, publish the fork, and confirm that it appears as a variant of the original.
+- Make the push fail (for example with a read-only token), then retry with a valid token.
+  Confirm that no second project exists.
+
+## Library and marketplace iteration
+
+- App and Page cards open the selected artifact in the embedded DevHarbour view. The Open button for a running app or Page opens it in a new browser tab; a stopped app offers Start instead.
+- Installed variants are grouped only by recorded GitLab project and fork identities. A card dropdown selects the specific install; each install retains separate bindings and can run independently.
+- The Details drawer slides over a dimmed main area. It has one description editor, preview replacement, marketplace publication and links to version controls. Arbitrary Git destination publication is not offered.
+- New web apps include a default 16:10 `preview.png` in their repository. MCP creation instructs the Agent to replace it with a representative 1280 × 800 PNG and write the manifest description. PNG previews are limited to 2 MB and 4096 × 4096 pixels. Older artifacts get the bundled fallback. The operator can upload a PNG in Details.
+- The marketplace serves the preview from the exact listed commit without running code. Publishing prepares a metadata commit containing the saved description and PNG, without changing the installed or running revision. GitLab only receives a token for the configured host.
+- Pages use `devharbour.page.json` with `kind: page`, `templateVersion: 1` and an optional description, plus `index.html` and `preview.png`. Page HTML opens in an opaque sandbox. Marketplace install copies a bounded pinned Page without executing it.
+
+## Card images and marketplace cache
+
+- The library shows the completed marketplace tag instead of Publish when the installed app revision, description and card image match its last publication. Saving a draft alone does not enable Publish. DevHarbour checks the local tag and publication ref without querying GitLab and rejects duplicate publish requests.
+
+- Details offers three ways to set the card image: upload any browser-readable image, capture the embedded running app or Page with the browser's tab capture, or ask Brimi. The browser crops the image to 16:10 and stores a PNG under 480 KB, inside the dashboard request limit.
+- The MCP tool `artifact_set_preview` sets the card image of a web app or Page from a base64 PNG of at most 700 KB. It does not change app code; the next publication includes it.
+- The marketplace listing is saved and reused until the operator selects Rescan. Actions that change the forge from this install clear it once. Card images are cached per project and commit.
+- GitLab API redirects are followed only on the configured host and API path. An old path of a renamed project is reported with the current project path.
+
+- GitLab requires unique project names and paths within the publish namespace. If GitLab rejects only the default display name as taken, DevHarbour retries once with the requested path appended to the display name. If both names are taken, or an explicit name is taken, the publish form asks the operator to choose another GitLab project name. A path conflict does not trigger a retry and asks for a different path.
+
+- Before publishing a new project, DevHarbour shows the normalized GitLab path and display name. The operator can enter a different GitLab project name without changing the artifact title or project path. After publication, DevHarbour shows the name of the GitLab project it used. It removes apostrophes and other unsupported characters from the project name. Paths use lowercase ASCII letters and digits with single hyphens between words. Normalization does not rename the local artifact or any existing GitLab project.

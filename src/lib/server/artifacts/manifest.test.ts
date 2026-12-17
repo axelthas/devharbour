@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { needsUpdateReview, parseAppManifest } from './manifest';
+import { artifactDescription, needsUpdateReview, parseAppManifest } from './manifest';
 
 const need = { key: 'flight_data', protocol: 'nats', access: 'read' };
 
@@ -80,5 +80,31 @@ describe('manifest update review', () => {
 				parseAppManifest(manifest([extra, reordered]))
 			)
 		).toBe(false);
+	});
+	it('keeps a normalized description and does not treat it as an access change', () => {
+		const described = parseAppManifest(
+			manifest([need], { description: '  Live   flight list.  ' })
+		);
+		expect(described.description).toBe('Live flight list.');
+		expect(needsUpdateReview(parseAppManifest(manifest()), described)).toBe(false);
+		expect(parseAppManifest(manifest([need], { description: ' ' }))).not.toHaveProperty(
+			'description'
+		);
+	});
+
+	it.each([
+		['non-text', 42],
+		['too long', 'x'.repeat(281)],
+		['control character', 'a\u0007b']
+	])('rejects a %s description', (_label, description) => {
+		expect(() => parseAppManifest(manifest([need], { description }))).toThrow(
+			'Manifest description must be text of up to 280 characters.'
+		);
+	});
+
+	it('normalizes operator descriptions with the same rules', () => {
+		expect(artifactDescription('a\n  b')).toBe('a b');
+		expect(artifactDescription('')).toBeUndefined();
+		expect(() => artifactDescription('x'.repeat(281))).toThrow('up to 280 characters');
 	});
 });

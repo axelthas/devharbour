@@ -9,7 +9,11 @@ const MAX_READ = 4 * 1024 * 1024;
 
 /** Validate a Git transport URL without accepting credentials or executable transports. */
 export function artifactRemote(input: string): string {
-	if (input.length > 2048 || /[-\u0020\u007f\\]/.test(input)) {
+	// Reject spaces, control characters and backslashes. Dashes are valid in hosts and paths.
+	const unsafe = [...input].some(
+		(char) => char.charCodeAt(0) <= 32 || char.charCodeAt(0) === 127 || char === '\\'
+	);
+	if (input.length > 2048 || unsafe) {
 		throw new Error('Use an HTTPS or SSH repository URL.');
 	}
 	// Accept the common GitLab/GitHub SCP spelling by normalizing it before Git sees it.

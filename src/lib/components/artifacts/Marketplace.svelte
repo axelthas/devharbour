@@ -1,0 +1,422 @@
+<script lang="ts">
+	import { enhance } from '$app/forms';
+	import { resolve } from '$app/paths';
+	import { fade, fly } from 'svelte/transition';
+	import type { SubmitFunction } from '@sveltejs/kit';
+	import {
+		Check,
+		Download,
+		ExternalLink,
+		GitFork,
+		Globe,
+		FileCode2,
+		RefreshCw,
+		Settings,
+		Store,
+		X
+	} from 'lucide-svelte';
+	import { btn, iconBtn, input, label, primary } from '$lib/artifactUi';
+	import {
+		lineage,
+		remixSlug,
+		variantDepth,
+		type MarketplaceFamilyView,
+		type MarketplaceLink,
+		type MarketplaceListingView,
+		type MarketplaceSourceView
+	} from '$lib/artifactMarketplace';
+
+	interface Props {
+		listing: {
+			families: MarketplaceFamilyView[];
+			scanned: number;
+			skipped: number;
+			checked: string;
+			error?: string;
+		} | null;
+		market: { source?: MarketplaceSourceView; hasToken: boolean };
+		apps: { id: string; kind?: 'page'; origin?: MarketplaceLink; marketplace?: MarketplaceLink }[];
+		query: string;
+		pending: boolean;
+		submit: SubmitFunction;
+		message?: string;
+	}
+
+	let { listing, market, apps, query, pending, submit, message }: Props = $props();
+	const library = resolve('/apps/devharbour/artifacts');
+	// Resolved library links, built like the card links of the library page.
+	const links = {
+		rescan: `${library}?view=marketplace&rescan=1`,
+		app: (item?: { id: string; kind?: 'page' }) =>
+			`${library}?${item?.kind === 'page' ? 'page' : 'app'}=${item?.id ?? ''}`
+	};
+	let sourceDialog = $state<HTMLDialogElement>();
+
+	/** Submit the source form and close the dialog once the server accepts it. */
+	const saveSource: SubmitFunction = (input) => {
+		const after = submit(input);
+		return async (options) => {
+			if (options.result.type === 'redirect') sourceDialog?.close();
+			if (typeof after === 'function') await after(options);
+			else await options.update();
+		};
+	};
+	let open = $state<{ family: number; variant: number } | null>(null);
+
+	const families = $derived.by(() => {
+		const needle = query.trim().toLowerCase();
+		return (listing?.families ?? []).filter((family) =>
+			family.variants.some((variant) =>
+				`${family.name} ${variant.description ?? ''} ${variant.owner} ${variant.path}`
+					.toLowerCase()
+					.includes(needle)
+			)
+		);
+	});
+	const family = $derived(listing?.families.find((item) => item.id === open?.family));
+	const variant = $derived(family?.variants.find((item) => item.projectId === open?.variant));
+	const ordered = $derived(family ? lineage(family) : []);
+	const publishTo = $derived(market.source?.publishTo ?? '');
+	const taken = $derived(
+		(listing?.families ?? [])
+			.flatMap((item) => item.variants)
+			.filter((item) => item.path.startsWith(`${publishTo}/`))
+			.map((item) => item.path.split('/').at(-1) ?? '')
+	);
+
+	/** Return the library app that is this listing, installed or published by this operator. */
+	function localApp(projectId: number) {
+		return apps.find(
+			(app) => app.marketplace?.projectId === projectId || app.origin?.projectId === projectId
+		);
+	}
+
+	/** Return true when the operator's own namespace holds the listing. */
+	const mine = (item: MarketplaceListingView) => item.path.startsWith(`${publishTo}/`);
+
+	/** Format an ISO date as a short local date. */
+	const day = (value: string) =>
+		value ? new Date(value).toLocaleDateString(undefined, { dateStyle: 'medium' }) : '';
+</script>
+
+<div
+	class="flex flex-wrap items-center gap-x-3 gap-y-1 border-b border-[#d8dee9] px-4 py-2 text-xs dark:border-[#434c5e]"
+>
+	{#if market.source}
+		<span class="font-mono">{market.source.host}/{market.source.browseRoot}</span>
+		<span class="opacity-70">topic <code class="font-mono">{market.source.topic}</code></span>
+		{#if listing && !listing.error}<span class="tabular-nums opacity-70"
+				>{listing.families.length} artifacts from {listing.scanned} projects{listing.skipped
+					? `, ${listing.skipped} without a valid manifest at a version tag`
+					: ''}</span
+			>{/if}
+	{:else}
+		<span class="opacity-70">No marketplace source yet.</span>
+	{/if}
+	<span class="flex-1"></span>
+	{#if market.source && market.hasToken}
+		<!-- eslint-disable-next-line svelte/no-navigation-without-resolve -- the library path comes from resolve() -->
+		<a class="{btn} h-7 text-xs" href={links.rescan} data-sveltekit-preload-data="off"
+			><RefreshCw size={13} /> Rescan</a
+		>
+	{/if}
+	<button type="button" class="{btn} h-7 text-xs" onclick={() => sourceDialog?.showModal()}
+		><Settings size={13} /> Source</button
+	>
+</div>
+{#if message}<p role="alert" class="border-b border-[#bf616a]/40 bg-[#bf616a]/10 px-4 py-2 text-sm">
+		{message}
+	</p>{/if}
+
+<div class="relative min-h-0 flex-1 overflow-auto p-4">
+	{#if !market.source || !market.hasToken}
+		{@render empty(
+			'Connect a marketplace',
+			'DevHarbour lists artifacts from GitLab projects with the discovery topic, and publishes yours to your own group.'
+		)}
+	{:else if listing?.error}
+		{@render empty('Could not read the marketplace', listing.error)}
+	{:else if !families.length}
+		{@render empty(
+			query ? 'No artifacts match your search.' : 'Nothing published yet',
+			query
+				? 'Search covers names, descriptions and owners.'
+				: 'Publish a web app from its library card.'
+		)}
+	{:else}
+		<ul class="grid grid-cols-[repeat(auto-fill,minmax(18rem,1fr))] gap-5">
+			{#each families as item (item.id)}
+				{@const original = item.variants[0]}
+				<li>
+					<button
+						type="button"
+						class="group block w-full overflow-hidden rounded-xl border border-[#d8dee9] bg-white text-left shadow-[0_1px_2px_rgb(46_52_64/0.06)] transition hover:-translate-y-0.5 hover:border-[#81a1c1] hover:shadow-[0_8px_24px_-8px_rgb(46_52_64/0.25)] focus-visible:ring-2 focus-visible:ring-[#5e81ac] focus-visible:outline-none dark:border-[#434c5e] dark:bg-[#3b4252]"
+						onclick={() => (open = { family: item.id, variant: original.projectId })}
+					>
+						<img
+							src={resolve('/api/artifacts/marketplace/[project]/preview', {
+								project: String(original.projectId)
+							})}
+							alt={`Preview of ${item.name}`}
+							loading="lazy"
+							class="aspect-[16/10] w-full object-cover"
+						/>
+						<div class="flex items-center gap-2 px-3 pt-3">
+							{#if original.kind === 'page'}<FileCode2
+									size={14}
+									class="shrink-0 opacity-60"
+								/>{:else}<Globe size={14} class="shrink-0 opacity-60" />{/if}
+							<h3 class="min-w-0 flex-1 truncate text-sm font-medium">{item.name}</h3>
+							{#if item.variants.some(mine)}<span
+									class="rounded bg-[#5e81ac]/15 px-1.5 py-0.5 text-xs font-medium text-[#5e81ac] dark:text-[#88c0d0]"
+									>Yours</span
+								>
+							{:else if item.variants.some((entry) => localApp(entry.projectId))}<span
+									class="inline-flex items-center gap-1 rounded bg-[#a3be8c]/20 px-1.5 py-0.5 text-xs font-medium"
+									><Check size={11} /> Installed</span
+								>{/if}
+						</div>
+						<p class="line-clamp-2 h-8 px-3 pt-1 text-xs leading-4 opacity-80">
+							{original.description ?? 'No description.'}
+						</p>
+						<div
+							class="mt-3 flex items-center gap-2 border-t border-[#d8dee9] px-3 py-2 text-xs dark:border-[#434c5e]"
+						>
+							<span class="min-w-0 flex-1 truncate"
+								>{original.owner} <span class="font-mono opacity-70">· {original.tag}</span></span
+							>
+							{#if item.variants.length > 1}<span class="inline-flex items-center gap-1 opacity-80"
+									><GitFork size={12} /> {item.variants.length} variants</span
+								>{/if}
+						</div>
+					</button>
+				</li>
+			{/each}
+		</ul>
+	{/if}
+
+	{#if family && variant}
+		<button
+			type="button"
+			transition:fade={{ duration: 180 }}
+			class="fixed inset-x-0 top-14 bottom-0 z-10 cursor-default bg-[#2e3440]/55"
+			aria-label="Close details"
+			onclick={() => (open = null)}
+		></button>
+		<aside
+			transition:fly={{ x: 40, duration: 220 }}
+			class="fixed top-14 right-0 bottom-0 z-20 flex w-[34rem] max-w-full flex-col border-l border-[#d8dee9] bg-[#eceff4] shadow-[-12px_0_32px_-16px_rgb(46_52_64/0.35)] dark:border-[#434c5e] dark:bg-[#2e3440]"
+			aria-label={`${family.name} details`}
+		>
+			<div
+				class="flex h-12 shrink-0 items-center gap-2 border-b border-[#d8dee9] pr-2 pl-4 dark:border-[#434c5e]"
+			>
+				<Store size={16} class="opacity-70" />
+				<h3 class="min-w-0 flex-1 truncate text-sm font-semibold">{family.name}</h3>
+				<button type="button" class={iconBtn} aria-label="Close" onclick={() => (open = null)}
+					><X size={16} /></button
+				>
+			</div>
+			<div class="min-h-0 flex-1 space-y-5 overflow-auto p-4">
+				<img
+					src={resolve('/api/artifacts/marketplace/[project]/preview', {
+						project: String(variant.projectId)
+					})}
+					alt={`Preview of ${variant.name}`}
+					class="aspect-[16/10] w-full rounded-lg object-cover"
+				/>
+				{#if ordered.length > 1}
+					<section aria-label="Variants">
+						<h4 class="mb-2 text-xs font-semibold tracking-wide uppercase opacity-60">Variants</h4>
+						<ol class="space-y-1">
+							{#each ordered as entry (entry.projectId)}
+								{@const depth = variantDepth(family, entry)}
+								<li>
+									<button
+										type="button"
+										class="flex w-full items-center gap-2.5 rounded-lg py-2 pr-2 text-left transition hover:bg-[#e5e9f0] aria-pressed:bg-white aria-pressed:ring-1 aria-pressed:ring-[#5e81ac]/50 dark:hover:bg-[#3b4252] dark:aria-pressed:bg-[#3b4252]"
+										style:padding-left={`${8 + depth * 20}px`}
+										aria-pressed={entry.projectId === variant.projectId}
+										onclick={() => (open = { family: family.id, variant: entry.projectId })}
+									>
+										{#if depth}<GitFork size={13} class="shrink-0 opacity-60" />{:else}<span
+												class="size-2.5 shrink-0 rounded-full bg-[#5e81ac]"
+											></span>{/if}
+										<span class="min-w-0 flex-1">
+											<span class="block truncate text-sm font-medium"
+												>{depth ? entry.owner : `Original · ${entry.owner}`}</span
+											>
+											<span class="block truncate font-mono text-xs opacity-60">{entry.path}</span>
+										</span>
+										<span
+											class="shrink-0 rounded bg-[#d8dee9] px-1.5 font-mono text-xs dark:bg-[#434c5e]"
+											>{entry.tag}</span
+										>
+									</button>
+								</li>
+							{/each}
+						</ol>
+					</section>
+				{/if}
+				<p class="text-sm leading-relaxed">{variant.description ?? 'No description.'}</p>
+				<section>
+					<h4 class="mb-1.5 text-xs font-semibold tracking-wide uppercase opacity-60">Needs</h4>
+					{#if variant.needs.length}
+						<ul class="flex flex-wrap gap-1.5">
+							{#each variant.needs as need (need.key)}
+								<li
+									class="rounded-md border border-[#d8dee9] px-1.5 py-0.5 font-mono text-xs dark:border-[#4c566a]"
+								>
+									{need.protocol}
+									{need.key}{need.access === 'read-write' ? ' rw' : ''}{need.optional
+										? ' optional'
+										: ''}
+								</li>
+							{/each}
+						</ul>
+					{:else}<p class="text-sm opacity-70">None.</p>{/if}
+				</section>
+				<dl class="grid grid-cols-[auto_1fr] gap-x-4 gap-y-1.5 text-xs">
+					<dt class="opacity-60">Owner</dt>
+					<dd>{variant.owner}</dd>
+					<dt class="opacity-60">Repository</dt>
+					<dd class="truncate font-mono">{variant.path}</dd>
+					<dt class="opacity-60">Version</dt>
+					<dd class="font-mono">{variant.tag} · {variant.commit.slice(0, 8)}</dd>
+					<dt class="opacity-60">Updated</dt>
+					<dd>{day(variant.updated)}</dd>
+				</dl>
+			</div>
+			<div
+				class="flex shrink-0 flex-wrap items-center gap-2 border-t border-[#d8dee9] p-3 dark:border-[#434c5e]"
+			>
+				<!-- eslint-disable-next-line svelte/no-navigation-without-resolve -- external GitLab page -->
+				<a class={btn} href={variant.webUrl} target="_blank" rel="noopener noreferrer"
+					><ExternalLink size={14} /> GitLab</a
+				>
+				<span class="flex-1"></span>
+				{#if localApp(variant.projectId)}
+					<!-- eslint-disable-next-line svelte/no-navigation-without-resolve -- the library path comes from resolve() -->
+					<a class={primary} href={links.app(localApp(variant.projectId))}
+						><Check size={14} /> {mine(variant) ? 'Yours' : 'Installed'} · Open</a
+					>
+				{:else if mine(variant)}
+					<span class="text-xs opacity-70">Published from another install.</span>
+				{:else}
+					<form
+						method="POST"
+						action="?/marketplaceRemix"
+						use:enhance={submit}
+						class="flex items-center gap-1.5"
+					>
+						<input type="hidden" name="project" value={variant.projectId} />
+						<input type="hidden" name="slug" value={remixSlug(variant.path, taken)} />
+						<button
+							class={btn}
+							disabled={pending}
+							title={`Fork into ${publishTo}/${remixSlug(variant.path, taken)}`}
+							><GitFork size={14} /> Remix</button
+						>
+					</form>
+					<form method="POST" action="?/marketplaceInstall" use:enhance={submit}>
+						<input type="hidden" name="project" value={variant.projectId} />
+						<button class={primary} disabled={pending}
+							><Download size={14} /> Install {variant.tag}</button
+						>
+					</form>
+				{/if}
+			</div>
+		</aside>
+	{/if}
+</div>
+
+{#snippet empty(title: string, text: string)}
+	<div class="grid h-full place-content-center justify-items-center gap-3 text-center">
+		<span
+			class="grid size-12 place-items-center rounded-xl bg-[#e5e9f0] dark:bg-[#3b4252]"
+			aria-hidden="true"><Store size={22} /></span
+		>
+		<p class="font-medium">{title}</p>
+		<p class="max-w-sm text-sm opacity-70">{text}</p>
+		{#if !market.source || !market.hasToken}
+			<button type="button" class={primary} onclick={() => sourceDialog?.showModal()}
+				><Settings size={16} /> Set up the source</button
+			>
+		{/if}
+	</div>
+{/snippet}
+
+<dialog
+	bind:this={sourceDialog}
+	aria-labelledby="marketplace-source-title"
+	class="m-auto w-[min(30rem,calc(100vw-2rem))] rounded-xl border border-[#d8dee9] bg-[#eceff4] p-0 text-[#2e3440] shadow-2xl backdrop:bg-[#2e3440]/40 dark:border-[#434c5e] dark:bg-[#2e3440] dark:text-[#d8dee9]"
+>
+	<div
+		class="flex items-center justify-between border-b border-[#d8dee9] py-2 pr-2 pl-4 dark:border-[#434c5e]"
+	>
+		<h2 id="marketplace-source-title" class="text-sm font-semibold">Marketplace source</h2>
+		<form method="dialog"><button class={iconBtn} aria-label="Close"><X size={16} /></button></form>
+	</div>
+	<form method="POST" action="?/marketplaceSource" use:enhance={saveSource} class="space-y-3 p-4">
+		{#if message}<p role="alert" class="rounded-md bg-[#bf616a]/10 px-2 py-1.5 text-sm">
+				{message}
+			</p>{/if}
+		<p class="text-xs opacity-75">
+			DevHarbour lists projects below <b>Browse from</b> that have the topic and a valid
+			<code>devharbour.app.json</code> at a version tag. It publishes and forks into
+			<b>Publish to</b>.
+		</p>
+		<label class={label}
+			>GitLab host<input
+				name="host"
+				class={input}
+				value={market.source?.host ?? 'gitlab.com'}
+				required
+			/></label
+		>
+		<label class={label}
+			>Browse from<input
+				name="browseRoot"
+				class="{input} font-mono"
+				value={market.source?.browseRoot ?? ''}
+				placeholder="TernDev/sandbox"
+				required
+			/></label
+		>
+		<label class={label}
+			>Publish to<input
+				name="publishTo"
+				class="{input} font-mono"
+				value={market.source?.publishTo ?? ''}
+				placeholder="TernDev/sandbox/your-name"
+				required
+			/></label
+		>
+		<label class={label}
+			>Discovery topic<input
+				name="topic"
+				class="{input} font-mono"
+				value={market.source?.topic ?? 'devharbour-artifact'}
+			/></label
+		>
+		<label class={label}
+			>Access token<input
+				name="token"
+				type="password"
+				autocomplete="off"
+				class={input}
+				placeholder={market.hasToken
+					? 'Saved. Leave empty to keep it.'
+					: 'Personal access token with api scope'}
+			/></label
+		>
+		<p class="text-xs opacity-70">
+			The token stays on this install. DevHarbour sends it only to this host, for the API and for
+			Git over HTTPS.
+		</p>
+		<div class="flex justify-end gap-2 pt-1">
+			<button type="button" class={btn} onclick={() => sourceDialog?.close()}>Cancel</button>
+			<button class={primary} disabled={pending}>Save and scan</button>
+		</div>
+	</form>
+</dialog>

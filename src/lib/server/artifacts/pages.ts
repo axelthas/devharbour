@@ -4,6 +4,7 @@ import { constants } from 'node:fs';
 import {
 	appendFile,
 	mkdir,
+	mkdtemp,
 	open,
 	readdir,
 	readFile,
@@ -15,6 +16,10 @@ import {
 import { dirname, join } from 'node:path';
 import { promisify } from 'node:util';
 import { AGENT_ROOT, listArtifacts, MAX_ARTIFACT } from '../agentSessions.js';
+import { artifactDescription } from './manifest.js';
+import { artifactRemote } from './gitCandidate.js';
+import { MarketplaceError, marketplace, slugFor } from './marketplace.js';
+import { defaultPreview, PREVIEW_LIMIT, validPreview } from './preview.js';
 
 const ARTIFACT_ROOT = process.env.DASHBOARD_ARTIFACT_ROOT ?? join(dirname(AGENT_ROOT), 'artifacts');
 const ID = /^[a-f0-9]{64}$/;
@@ -29,6 +34,18 @@ interface PageSource {
 	source: string;
 	path: string;
 	session?: string;
+	/** What the Page is for. Metadata is copied into the published Page manifest. */
+	description?: string;
+	origin?: PageForgeLink;
+	marketplace?: PageForgeLink;
+	shareTag?: string;
+}
+
+interface PageForgeLink {
+	projectId: number;
+	path: string;
+	webUrl: string;
+	forkOf?: number;
 }
 
 interface PageVersion {
@@ -91,6 +108,7 @@ async function readSource(file: string): Promise<string | undefined> {
 /** Own the central snapshots while leaving the session copy available to older Agents. */
 export function createPageLibrary(root = ARTIFACT_ROOT, sessions = AGENT_ROOT) {
 	const queues = new Map<string, Promise<void>>();
+	const publishing = new Set<string>();
 
 	/** Find only real artifact directories; never follow a redirected entry. */
 	async function directory(id: string): Promise<string | undefined> {
@@ -120,7 +138,10 @@ export function createPageLibrary(root = ARTIFACT_ROOT, sessions = AGENT_ROOT) {
 				});
 				if (!old || (source.session && old.session !== source.session)) {
 					const tmp = join(path, `.page-${randomUUID()}`);
-					await writeFile(tmp, JSON.stringify(source), { mode: 0o600, flag: 'wx' });
+					// Keep a description that the operator wrote when an Agent session takes the Page over.
+					const description = source.description ?? old?.description;
+					const next = description ? { ...source, description } : source;
+					await writeFile(tmp, JSON.stringify(next), { mode: 0o600, flag: 'wx' });
 					await rename(tmp, join(path, 'page.json'));
 				}
 				await git(
@@ -254,6 +275,10 @@ export function createPageLibrary(root = ARTIFACT_ROOT, sessions = AGENT_ROOT) {
 				name: source.name,
 				kind: source.kind,
 				session: source.session,
+				description: source.description,
+				origin: source.origin,
+				marketplace: source.marketplace,
+				shareTag: source.shareTag,
 				commit,
 				created,
 				updated
@@ -285,7 +310,277 @@ export function createPageLibrary(root = ARTIFACT_ROOT, sessions = AGENT_ROOT) {
 		return { html: await git(path, 'show', `${selected}:index.html`), selected, versions };
 	}
 
-	return { capture, create, discover, list, preview, remove, update };
+	/** Save or clear what a Page is for, serialized with the other writes of the same Page. */
+	async function describe(id: string, text: string) {
+		const description = artifactDescription(text);
+		const path = await directory(id);
+		if (!path) throw new Error('Page not found.');
+		const previous = queues.get(id) ?? Promise.resolve();
+		const next = previous
+			.catch(() => {})
+			.then(async () => {
+				const source = await metadata(path);
+				const value: PageSource = { ...source, description };
+				if (!description) delete value.description;
+				const tmp = join(path, `.page-${randomUUID()}`);
+				await writeFile(tmp, JSON.stringify(value), { mode: 0o600, flag: 'wx' });
+				await rename(tmp, join(path, 'page.json'));
+			});
+		queues.set(id, next);
+		await next;
+	}
+
+	/** Atomically update the locally stored forge identity without changing Page HTML. */
+	async function links(
+		id: string,
+		values: Pick<PageSource, 'origin' | 'marketplace' | 'shareTag'>
+	) {
+		const path = await directory(id);
+		if (!path) throw new Error('Page not found.');
+		const previous = queues.get(id) ?? Promise.resolve();
+		const next = previous
+			.catch(() => {})
+			.then(async () => {
+				const source = await metadata(path);
+				const temp = join(path, `.page-${randomUUID()}`);
+				try {
+					await writeFile(temp, JSON.stringify({ ...source, ...values }), {
+						mode: 0o600,
+						flag: 'wx'
+					});
+					await rename(temp, join(path, 'page.json'));
+				} finally {
+					await rm(temp, { force: true });
+				}
+			});
+		queues.set(id, next);
+		try {
+			await next;
+		} finally {
+			if (queues.get(id) === next) queues.delete(id);
+		}
+	}
+
+	/** Install one already-reviewed Page without executing its HTML. */
+	async function install(
+		name: string,
+		html: string,
+		description: string | undefined,
+		origin: PageForgeLink,
+		fork?: PageForgeLink
+	) {
+		const clean = artifactDescription(description);
+		const created = await create(name, html);
+		if (clean) await describe(created.id, clean);
+		await links(created.id, { origin, ...(fork ? { marketplace: fork } : {}) });
+		return created;
+	}
+
+	/** Save a passive local preview, not HTML or an arbitrary remote URL. */
+	async function replacePreview(id: string, image: Buffer) {
+		if (image.length > PREVIEW_LIMIT || !validPreview(image))
+			throw new Error('Use a PNG preview under 2 MB and at most 4096 × 4096 pixels.');
+		const path = await directory(id);
+		if (!path) throw new Error('Page not found.');
+		const temp = join(path, `.preview-${randomUUID()}`);
+		try {
+			await writeFile(temp, image, { flag: 'wx', mode: 0o600 });
+			await rename(temp, join(path, 'preview.png'));
+		} finally {
+			await rm(temp, { force: true });
+		}
+	}
+
+	/** Read the operator's passive preview or the bundled default. */
+	async function previewImage(id: string) {
+		const path = await directory(id);
+		if (!path) throw new Error('Page not found.');
+		const source = await metadata(path);
+		if (source.kind !== 'page') throw new Error('Page not found.');
+		const image = await readFile(join(path, 'preview.png')).catch(() => undefined);
+		return image && validPreview(image) ? image : defaultPreview();
+	}
+
+	/** Run Git with a temporary index, leaving the Page's own index and HEAD untouched. */
+	async function indexedGit(path: string, index: string, ...args: string[]) {
+		const result = await run('git', ['-c', 'core.hooksPath=/dev/null', ...args], {
+			cwd: path,
+			encoding: 'utf8',
+			timeout: 20000,
+			maxBuffer: MAX_ARTIFACT + 65536,
+			env: {
+				PATH: process.env.PATH,
+				GIT_CONFIG_NOSYSTEM: '1',
+				GIT_CONFIG_GLOBAL: '/dev/null',
+				GIT_NO_REPLACE_OBJECTS: '1',
+				GIT_INDEX_FILE: index,
+				GIT_AUTHOR_NAME: 'DevHarbour',
+				GIT_AUTHOR_EMAIL: 'devharbour@localhost',
+				GIT_COMMITTER_NAME: 'DevHarbour',
+				GIT_COMMITTER_EMAIL: 'devharbour@localhost'
+			}
+		});
+		return result.stdout.trim();
+	}
+
+	/** Make a reusable metadata-only commit at the exact selected Page revision. */
+	async function publication(id: string, description: string) {
+		const path = await directory(id);
+		if (!path) throw new Error('Page not found.');
+		const selected = await preview(id);
+		if (!selected) throw new Error('Page not found.');
+		const manifest = Buffer.from(
+			`${JSON.stringify({ kind: 'page', templateVersion: 1, description }, null, 2)}\n`
+		);
+		const image = await previewImage(id);
+		const key = createHash('sha256')
+			.update(selected.selected)
+			.update(manifest)
+			.update(image)
+			.digest('hex');
+		const ref = `refs/devharbour/publications/${key}`;
+		const known = await git(path, 'rev-parse', '--verify', ref).catch(() => undefined);
+		if (known) return known.trim();
+		const scratch = await mkdtemp(join(path, '.publication-'));
+		const index = join(scratch, 'index');
+		try {
+			const manifestPath = join(scratch, 'devharbour.page.json');
+			const imagePath = join(scratch, 'preview.png');
+			await writeFile(manifestPath, manifest, { flag: 'wx', mode: 0o600 });
+			await writeFile(imagePath, image, { flag: 'wx', mode: 0o600 });
+			await indexedGit(path, index, 'read-tree', selected.selected);
+			for (const [name, file] of [
+				['devharbour.page.json', manifestPath],
+				['preview.png', imagePath]
+			]) {
+				const hash = await indexedGit(path, index, 'hash-object', '-w', '--', file);
+				await indexedGit(
+					path,
+					index,
+					'update-index',
+					'--add',
+					'--cacheinfo',
+					`100644,${hash},${name}`
+				);
+			}
+			const tree = await indexedGit(path, index, 'write-tree');
+			const commit = await indexedGit(
+				path,
+				index,
+				'commit-tree',
+				tree,
+				'-p',
+				selected.selected,
+				'-m',
+				'Update Page marketplace metadata'
+			);
+			await git(path, 'update-ref', ref, commit);
+			return commit;
+		} finally {
+			await rm(scratch, { recursive: true, force: true });
+		}
+	}
+
+	/** Publish a Page repository only to the configured GitLab marketplace. */
+	async function publish(
+		id: string,
+		input: { slug?: string; projectName?: string; visibility?: 'internal' | 'private' }
+	) {
+		if (publishing.has(id))
+			throw new Error('Another publication is already running for this Page.');
+		publishing.add(id);
+		try {
+			const path = await directory(id);
+			if (!path) throw new Error('Page not found.');
+			const source = await metadata(path);
+			if (source.kind !== 'page') throw new Error('Page not found.');
+			const description = artifactDescription(source.description);
+			if (!description || description.length < 20)
+				throw new Error('Describe what the Page is for in at least 20 characters.');
+			if (source.origin && !source.marketplace)
+				throw new Error('Remix this Page to publish your own variant.');
+			const commit = await publication(id, description);
+			const project = await marketplace.ensureProject({
+				existing: source.marketplace?.projectId,
+				name: source.name,
+				projectName: input.projectName,
+				slug: input.slug || slugFor(source.name),
+				description,
+				visibility: input.visibility === 'private' ? 'private' : 'internal'
+			});
+			const link = {
+				projectId: project.id,
+				path: project.path,
+				webUrl: project.webUrl,
+				forkOf: source.marketplace?.forkOf ?? project.forkOf
+			};
+			await links(id, { marketplace: link });
+			const remote = artifactRemote(await marketplace.checkedRemote(project.httpUrl, project.path));
+			const { tag, pushed } = await marketplace.versionFor(project.id, commit);
+			const refs = [`${commit}:refs/tags/${tag}`];
+			if (project.empty) refs.unshift(`${commit}:refs/heads/main`);
+			if (!pushed) {
+				const auth = await marketplace.gitEnv(remote);
+				try {
+					await run(
+						'git',
+						[
+							'-c',
+							'core.hooksPath=/dev/null',
+							'-c',
+							'protocol.file.allow=never',
+							'-c',
+							'http.followRedirects=false',
+							'push',
+							'--',
+							remote,
+							...refs
+						],
+						{
+							cwd: path,
+							encoding: 'utf8',
+							timeout: 45000,
+							maxBuffer: MAX_ARTIFACT,
+							env: {
+								PATH: process.env.PATH,
+								HOME: process.env.HOME,
+								GIT_CONFIG_NOSYSTEM: '1',
+								GIT_CONFIG_GLOBAL: '/dev/null',
+								GIT_TERMINAL_PROMPT: '0',
+								GIT_ALLOW_PROTOCOL: 'https:ssh',
+								...auth
+							}
+						}
+					);
+				} catch {
+					throw new MarketplaceError(
+						`Could not push ${tag} to ${project.path}. The project exists; retry reuses it.`
+					);
+				}
+			}
+			await marketplace.listProject(project.id, description);
+			await links(id, { marketplace: link, shareTag: tag });
+			return { path: project.path, tag, projectName: project.name };
+		} finally {
+			publishing.delete(id);
+		}
+	}
+
+	return {
+		capture,
+		create,
+		describe,
+		discover,
+		install,
+		list,
+		preview,
+		previewImage,
+		publication,
+		publish,
+		remove,
+		replacePreview,
+		update
+	};
 }
 
 export const pageLibrary = createPageLibrary();

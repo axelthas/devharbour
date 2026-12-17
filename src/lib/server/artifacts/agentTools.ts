@@ -9,6 +9,7 @@ import { callTool, type ToolDefinition, type ToolResult } from '../brain/tools.j
 import { pageLibrary } from './pages.js';
 import {
 	appSummary,
+	replaceWebAppPreview,
 	connectWebAppNetwork,
 	createWebApp,
 	disconnectWebAppNetwork,
@@ -51,6 +52,18 @@ const artifactTools: ToolDefinition[] = [
 					description: 'Optional known Agent session ID for a Page link.'
 				}
 			}
+		}
+	},
+	{
+		name: 'artifact_set_preview',
+		title: 'Set an artifact card image',
+		description:
+			'Set the library and marketplace card image of a web app or Page. Provide a 16:10 PNG, ideally 1280×800, base64 encoded and at most 700 KB decoded. It does not change app code; the next marketplace publication includes it.',
+		inputSchema: {
+			type: 'object',
+			additionalProperties: false,
+			required: ['id', 'png_base64'],
+			properties: { id: clientId, png_base64: { type: 'string', minLength: 44, maxLength: 960000 } }
 		}
 	},
 	{
@@ -174,7 +187,9 @@ function argumentsOf(name: string, raw: unknown) {
 								? ['id']
 								: name === 'artifact_update'
 									? ['id', 'html']
-									: ['id', 'target_id'];
+									: name === 'artifact_set_preview'
+										? ['id', 'png_base64']
+										: ['id', 'target_id'];
 	const value = raw ?? {};
 	if (
 		!value ||
@@ -262,7 +277,7 @@ async function artifactCall(name: string, input: unknown): Promise<Record<string
 				kind,
 				path,
 				...access,
-				next: 'Edit the source in /app with execute and this target_id, then call artifact_save.'
+				next: 'Edit the source in /app with execute and this target_id. Set description in /app/devharbour.app.json. Make a representative 1280×800 PNG card image and set it with artifact_set_preview (under 700 KB), or replace /app/preview.png. Then call artifact_save.'
 			};
 		} catch (cause) {
 			const reason = cause instanceof Error ? cause.message : 'The draft did not start.';
@@ -311,6 +326,22 @@ async function artifactCall(name: string, input: unknown): Promise<Record<string
 			path: `/apps/devharbour/artifacts?app=${id}&draft=1`,
 			...(await openDraftAccess(id))
 		};
+	}
+	if (name === 'artifact_set_preview') {
+		const encoded = args.png_base64;
+		if (
+			typeof encoded !== 'string' ||
+			encoded.length > 960000 ||
+			!/^[A-Za-z0-9+/]+={0,2}$/.test(encoded)
+		)
+			throw new Error('Provide a base64 PNG of at most 700 KB.');
+		const image = Buffer.from(encoded, 'base64');
+		if (image.length > 700 * 1024) throw new Error('Provide a base64 PNG of at most 700 KB.');
+		if (app) await replaceWebAppPreview(id, image);
+		else if ((await pageLibrary.list()).some((page) => page.id === id))
+			await pageLibrary.replacePreview(id, image);
+		else throw new Error('Artifact not found.');
+		return { id, preview: 'saved', path: `/apps/devharbour/artifacts` };
 	}
 	if (name === 'artifact_status') {
 		if (app) return { ...appSummary(app), kind: 'webapp' };

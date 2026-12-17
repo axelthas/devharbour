@@ -1,6 +1,7 @@
 import { error, fail, redirect } from '@sveltejs/kit';
 import { pageLibrary } from '$lib/server/artifacts/pages';
 import { saveArtifactSecret } from '$lib/server/artifacts/secrets';
+import { MarketplaceError, marketplace } from '$lib/server/artifacts/marketplace';
 import {
 	applyAppChange,
 	appReview,
@@ -18,12 +19,17 @@ import {
 	listWebApps,
 	prepareAppImport,
 	prepareAppChange,
-	shareWebApp,
 	startWebApp,
 	stopWebApp,
 	connectWebAppNetwork,
+	describeWebApp,
+	replaceWebAppPreview,
+	prepareMarketplaceInstall,
+	prepareMarketplaceRemix,
+	publishWebApp,
 	disconnectWebAppNetwork,
-	webAppNetworks
+	webAppNetworks,
+	webAppPublishedTag
 } from '$lib/server/artifacts/webapps';
 import type { AppBinding } from '$lib/server/artifacts/bindings';
 import type { Actions, PageServerLoad } from './$types';
@@ -33,6 +39,8 @@ const ID = /^[a-f0-9]{64}$/;
 /** Return the library list or a review, app or immutable Page detail. */
 export const load: PageServerLoad = async ({ url, setHeaders }) => {
 	setHeaders({ 'cache-control': 'no-store' });
+	const market = await marketplace.status();
+	const none = { market, listing: null };
 	const pageId = url.searchParams.get('page');
 	const appId = url.searchParams.get('app');
 	const reviewId = url.searchParams.get('review');
@@ -47,7 +55,8 @@ export const load: PageServerLoad = async ({ url, setHeaders }) => {
 			apps: [],
 			app: null,
 			review: null,
-			targets: []
+			targets: [],
+			...none
 		};
 	}
 	if (appId) {
@@ -58,9 +67,10 @@ export const load: PageServerLoad = async ({ url, setHeaders }) => {
 			pages: [],
 			apps: [],
 			networks: await webAppNetworks(appId).catch(() => null),
-			app: appSummary(app),
+			app: { ...appSummary(app), publishedTag: await webAppPublishedTag(app) },
 			review: null,
-			targets: []
+			targets: [],
+			...none
 		};
 	}
 	if (reviewId) {
@@ -70,11 +80,26 @@ export const load: PageServerLoad = async ({ url, setHeaders }) => {
 			review.manifest.needs.length && (!review.change || review.change.requiresBindings)
 				? await appServiceTargets()
 				: [];
-		return { detail: null, pages: [], apps: [], app: null, review, targets };
+		return { detail: null, pages: [], apps: [], app: null, review, targets, ...none };
 	}
 	await pageLibrary.discover();
 	const [pages, apps] = await Promise.all([pageLibrary.list(), listWebApps()]);
-	return { detail: null, pages, apps, app: null, review: null, targets: [] };
+	// Scan the forge only when the operator opens the Marketplace view.
+	const listing =
+		url.searchParams.get('view') === 'marketplace' && market.source && market.hasToken
+			? await marketplace
+					.list(url.searchParams.get('rescan') === '1')
+					.then((result) => ({ ...result, error: undefined }))
+					.catch((cause: unknown) => ({
+						families: [],
+						scanned: 0,
+						skipped: 0,
+						checked: new Date().toISOString(),
+						error:
+							cause instanceof MarketplaceError ? cause.message : 'Could not read the marketplace.'
+					}))
+			: null;
+	return { detail: null, pages, apps, app: null, review: null, targets: [], market, listing };
 };
 
 /** Read a required text field from the dashboard form. */
@@ -85,10 +110,14 @@ function field(form: FormData, name: string) {
 }
 
 /** Return expected operator errors without leaking Docker or Git internals. */
-function failure(cause: unknown, fallback: string) {
-	const message = cause instanceof Error && cause.constructor === Error ? cause.message : fallback;
+function failure(cause: unknown, fallback: string, marketplacePublishId?: string) {
+	const message =
+		cause instanceof MarketplaceError || (cause instanceof Error && cause.constructor === Error)
+			? cause.message
+			: fallback;
 	// IO and child-process errors carry implementation details in their messages.
 	return fail(400, {
+		...(marketplacePublishId ? { marketplacePublishId } : {}),
 		message:
 			cause && typeof cause === 'object' && ('code' in cause || 'statusCode' in cause)
 				? fallback
@@ -96,7 +125,141 @@ function failure(cause: unknown, fallback: string) {
 	});
 }
 
+/** Read a marketplace project ID from the form. */
+function projectId(form: FormData) {
+	const value = Number(field(form, 'project'));
+	if (!Number.isSafeInteger(value) || value < 1) throw new Error('Choose a listed artifact.');
+	return value;
+}
+
 export const actions: Actions = {
+	describe: async ({ request }) => {
+		try {
+			const form = await request.formData();
+			const id = field(form, 'id');
+			const text = field(form, 'description');
+			if (field(form, 'kind') === 'page') await pageLibrary.describe(id, text);
+			else await describeWebApp(id, text);
+		} catch (cause) {
+			return failure(cause, 'Could not save the description.');
+		}
+		return { described: true };
+	},
+	preview: async ({ request }) => {
+		try {
+			const length = Number(request.headers.get('content-length') ?? 0);
+			if (length > 2 * 1024 * 1024 + 65536) throw new Error('Preview must be under 2 MB.');
+			const form = await request.formData();
+			const id = field(form, 'id');
+			const image = form.get('image');
+			if (!(image instanceof File) || image.size > 2 * 1024 * 1024)
+				throw new Error('Select a PNG preview under 2 MB.');
+			if (field(form, 'kind') === 'page')
+				await pageLibrary.replacePreview(id, Buffer.from(await image.arrayBuffer()));
+			else await replaceWebAppPreview(id, Buffer.from(await image.arrayBuffer()));
+		} catch (cause) {
+			return failure(cause, 'Could not save the preview.');
+		}
+		return { previewSaved: true };
+	},
+	marketplaceSource: async ({ request, url }) => {
+		try {
+			const form = await request.formData();
+			await marketplace.configure(
+				{
+					host: field(form, 'host'),
+					browseRoot: field(form, 'browseRoot'),
+					publishTo: field(form, 'publishTo'),
+					topic: field(form, 'topic')
+				},
+				field(form, 'token')
+			);
+		} catch (cause) {
+			return failure(cause, 'Could not save the marketplace source.');
+		}
+		redirect(303, `${url.pathname}?view=marketplace&rescan=1`);
+	},
+	marketplacePublish: async ({ request, url }) => {
+		let id: string | undefined;
+		let kind: string;
+		let published: { tag: string; projectName: string };
+		try {
+			const form = await request.formData();
+			id = field(form, 'id');
+			kind = field(form, 'kind');
+			const options = {
+				slug: String(form.get('slug') ?? '').trim() || undefined,
+				projectName: String(form.get('projectName') ?? '').trim() || undefined,
+				visibility:
+					form.get('visibility') === 'private' ? ('private' as const) : ('internal' as const)
+			};
+			if (kind === 'page') published = await pageLibrary.publish(id, options);
+			else {
+				const app = await findWebApp(id);
+				if (!app?.description) throw new Error('Add a description before publishing.');
+				published = await publishWebApp(id, { description: app.description, ...options });
+			}
+		} catch (cause) {
+			return failure(cause, 'Could not publish the artifact.', id);
+		}
+		const query = new URLSearchParams({
+			[kind === 'page' ? 'page' : 'app']: id,
+			published: published.tag,
+			projectName: published.projectName
+		});
+		redirect(303, `${url.pathname}?${query}`);
+	},
+	marketplaceInstall: async ({ request, url }) => {
+		let id: string;
+		let kind: 'page' | 'webapp';
+		try {
+			const project = projectId(await request.formData());
+			const listed = await marketplace.find(project);
+			kind = listed.kind === 'page' ? 'page' : 'webapp';
+			if (kind === 'page') {
+				const { html } = await marketplace.pageContent(project);
+				const origin = {
+					projectId: project,
+					path: listed.path,
+					webUrl: listed.webUrl,
+					forkOf: listed.forkOf
+				};
+				({ id } = await pageLibrary.install(listed.name, html, listed.description, origin));
+				const image = await marketplace.preview(project);
+				await pageLibrary.replacePreview(id, image);
+			} else ({ id } = await prepareMarketplaceInstall(project));
+		} catch (cause) {
+			return failure(cause, 'Could not review the listed artifact.');
+		}
+		redirect(303, `${url.pathname}?${kind === 'page' ? 'page' : 'review'}=${id}`);
+	},
+	marketplaceRemix: async ({ request, url }) => {
+		let id: string;
+		let kind: 'page' | 'webapp';
+		try {
+			const form = await request.formData();
+			const project = projectId(form);
+			const listed = await marketplace.find(project);
+			kind = listed.kind === 'page' ? 'page' : 'webapp';
+			if (kind === 'page') {
+				const { html } = await marketplace.pageContent(project);
+				const image = await marketplace.preview(project);
+				const { fork } = await marketplace.fork(project, field(form, 'slug'));
+				const origin = {
+					projectId: project,
+					path: listed.path,
+					webUrl: listed.webUrl,
+					forkOf: listed.forkOf
+				};
+				const own = { projectId: fork.id, path: fork.path, webUrl: fork.webUrl, forkOf: project };
+				({ id } = await pageLibrary.install(listed.name, html, listed.description, origin, own));
+				await pageLibrary.replacePreview(id, image);
+			} else ({ id } = await prepareMarketplaceRemix(project, field(form, 'slug')));
+		} catch (cause) {
+			return failure(cause, 'Could not remix the listed artifact.');
+		}
+		redirect(303, `${url.pathname}?${kind === 'page' ? 'page' : 'review'}=${id}`);
+	},
 	secret: async ({ request, url }) => {
 		try {
 			const form = await request.formData();
@@ -163,17 +326,6 @@ export const actions: Actions = {
 			return failure(cause, 'Could not review the change.');
 		}
 		redirect(303, `${url.pathname}?review=${review}`);
-	},
-	share: async ({ request, url }) => {
-		let id: string;
-		try {
-			const form = await request.formData();
-			id = field(form, 'id');
-			await shareWebApp(id, field(form, 'remote').trim(), field(form, 'tag').trim());
-		} catch (cause) {
-			return failure(cause, 'Could not share the revision.');
-		}
-		redirect(303, `${url.pathname}?app=${id}`);
 	},
 	create: async ({ request, url }) => {
 		let id: string;
@@ -263,13 +415,16 @@ export const actions: Actions = {
 	},
 	stop: async ({ request, url }) => {
 		let id: string;
+		let library: boolean;
 		try {
-			id = field(await request.formData(), 'id');
+			const form = await request.formData();
+			id = field(form, 'id');
+			library = form.get('return') === 'library';
 			await stopWebApp(id);
 		} catch (cause) {
 			return failure(cause, 'Could not stop the web app.');
 		}
-		redirect(303, `${url.pathname}?app=${id}`);
+		redirect(303, library ? url.pathname : `${url.pathname}?app=${id}`);
 	},
 	delete: async ({ request, url }) => {
 		try {
