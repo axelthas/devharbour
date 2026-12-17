@@ -3,12 +3,13 @@
 	 * The sections. Each tab keeps its own place: the link goes to the tab root. The Brain tab
 	 * shows only while the Brain endpoint runs.
 	 */
-	import { BrainCircuit, Box, Cpu, FolderGit2, SquareTerminal } from 'lucide-svelte';
+	import { BrainCircuit, Box, FolderGit2, SquareTerminal } from 'lucide-svelte';
+	import brimiIcon from '$lib/assets/brimi.svg';
 	import { resolve } from '$app/paths';
 
 	interface Props {
 		/** The section of the current route */
-		current: 'containers' | 'workspaces' | 'services' | 'terminals' | 'brain' | null;
+		current: 'brimi' | 'containers' | 'workspaces' | 'terminals' | 'brain' | null;
 		terminalCount: number;
 		/** True while the Brain endpoint runs */
 		brainEnabled?: boolean;
@@ -17,6 +18,7 @@
 	}
 	let { current, terminalCount, brainEnabled = false, brainRunning = false }: Props = $props();
 	const TABS = [
+		{ id: 'brimi', label: 'Brimi', icon: null, path: '/mobile/brimi' },
 		{ id: 'containers', label: 'Containers', icon: Box, path: '/mobile/containers' },
 		{
 			id: 'workspaces',
@@ -24,7 +26,6 @@
 			icon: FolderGit2,
 			path: '/mobile/workspaces'
 		},
-		{ id: 'services', label: 'Services', icon: Cpu, path: '/mobile/services' },
 		{
 			id: 'terminals',
 			label: 'Terminals',
@@ -52,7 +53,11 @@
 						: 'text-m-frost'
 					: 'text-m-dim'}"
 			>
-				<tab.icon size={24} strokeWidth={current === tab.id ? 2.3 : 1.8} aria-hidden="true" />
+				{#if tab.icon}<tab.icon
+						size={24}
+						strokeWidth={current === tab.id ? 2.3 : 1.8}
+						aria-hidden="true"
+					/>{:else}<img src={brimiIcon} alt="" class="h-6 w-7 object-contain" />{/if}
 				<span class="text-[11px] font-medium">{tab.label}</span>
 				{#if tab.id === 'terminals' && terminalCount > 0}
 					<span

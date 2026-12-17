@@ -93,7 +93,7 @@
 					href: resolve('/mobile/services/[stack]', { stack: container.composeProject }),
 					label: container.composeProject
 				}
-			: { href: resolve('/mobile/services'), label: 'Services' }
+			: { href: resolve('/mobile/containers'), label: 'Containers' }
 	);
 	const transition = $derived(
 		actions.loadingAction ? `${TRANSITION_LABELS[actions.loadingAction]}…` : ''

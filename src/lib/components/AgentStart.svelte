@@ -4,11 +4,13 @@
 	let {
 		options,
 		selected,
-		onSuggest
+		onSuggest,
+		mobile = false
 	}: {
 		options: AgentContainer[];
 		selected: string[];
 		onSuggest: (text: string) => void;
+		mobile?: boolean;
 	} = $props();
 	const first = $derived(options.find((o) => o.name === selected[0]));
 	const suggestions = $derived(
@@ -25,11 +27,13 @@
 	);
 </script>
 
-<div class="mt-5 flex flex-wrap justify-center gap-2">
+<div class="flex flex-wrap gap-2 {mobile ? 'mb-3 flex-col items-start' : 'mt-5 justify-center'}">
 	{#each suggestions as text (text)}
 		<button
 			type="button"
-			class="rounded-full border border-[#d8dee9] px-4 py-2.5 text-left text-sm hover:bg-[#88c0d0]/10 dark:border-[#434c5e]"
+			class="{mobile
+				? 'min-h-11 rounded-lg'
+				: 'rounded-full'} border border-[#d8dee9] px-4 py-2.5 text-left text-sm hover:bg-[#88c0d0]/10 dark:border-[#434c5e]"
 			onclick={() => onSuggest(text)}>{text}</button
 		>
 	{/each}

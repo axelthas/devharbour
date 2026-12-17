@@ -26,6 +26,7 @@
 	import AgentModeSwitch from './AgentModeSwitch.svelte';
 	import AgentInspector from './AgentInspector.svelte';
 	import AgentArtifact from './AgentArtifact.svelte';
+	import MSheet from './mobile/MSheet.svelte';
 	import { artifactOf, mergeTurns, TOOL_DEFAULTS } from '$lib/chatTypes';
 	import type {
 		ChatEvent,
@@ -42,6 +43,8 @@
 	interface Props {
 		session: string | null;
 		visible: boolean;
+		/** The phone layout keeps advanced settings in a sheet. */
+		mobile?: boolean;
 		spec: AgentSpec;
 		placeholder: string;
 		containerOf: (target: string) => { name: string; label: string } | undefined;
@@ -57,6 +60,7 @@
 	let {
 		session,
 		visible,
+		mobile = false,
 		spec,
 		placeholder,
 		containerOf,
@@ -104,6 +108,18 @@
 		session ? (info?.agent === 'plan' ? 'plan' : 'build') : spec.agent
 	);
 	const asking = $derived(permissions.length > 0);
+	/** A running tool is work, not evidence the model is thinking. */
+	const runningTool = $derived(
+		messages.some((message) =>
+			(message.content ?? []).some(
+				(part) =>
+					part.type === 'tool' &&
+					(part.state?.status === 'running' ||
+						part.state?.status === 'pending' ||
+						part.state?.status === 'starting')
+			)
+		)
+	);
 	const turns = $derived(mergeTurns(messages));
 	const tools = $derived<Tools>(session ? (info?.tools ?? TOOL_DEFAULTS) : spec.tools);
 	const toolCount = $derived(Object.values(tools).filter((access) => access !== 'off').length);
@@ -495,7 +511,7 @@
 			hidden={!session}
 		>
 			{#if session}
-				<div class="mx-auto max-w-3xl space-y-4 px-6 py-8">
+				<div class="mx-auto max-w-3xl space-y-4 {mobile ? 'px-4 py-4' : 'px-6 py-8'}">
 					{#each turns as message, index (message.id)}
 						<ChatMessage
 							{message}
@@ -543,7 +559,7 @@
 										</li>{/each}
 								</ul>
 							{/if}
-							<div class="mt-3 flex flex-wrap items-center gap-2">
+							<div class="mt-3 flex flex-wrap items-center gap-2" class:mobile-ask={mobile}>
 								<button
 									type="button"
 									class="flex h-8 items-center gap-1.5 rounded-lg bg-[#88c0d0] px-3 text-sm font-semibold text-[#2e3440] disabled:opacity-60"
@@ -568,23 +584,41 @@
 						</section>
 					{/each}
 					{#if busy && !asking}
-						<div class="flex items-center gap-2 text-sm opacity-70">
-							<span class="agent-live size-2 rounded-full bg-[#88c0d0]"></span>Working
+						<div
+							class="flex items-center gap-2 text-sm opacity-80"
+							role="status"
+							aria-live="polite"
+						>
+							{#if mobile && !runningTool}<img
+									src={brimiIcon}
+									alt=""
+									class="brimi-thinking h-7 w-8 object-contain"
+								/>Brimi is thinking{:else}<span class="agent-live size-2 rounded-full bg-[#88c0d0]"
+								></span>Working{/if}
 						</div>
 					{/if}
 				</div>
 			{/if}
 		</div>
 
-		<div class="mx-auto w-full max-w-3xl px-6 {!session ? 'my-auto py-8' : 'pb-5'}">
+		<div
+			class="mx-auto w-full max-w-3xl {mobile ? 'px-3 pb-2' : 'px-6'} {!session
+				? mobile
+					? 'mt-auto pb-2'
+					: 'my-auto py-8'
+				: mobile
+					? 'pb-2'
+					: 'pb-5'}"
+		>
 			{#if !session}
-				<div class="mb-6 text-center">
+				<div class={mobile ? 'mb-3 text-left' : 'mb-6 text-center'}>
 					<h2 class="text-2xl font-semibold tracking-tight">What are we working on?</h2>
 					<p class="mt-2 text-sm opacity-80">
 						Chat with Brimi, or choose the containers he can work in.
 					</p>
 				</div>
 			{/if}
+			{#if mobile && !session && start}{@render start((text) => (draft = text))}{/if}
 			<RequestError message={errorText} source="Brimi" />
 			{#if ((openwork?.available && !openwork.connected) || openworkDone) && !openworkHidden}
 				<div class="mb-3">
@@ -594,20 +628,24 @@
 			{#if asking}<p class="mb-2 text-sm text-[#b48ead]">
 					OpenCode waits for your answer above. Stop ends the turn.
 				</p>{/if}
-			<div class="mt-14">
+			<div class={mobile ? 'mt-2' : 'mt-14'}>
 				<div
 					data-brimi-composer
-					class="relative rounded-2xl border border-[#d8dee9] bg-white shadow-[0_1px_2px_#0001,0_8px_24px_#0001] transition-shadow focus-within:shadow-[0_1px_2px_#0002,0_10px_28px_#0002] dark:border-[#4c566a] dark:bg-[#3b4252]"
+					class="relative {mobile
+						? 'rounded-xl'
+						: 'rounded-2xl'} border border-[#d8dee9] bg-white shadow-[0_1px_2px_#0001,0_8px_24px_#0001] transition-shadow focus-within:shadow-[0_1px_2px_#0002,0_10px_28px_#0002] dark:border-[#4c566a] dark:bg-[#3b4252]"
 				>
-					<img
-						src={brimiIcon}
-						alt=""
-						width="50"
-						height="42"
-						data-brimi-perch
-						class="pointer-events-none absolute bottom-full left-6"
-						class:brimi-working={busy}
-					/>
+					{#if !mobile}
+						<img
+							src={brimiIcon}
+							alt=""
+							width="50"
+							height="42"
+							data-brimi-perch
+							class="pointer-events-none absolute bottom-full left-6"
+							class:brimi-working={busy}
+						/>
+					{/if}
 					<textarea
 						bind:value={draft}
 						rows={Math.min(8, Math.max(2, draft.split('\n').length))}
@@ -622,30 +660,37 @@
 						}}
 					></textarea>
 					<div class="flex min-h-11 flex-wrap items-center gap-1.5 px-2 pb-1">
-						<AgentModeSwitch {mode} disabled={working} onChange={(next) => void changeMode(next)} />
-						<AgentModelPicker
-							{models}
-							value={model}
-							loading={modelsLoading}
+						<AgentModeSwitch
+							{mode}
+							{mobile}
 							disabled={working}
-							{policy}
-							signIn={openwork?.available && !openwork.connected
-								? () => (openworkHidden = false)
-								: undefined}
-							onReload={() => void loadModels()}
-							onChange={(next) => void changeModel(next)}
+							onChange={(next) => void changeMode(next)}
 						/>
-						<button
-							type="button"
-							class="flex h-8 shrink-0 items-center gap-1.5 rounded-lg px-2 text-sm hover:bg-[#88c0d0]/15 {inspecting
-								? 'bg-[#88c0d0]/15'
-								: ''}"
-							aria-label="Tools in this session: {toolCount} of 3 on"
-							title="Tools in this session"
-							aria-pressed={inspecting}
-							onclick={() => (inspecting = !inspecting)}><Wrench size={14} />{toolCount}</button
-						>
-						{#if !session && draftWorksIn}{@render draftWorksIn()}{/if}
+						{#if !mobile}
+							<AgentModelPicker
+								{models}
+								value={model}
+								loading={modelsLoading}
+								disabled={working}
+								{policy}
+								signIn={openwork?.available && !openwork.connected
+									? () => (openworkHidden = false)
+									: undefined}
+								onReload={() => void loadModels()}
+								onChange={(next) => void changeModel(next)}
+							/>
+							<button
+								type="button"
+								class="flex h-8 shrink-0 items-center gap-1.5 rounded-lg px-2 text-sm hover:bg-[#88c0d0]/15 {inspecting
+									? 'bg-[#88c0d0]/15'
+									: ''}"
+								aria-label="Tools in this session: {toolCount} of 3 on"
+								title="Tools in this session"
+								aria-pressed={inspecting}
+								onclick={() => (inspecting = !inspecting)}><Wrench size={14} />{toolCount}</button
+							>
+						{/if}
+						{#if (mobile || !session) && draftWorksIn}{@render draftWorksIn()}{/if}
 						<div class="flex-1"></div>
 						{#if !busy}<span class="hidden text-xs opacity-60 md:inline"
 								>Enter sends · Shift+Enter adds a line</span
@@ -653,14 +698,18 @@
 						{#if busy}
 							<button
 								type="button"
-								class="flex h-8 shrink-0 items-center gap-1.5 rounded-full bg-[#d8dee9] px-3 text-sm font-medium active:scale-95 dark:bg-[#4c566a]"
+								class="flex {mobile
+									? 'min-h-11 rounded-lg'
+									: 'h-8 rounded-full'} shrink-0 items-center gap-1.5 bg-[#d8dee9] px-3 text-sm font-medium active:scale-95 dark:bg-[#4c566a]"
 								disabled={working}
 								onclick={stop}><Square size={13} />Stop</button
 							>
 						{:else}
 							<button
 								type="button"
-								class="grid size-8 shrink-0 place-items-center rounded-full bg-[#88c0d0] text-[#2e3440] transition hover:brightness-105 active:scale-95 disabled:opacity-30"
+								class="grid {mobile
+									? 'size-11 rounded-lg'
+									: 'size-8 rounded-full'} shrink-0 place-items-center bg-[#88c0d0] text-[#2e3440] transition hover:brightness-105 active:scale-95 disabled:opacity-30"
 								aria-label="Send"
 								disabled={!draft.trim() || working}
 								onclick={() => send()}><ArrowUp size={16} /></button
@@ -669,20 +718,22 @@
 					</div>
 				</div>
 			</div>
-			{#if !session && start}{@render start((text) => (draft = text))}{/if}
+			{#if !mobile && !session && start}{@render start((text) => (draft = text))}{/if}
 		</div>
 	</div>
 	{#if session && artifact}
-		<AgentArtifact
-			{session}
-			path={artifact}
-			revision={saves}
-			wide={artifactWide}
-			onWide={(wide) => (artifactWide = wide)}
-			onClose={() => (artifact = undefined)}
-		/>
+		<div class={mobile ? 'fixed inset-0 z-40 bg-m-screen' : 'contents'}>
+			<AgentArtifact
+				{session}
+				path={artifact}
+				revision={saves}
+				wide={artifactWide}
+				onWide={(wide) => (artifactWide = wide)}
+				onClose={() => (artifact = undefined)}
+			/>
+		</div>
 	{/if}
-	{#if inspecting}
+	{#if inspecting && !mobile}
 		<AgentInspector
 			{messages}
 			{tools}
@@ -698,8 +749,74 @@
 		/>
 	{/if}
 </div>
+{#if mobile}
+	<MSheet open={inspecting} title="Session settings" onClose={() => (inspecting = false)}>
+		<div class="px-4 py-2">
+			<label class="block text-sm font-semibold" for="mobile-agent-model">Model</label>
+			<select
+				id="mobile-agent-model"
+				aria-label="Model"
+				class="mt-2 min-h-11 w-full rounded-lg border border-m-edge bg-m-surface px-3 text-m-ink"
+				value={model ? JSON.stringify(model) : ''}
+				disabled={working || modelsLoading}
+				onchange={(event) => {
+					if (event.currentTarget.value)
+						void changeModel(JSON.parse(event.currentTarget.value) as ModelRef);
+				}}
+			>
+				{#if !model}<option value="">Default model</option
+					>{:else if !models.some((candidate) => candidate.id === model.id && candidate.providerID === model.providerID)}<option
+						value={JSON.stringify(model)}>{model.id}</option
+					>{/if}
+				{#each models as option (`${option.providerID}/${option.id}`)}<option
+						value={JSON.stringify({ id: option.id, providerID: option.providerID })}
+						>{option.name} · {option.provider ?? option.providerID}</option
+					>{/each}
+			</select>
+		</div>
+		<AgentInspector
+			{messages}
+			{tools}
+			cost={info?.cost}
+			tokens={info?.tokens}
+			context={contextWindow}
+			{artifacts}
+			draft={!session}
+			disabled={working}
+			embedded
+			onTools={(next) => void changeTools(next)}
+			onOpenArtifact={(path) => {
+				inspecting = false;
+				openArtifact(path);
+			}}
+			onClose={() => (inspecting = false)}
+		/>
+	</MSheet>
+{/if}
 
 <style>
+	.mobile-ask :global(button) {
+		min-height: 44px;
+	}
+	.brimi-thinking {
+		animation: brimi-think 1.4s ease-in-out infinite;
+		image-rendering: pixelated;
+	}
+	@keyframes brimi-think {
+		0%,
+		100% {
+			transform: translateY(0);
+		}
+		50% {
+			transform: translateY(-3px);
+		}
+	}
+	@media (prefers-reduced-motion: reduce) {
+		.brimi-thinking {
+			animation: none;
+		}
+	}
+
 	@media (prefers-reduced-motion: no-preference) {
 		.brimi-working {
 			animation: brimi-hop 650ms ease-out;

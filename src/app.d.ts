@@ -5,7 +5,10 @@ declare global {
 		// interface Error {}
 		// interface Locals {}
 		// interface PageData {}
-		// interface PageState {}
+		interface PageState {
+			/** Open Brimi session in the mobile tab. */
+			brimiSession?: string;
+		}
 		// interface Platform {}
 	}
 }

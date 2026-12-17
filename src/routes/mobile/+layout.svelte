@@ -58,7 +58,8 @@
 	const section = $derived.by(() => {
 		const id = page.route.id ?? '';
 		if (FULL_SCREEN.some((prefix) => id.startsWith(prefix))) return null;
-		for (const tab of ['containers', 'workspaces', 'services', 'terminals', 'brain'] as const)
+		if (id.startsWith('/mobile/services')) return 'containers';
+		for (const tab of ['brimi', 'containers', 'workspaces', 'terminals', 'brain'] as const)
 			if (id.startsWith(`/mobile/${tab}`)) return tab;
 		return null;
 	});
@@ -68,7 +69,8 @@
 		brainRunning || (brain.status?.grants ?? []).some((grant) => isEndingSoon(grant, brain.now))
 	);
 	const fullscreen = $derived(
-		FULL_SCREEN.some((prefix) => (page.route.id ?? '').startsWith(prefix))
+		FULL_SCREEN.some((prefix) => (page.route.id ?? '').startsWith(prefix)) ||
+			(page.route.id === '/mobile/brimi' && Boolean(dashboard.ui.brimiSession))
 	);
 </script>
 
