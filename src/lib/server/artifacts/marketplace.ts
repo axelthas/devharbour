@@ -957,37 +957,84 @@ export function createMarketplace(
 		return value.href;
 	}
 
-	/** Fork a listed project into the publish namespace and keep the fork unlisted until published. */
-	async function fork(projectId: number, slugValue: string) {
+	/** Fork a listed project and start a working branch at the displayed release. */
+	async function fork(
+		projectId: number,
+		input: { slug: string; name: string; namespace: string; commit: string }
+	) {
 		const { configured } = await requireSource();
 		const listed = await find(projectId);
-		const slug = projectSlug(slugValue);
-		const path = `${configured.publishTo}/${slug}`;
-		let value = await api<GitLabProject>(`/projects/${encodeURIComponent(path)}`).catch((cause) => {
-			if (missing(cause)) return undefined;
-			throw cause;
-		});
-		if (value && value.forked_from_project?.id !== projectId)
-			throw new MarketplaceError(`${path} already exists and is not this artifact's fork.`);
-		value ??= await api<GitLabProject>(`/projects/${projectId}/fork`, {
+		if (
+			input.commit !== listed.commit ||
+			!/^[a-f0-9]{40}$/.test(listed.commit) ||
+			!TAG.test(listed.tag)
+		)
+			throw new MarketplaceError('The listed version changed. Reopen the artifact before forking.');
+		const destination = namespace(input.namespace || configured.publishTo, 'Fork namespace');
+		if (
+			destination !== configured.browseRoot &&
+			!destination.startsWith(`${configured.browseRoot}/`)
+		)
+			throw new MarketplaceError(
+				'Choose a fork namespace inside Browse from so it can be listed later.'
+			);
+		const slug = projectSlug(input.slug);
+		const name = input.name.trim();
+		if (!name || name.length > 80)
+			throw new MarketplaceError('Use a fork name of 1 to 80 characters.');
+		const path = `${destination}/${slug}`;
+		const existing = await api<GitLabProject>(`/projects/${encodeURIComponent(path)}`).catch(
+			(cause) => {
+				if (missing(cause)) return undefined;
+				throw cause;
+			}
+		);
+		if (existing)
+			throw new MarketplaceError(
+				`${path} already exists. Open it in GitLab or choose another destination.`
+			);
+		let value = await api<GitLabProject>(`/projects/${projectId}/fork`, {
 			method: 'POST',
-			body: { namespace_path: configured.publishTo, path: slug, name: listed.name }
+			body: { namespace_path: destination, path: slug, name, mr_default_target_self: false }
+		}).catch((cause) => {
+			if (cause instanceof MarketplaceError && cause.message.includes('HTTP 409')) {
+				throw new MarketplaceError(
+					'GitLab reported a fork conflict. Check for an existing fork or choose another namespace.'
+				);
+			}
+			throw cause;
 		});
 		for (let attempt = 0; value.import_status && value.import_status !== 'finished'; attempt++) {
 			if (value.import_status === 'none') break;
 			if (value.import_status === 'failed' || attempt >= 30) {
-				throw new MarketplaceError('GitLab did not finish the fork. Try again later.');
+				throw new MarketplaceError(`GitLab did not finish ${path}. Check the fork in GitLab.`);
 			}
 			await new Promise((resolve) => setTimeout(resolve, 1000));
 			value = await api<GitLabProject>(`/projects/${value.id}`);
 		}
-		// A fork copies topics. Remove the discovery topic so the fork is listed only once published.
-		const topics = (value.topics ?? []).filter((topic) => topic !== configured.topic);
-		if (topics.length !== (value.topics ?? []).length) {
-			await api(`/projects/${value.id}`, { method: 'PUT', body: { topics } });
-		}
-		await forget();
-		return { fork: { ...project(value), forkOf: projectId }, listed };
+		// Fork creation responses can omit relationship details; verify the project before writing a branch.
+		if (!value.forked_from_project) value = await api<GitLabProject>(`/projects/${value.id}`);
+		if (
+			value.id === projectId ||
+			value.path_with_namespace !== path ||
+			value.forked_from_project?.id !== projectId
+		)
+			throw new MarketplaceError(`GitLab did not confirm ${path} as a fork of this artifact.`);
+		// Leave GitLab's copied default branch and tags untouched. The fork can publish its own markers later.
+		const branch = `devharbour/${listed.tag}-${listed.commit.slice(0, 12)}`;
+		const created = await api<{ commit?: { id?: string } }>(
+			`/projects/${value.id}/repository/branches`,
+			{ method: 'POST', body: { branch, ref: listed.commit } }
+		).catch((cause: unknown) => {
+			throw new MarketplaceError(
+				`GitLab created ${path} but could not create its working branch. ${cause instanceof MarketplaceError ? cause.message : ''}`.trim()
+			);
+		});
+		if (created.commit?.id !== listed.commit)
+			throw new MarketplaceError(
+				`The working branch in ${path} does not match the published version.`
+			);
+		return { fork: project(value), listed, branch, name };
 	}
 
 	/**

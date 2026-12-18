@@ -1,17 +1,24 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { actions } from './+page.server';
 
-const { find, prepareMarketplaceInstall, installWebApp } = vi.hoisted(() => ({
-	find: vi.fn(),
-	prepareMarketplaceInstall: vi.fn(),
-	installWebApp: vi.fn()
-}));
+const { find, prepareMarketplaceInstall, prepareMarketplaceFork, installWebApp } = vi.hoisted(
+	() => ({
+		find: vi.fn(),
+		prepareMarketplaceInstall: vi.fn(),
+		prepareMarketplaceFork: vi.fn(),
+		installWebApp: vi.fn()
+	})
+);
 
 vi.mock('$lib/server/artifacts/marketplace', () => ({
 	MarketplaceError: Error,
 	marketplace: { find }
 }));
-vi.mock('$lib/server/artifacts/webapps', () => ({ prepareMarketplaceInstall, installWebApp }));
+vi.mock('$lib/server/artifacts/webapps', () => ({
+	prepareMarketplaceInstall,
+	prepareMarketplaceFork,
+	installWebApp
+}));
 vi.mock('$lib/server/artifacts/pages', () => ({}));
 vi.mock('$lib/server/artifacts/secrets', () => ({}));
 vi.mock('$lib/server/artifacts/marketplaceOAuth', () => ({}));
@@ -52,6 +59,52 @@ describe('Marketplace web app install', () => {
 		await expect(install()).rejects.toMatchObject({
 			status: 303,
 			location: '/apps/devharbour/artifacts?review=app-id'
+		});
+		expect(installWebApp).not.toHaveBeenCalled();
+	});
+});
+
+/** Post a fork request explicitly tied to the published commit displayed to the operator. */
+function fork() {
+	const action = actions.marketplaceFork;
+	const url = new URL('http://localhost/apps/devharbour/artifacts');
+	const request = new Request(url, {
+		method: 'POST',
+		body: new URLSearchParams({
+			project: '42',
+			slug: 'experiment',
+			name: 'Experiment',
+			namespace: 'sandbox/axel',
+			commit: 'a'.repeat(40)
+		})
+	});
+	return action({ url, request } as Parameters<typeof action>[0]);
+}
+
+describe('Marketplace fork install', () => {
+	it('installs a fork with no service requests as a separate stopped entry', async () => {
+		prepareMarketplaceFork.mockResolvedValue({ id: 'fork-id', manifest: { needs: [] } });
+		await expect(fork()).rejects.toMatchObject({
+			status: 303,
+			location: '/apps/devharbour/artifacts?app=fork-id'
+		});
+		expect(prepareMarketplaceFork).toHaveBeenCalledExactlyOnceWith(42, {
+			slug: 'experiment',
+			name: 'Experiment',
+			namespace: 'sandbox/axel',
+			commit: 'a'.repeat(40)
+		});
+		expect(installWebApp).toHaveBeenCalledExactlyOnceWith('fork-id', []);
+	});
+
+	it('does not install a fork that still needs its own service bindings', async () => {
+		prepareMarketplaceFork.mockResolvedValue({
+			id: 'fork-id',
+			manifest: { needs: [{ key: 'nats' }] }
+		});
+		await expect(fork()).rejects.toMatchObject({
+			status: 303,
+			location: '/apps/devharbour/artifacts?review=fork-id'
 		});
 		expect(installWebApp).not.toHaveBeenCalled();
 	});

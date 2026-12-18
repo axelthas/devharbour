@@ -1,7 +1,6 @@
 import { artifactCommitMessage } from './commitMessage.js';
 import { execFile } from 'node:child_process';
 import {
-	artifactBranch,
 	artifactVersion,
 	backupSource,
 	type BackupOptions,
@@ -253,7 +252,7 @@ async function stage(name: string, source?: AppSource, extra: ImportOrigin = {})
 			await git(path, '--git-dir=repo.git', 'config', 'core.bare', 'true');
 		}
 		if (extra.expectedCommit && commit !== extra.expectedCommit) {
-			throw new Error('The Marketplace tag changed since the scan. Rescan before installing.');
+			throw new Error('The fetched Git revision does not match the selected Marketplace version.');
 		}
 		const checked = await reviewAppCommit(join(path, 'repo.git'), commit, await template());
 		await git(path, '--git-dir=repo.git', 'update-ref', 'refs/devharbour/selected', checked.commit);
@@ -314,14 +313,17 @@ export async function prepareMarketplaceInstall(projectId: number) {
 	);
 }
 
-/** Fork a listed project into the operator's namespace and stage the fork for install review. */
-export async function prepareMarketplaceRemix(projectId: number, slug: string) {
-	const { fork, listed } = await marketplace.fork(projectId, slug);
+/** Stage a native fork at the selected Marketplace version. */
+export async function prepareMarketplaceFork(
+	projectId: number,
+	input: Parameters<typeof marketplace.fork>[1]
+) {
+	const { fork, listed, branch, name } = await marketplace.fork(projectId, input);
 	const link = { projectId: fork.id, path: fork.path, webUrl: fork.webUrl, forkOf: projectId };
 	const remote = await marketplace.checkedRemote(fork.httpUrl, fork.path);
-	const branch = artifactBranch(fork.defaultBranch);
 	return prepareAppImport(remote, `refs/heads/${branch}`, {
-		name: listed.name,
+		expectedCommit: listed.commit,
+		name,
 		description: listed.description,
 		origin: { projectId, path: listed.path, webUrl: listed.webUrl, forkOf: listed.forkOf },
 		marketplace: link,

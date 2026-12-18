@@ -1478,6 +1478,8 @@
 		<h4 class="text-xs font-semibold tracking-wide uppercase opacity-60">GitLab versions</h4>
 		{#if link}
 			{#if link.forkOf}
+				{@const upstream = card.app?.origin ?? card.page?.origin}
+				{#if upstream}<p class="text-xs break-all opacity-80">Fork of {upstream.path}</p>{/if}
 				<a
 					class={btn}
 					href={`https://${link.host}/${link.path}/-/merge_requests/new?${new URLSearchParams({ 'merge_request[source_branch]': link.branch ?? 'main', 'merge_request[target_project_id]': String(link.forkOf) })}`}

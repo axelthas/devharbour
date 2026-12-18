@@ -1,4 +1,3 @@
-import { artifactBranch } from '$lib/server/artifacts/sourceBackup';
 import { error, fail, redirect } from '@sveltejs/kit';
 import { pageLibrary } from '$lib/server/artifacts/pages';
 import { saveArtifactSecret } from '$lib/server/artifacts/secrets';
@@ -28,7 +27,7 @@ import {
 	describeWebApp,
 	replaceWebAppPreview,
 	prepareMarketplaceInstall,
-	prepareMarketplaceRemix,
+	prepareMarketplaceFork,
 	webAppVersion,
 	disconnectWebAppNetwork,
 	webAppNetworks,
@@ -300,18 +299,24 @@ export const actions: Actions = {
 		}
 		redirect(303, `${url.pathname}?${view}=${id}`);
 	},
-	marketplaceRemix: async ({ request, url }) => {
+	marketplaceFork: async ({ request, url }) => {
 		let id: string;
-		let kind: 'page' | 'webapp';
+		let view: 'page' | 'app' | 'review';
 		try {
 			const form = await request.formData();
 			const project = projectId(form);
 			const listed = await marketplace.find(project);
-			kind = listed.kind === 'page' ? 'page' : 'webapp';
-			if (kind === 'page') {
+			const input = {
+				name: field(form, 'name'),
+				slug: field(form, 'slug'),
+				namespace: field(form, 'namespace'),
+				commit: field(form, 'commit')
+			};
+			if (listed.kind === 'page') {
+				view = 'page';
 				const { html } = await marketplace.pageContent(project);
 				const image = await marketplace.preview(project);
-				const { fork } = await marketplace.fork(project, field(form, 'slug'));
+				const { fork, branch, name } = await marketplace.fork(project, input);
 				const origin = {
 					projectId: project,
 					path: listed.path,
@@ -319,21 +324,37 @@ export const actions: Actions = {
 					forkOf: listed.forkOf
 				};
 				const own = { projectId: fork.id, path: fork.path, webUrl: fork.webUrl, forkOf: project };
-				({ id } = await pageLibrary.install(listed.name, html, listed.description, origin, own));
 				const remote = await marketplace.checkedRemote(fork.httpUrl, fork.path);
-				await pageLibrary.attachFork(id, remote, {
-					projectId: fork.id,
-					path: fork.path,
-					host: new URL(remote).hostname,
-					branch: artifactBranch(fork.defaultBranch),
-					forkOf: project
-				});
-				await pageLibrary.replacePreview(id, image);
-			} else ({ id } = await prepareMarketplaceRemix(project, field(form, 'slug')));
+				({ id } = await pageLibrary.installFork({
+					name,
+					html,
+					description: listed.description,
+					origin,
+					fork: own,
+					remote,
+					link: {
+						projectId: fork.id,
+						path: fork.path,
+						host: new URL(remote).hostname,
+						branch,
+						forkOf: project
+					},
+					expectedCommit: input.commit,
+					preview: image
+				}));
+			} else {
+				const staged = await prepareMarketplaceFork(project, input);
+				id = staged.id;
+				view = 'review';
+				if (staged.manifest.needs.length === 0) {
+					await installWebApp(id, []);
+					view = 'app';
+				}
+			}
 		} catch (cause) {
-			return failure(cause, 'Could not remix the listed artifact.');
+			return failure(cause, 'Could not fork the listed artifact.');
 		}
-		redirect(303, `${url.pathname}?${kind === 'page' ? 'page' : 'review'}=${id}`);
+		redirect(303, `${url.pathname}?${view}=${id}`);
 	},
 	secret: async ({ request, url }) => {
 		try {

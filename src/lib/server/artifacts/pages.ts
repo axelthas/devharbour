@@ -380,12 +380,40 @@ export function createPageLibrary(root = ARTIFACT_ROOT, sessions = AGENT_ROOT) {
 		return created;
 	}
 
+	/** Import a new Page fork and remove only its newly allocated local files if import fails. */
+	async function installFork(input: {
+		name: string;
+		html: string;
+		description?: string;
+		origin: PageForgeLink;
+		fork: PageForgeLink;
+		remote: string;
+		link: SourceLink;
+		expectedCommit: string;
+		preview: Buffer;
+	}) {
+		const page = await create(input.name, input.html);
+		try {
+			if (input.description) await describe(page.id, input.description);
+			await attachFork(page.id, input.remote, input.link, input.expectedCommit);
+			await replacePreview(page.id, input.preview);
+			await links(page.id, { origin: input.origin, marketplace: input.fork });
+			return page;
+		} catch (cause) {
+			const path = await directory(page.id);
+			if (path) await rm(path, { recursive: true, force: true });
+			throw cause;
+		}
+	}
+
 	/** Install a fork with its full Git history and keep the working branch as the push target. */
-	async function attachFork(id: string, remote: string, link: SourceLink) {
+	async function attachFork(id: string, remote: string, link: SourceLink, expectedCommit: string) {
 		const path = await directory(id);
 		if (!path) throw new Error('Page not found.');
 		await fetchArtifactFork(join(path, '.git'), remote, artifactBranch(link.branch));
 		const commit = (await git(path, 'rev-parse', 'FETCH_HEAD^{commit}')).trim();
+		if (commit !== expectedCommit)
+			throw new Error('The fork does not match the selected Marketplace version.');
 		const html = await git(path, 'show', `${commit}:index.html`);
 		if (Buffer.byteLength(html) > MAX_ARTIFACT) throw new Error('The forked Page is too large.');
 		// Do not check out arbitrary files from the fork onto the host.
@@ -555,7 +583,7 @@ export function createPageLibrary(root = ARTIFACT_ROOT, sessions = AGENT_ROOT) {
 	}
 
 	return {
-		attachFork,
+		installFork,
 		backup,
 		capture,
 		create,

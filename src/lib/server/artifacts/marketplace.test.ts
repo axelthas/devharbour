@@ -829,3 +829,83 @@ it('saves a version and publishes it through a separate, immutable marker tag', 
 	});
 	expect(calls.filter(({ init }) => init.method === 'POST')).toHaveLength(2);
 });
+
+/** A published artifact in the operator's namespace and a native GitLab fork response. */
+function forkFixture(existing = false) {
+	const commit = 'a'.repeat(40);
+	const original = gitlabProject(1, `${source.publishTo}/board`);
+	const fork = gitlabProject(2, `${source.publishTo}/board-experiment`, {
+		forked_from_project: { id: 1 },
+		default_branch: 'main'
+	});
+	const input = {
+		slug: 'board-experiment',
+		name: 'Board experiment',
+		namespace: source.publishTo,
+		commit
+	};
+	return {
+		input,
+		...fakeFetch({
+			'GET /api/v4/groups/TernDev%2Fsandbox/projects': () => [original],
+			'GET /api/v4/projects/1/repository/tags': () => [
+				{ name: 'marketplace/v3', commit: { id: commit } }
+			],
+			'GET /api/v4/projects/1/repository/tags/v3': () => ({ name: 'v3', commit: { id: commit } }),
+			'GET /api/v4/projects/1/repository/files/devharbour.app.json': () => ({
+				content: manifest()
+			}),
+			...(existing
+				? { [`GET /api/v4/projects/${encodeURIComponent(fork.path_with_namespace)}`]: () => fork }
+				: {}),
+			'POST /api/v4/projects/1/fork': () => fork,
+			'POST /api/v4/projects/2/repository/branches': () => ({ commit: { id: commit } })
+		})
+	};
+}
+
+describe('Marketplace forks', () => {
+	it('creates a native fork of an owned project and starts a branch at its published commit', async () => {
+		const { input, fetcher, calls } = forkFixture();
+		const market = createMarketplace(root, fetcher);
+		await market.configure(source, 'glpat-secret');
+		const branch = `devharbour/v3-${input.commit.slice(0, 12)}`;
+		await expect(market.fork(1, input)).resolves.toMatchObject({
+			branch,
+			fork: { id: 2, forkOf: 1 }
+		});
+		const writes = calls.filter(({ init }) => init.method === 'POST' || init.method === 'PUT');
+		expect(writes.map(({ url }) => new URL(url).pathname)).toEqual([
+			'/api/v4/projects/1/fork',
+			'/api/v4/projects/2/repository/branches'
+		]);
+		expect(JSON.parse(String(writes[0].init.body))).toEqual({
+			namespace_path: input.namespace,
+			path: input.slug,
+			name: input.name,
+			mr_default_target_self: false
+		});
+		expect(JSON.parse(String(writes[1].init.body))).toEqual({ branch, ref: input.commit });
+	});
+
+	it('does not silently reuse or modify an existing fork', async () => {
+		const { input, fetcher, calls } = forkFixture(true);
+		const market = createMarketplace(root, fetcher);
+		await market.configure(source, 'glpat-secret');
+		await expect(market.fork(1, input)).rejects.toThrow('already exists');
+		expect(calls.every(({ init }) => init.method === 'GET')).toBe(true);
+	});
+
+	it('refuses a stale version or a destination outside Marketplace discovery', async () => {
+		const { input, fetcher, calls } = forkFixture();
+		const market = createMarketplace(root, fetcher);
+		await market.configure(source, 'glpat-secret');
+		await expect(market.fork(1, { ...input, commit: 'b'.repeat(40) })).rejects.toThrow(
+			'listed version changed'
+		);
+		await expect(market.fork(1, { ...input, namespace: 'other/group' })).rejects.toThrow(
+			'inside Browse from'
+		);
+		expect(calls.every(({ init }) => init.method === 'GET')).toBe(true);
+	});
+});
