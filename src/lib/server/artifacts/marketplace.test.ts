@@ -168,17 +168,31 @@ describe('marketplace listing and publishing', () => {
 				gitlabProject(3, 'TernDev/sandbox/ute/broken')
 			],
 			'GET /api/v4/projects/1/repository/tags': () => [
-				{ name: 'v1', commit: { id: '1'.repeat(40), committed_date: '2026-12-01' } },
-				{ name: 'v2', commit: { id: '2'.repeat(40), committed_date: '2026-12-02' } }
+				{ name: 'marketplace/v3', commit: { id: '1'.repeat(40) } },
+				{ name: 'marketplace/v2', commit: { id: '2'.repeat(40) } },
+				{ name: 'v4', commit: { id: '4'.repeat(40) } }
 			],
+			'GET /api/v4/projects/1/repository/tags/v3': () => ({
+				name: 'v3',
+				commit: { id: '3'.repeat(40) }
+			}),
+			'GET /api/v4/projects/1/repository/tags/v2': () => ({
+				name: 'v2',
+				commit: { id: '2'.repeat(40), committed_date: '2026-12-02' }
+			}),
 			'GET /api/v4/projects/2/repository/tags': () => [
-				{ name: 'v1', commit: { id: '3'.repeat(40), committed_date: '2026-12-03' } }
+				{ name: 'marketplace/v9', message: 'DevHarbour project 1', commit: { id: '3'.repeat(40) } },
+				{ name: 'marketplace/v1', message: 'DevHarbour project 2', commit: { id: '3'.repeat(40) } }
 			],
+			'GET /api/v4/projects/2/repository/tags/v1': () => ({
+				name: 'v1',
+				commit: { id: '3'.repeat(40), committed_date: '2026-12-03' }
+			}),
 			'GET /api/v4/projects/3/repository/tags': () => [
 				{ name: 'v1', commit: { id: '4'.repeat(40) } }
 			],
 			'GET /api/v4/projects/1/repository/files/devharbour.app.json': (url) => {
-				expect(url.searchParams.get('ref')).toBe('v2');
+				expect(url.searchParams.get('ref')).toBe('2'.repeat(40));
 				return { content: manifest() };
 			},
 			'GET /api/v4/projects/2/repository/files/devharbour.app.json': () => ({
@@ -216,8 +230,12 @@ describe('marketplace listing and publishing', () => {
 				gitlabProject(44, 'TernDev/sandbox/axel/page')
 			],
 			'GET /api/v4/projects/44/repository/tags': () => [
-				{ name: 'v1', commit: { id: 'f'.repeat(40) } }
+				{ name: 'marketplace/v1', commit: { id: 'f'.repeat(40) } }
 			],
+			'GET /api/v4/projects/44/repository/tags/v1': () => ({
+				name: 'v1',
+				commit: { id: 'f'.repeat(40) }
+			}),
 			'GET /api/v4/projects/44/repository/files/devharbour.page.json': () => ({
 				content: Buffer.from(
 					JSON.stringify({ kind: 'page', templateVersion: 1, description: 'A useful page.' })
@@ -716,7 +734,7 @@ describe('GitLab OAuth sign-in', () => {
 	});
 });
 
-it('creates a separate source project with only the source topic', async () => {
+it('creates an artifact project with only the discovery topic', async () => {
 	const path = `${source.publishTo}/flight-board-source`;
 	const { fetcher, calls } = fakeFetch({
 		[`GET /api/v4/namespaces/${encodeURIComponent(source.publishTo)}`]: () => ({ id: 5 }),
@@ -738,7 +756,7 @@ it('creates a separate source project with only the source topic', async () => {
 		path: 'flight-board-source',
 		namespace_id: 5,
 		visibility: 'private',
-		topics: ['devharbour-artifact-source']
+		topics: ['devharbour-artifact']
 	});
 });
 
@@ -778,4 +796,36 @@ it('checks the saved host and project path before reusing a source project', asy
 		'path or topic changed'
 	);
 	await expect(market.sourceProject(link)).resolves.toMatchObject({ id: 17, path });
+});
+
+it('saves a version and publishes it through a separate, immutable marker tag', async () => {
+	const commit = 'a'.repeat(40);
+	const base = '/api/v4/projects/11/repository/tags';
+	const tags = new Map<string, { name: string; commit: { id: string }; message?: string }>();
+	const { fetcher, calls } = fakeFetch({
+		[`GET ${base}`]: () => [...tags.values()],
+		[`GET ${base}/v1`]: () => tags.get('v1') ?? new Response(null, { status: 404 }),
+		[`GET ${base}/marketplace%2Fv1`]: () =>
+			tags.get('marketplace/v1') ?? new Response(null, { status: 404 }),
+		[`POST ${base}`]: (_url, init) => {
+			const { tag_name, ref, message } = JSON.parse(String(init.body));
+			const tag = { name: tag_name, commit: { id: ref }, message };
+			tags.set(tag_name, tag);
+			return tag;
+		},
+		'GET /api/v4/projects/11': () => gitlabProject(11, `${source.publishTo}/board`),
+		'PUT /api/v4/projects/11': () => ({})
+	});
+	const market = createMarketplace(root, fetcher);
+	await market.configure(source, 'test-token');
+	await expect(market.publishVersion(11, 'v1', commit, 'Board')).rejects.toThrow('missing');
+	await expect(market.saveVersion(11, commit)).resolves.toBe('v1');
+	expect([...tags.keys()]).toEqual(['v1']);
+	await market.publishVersion(11, 'v1', commit, 'Board');
+	await market.publishVersion(11, 'v1', commit, 'Board');
+	expect(tags.get('marketplace/v1')).toMatchObject({
+		commit: { id: commit },
+		message: 'DevHarbour project 11'
+	});
+	expect(calls.filter(({ init }) => init.method === 'POST')).toHaveLength(2);
 });

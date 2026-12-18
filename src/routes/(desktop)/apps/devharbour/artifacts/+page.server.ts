@@ -1,3 +1,4 @@
+import { artifactBranch } from '$lib/server/artifacts/sourceBackup';
 import { error, fail, redirect } from '@sveltejs/kit';
 import { pageLibrary } from '$lib/server/artifacts/pages';
 import { saveArtifactSecret } from '$lib/server/artifacts/secrets';
@@ -28,7 +29,7 @@ import {
 	replaceWebAppPreview,
 	prepareMarketplaceInstall,
 	prepareMarketplaceRemix,
-	publishWebApp,
+	webAppVersion,
 	disconnectWebAppNetwork,
 	webAppNetworks,
 	webAppPublishedTag
@@ -236,35 +237,36 @@ export const actions: Actions = {
 		}
 		redirect(303, `${url.pathname}?view=marketplace`);
 	},
-	marketplacePublish: async ({ request, url }) => {
+	artifactVersion: async ({ request }) => {
 		let id: string | undefined;
-		let kind: string;
-		let published: { tag: string; projectName: string };
 		try {
 			const form = await request.formData();
 			id = field(form, 'id');
-			kind = field(form, 'kind');
-			const options = {
-				slug: String(form.get('slug') ?? '').trim() || undefined,
-				projectName: String(form.get('projectName') ?? '').trim() || undefined,
-				visibility:
-					form.get('visibility') === 'private' ? ('private' as const) : ('internal' as const)
+			const kind = field(form, 'kind');
+			const tag = String(form.get('tag') ?? '').trim() || undefined;
+			const result =
+				kind === 'page'
+					? await pageLibrary.version(id, tag)
+					: kind === 'webapp'
+						? await webAppVersion(id, tag)
+						: null;
+			if (!result) throw new Error('Choose a Page or web app.');
+			return {
+				versionArtifactId: id,
+				versionNotice: tag
+					? `Published ${result.tag} to Marketplace.`
+					: `Saved ${result.tag}. It is not listed until published.`
 			};
-			if (kind === 'page') published = await pageLibrary.publish(id, options);
-			else {
-				const app = await findWebApp(id);
-				if (!app?.description) throw new Error('Add a description before publishing.');
-				published = await publishWebApp(id, { description: app.description, ...options });
-			}
 		} catch (cause) {
-			return failure(cause, 'Could not publish the artifact.', id);
+			return fail(400, {
+				versionArtifactId: id,
+				message:
+					cause instanceof MarketplaceError ||
+					(cause instanceof Error && cause.constructor === Error && !('code' in cause))
+						? cause.message
+						: 'Could not save or publish the version.'
+			});
 		}
-		const query = new URLSearchParams({
-			[kind === 'page' ? 'page' : 'app']: id,
-			published: published.tag,
-			projectName: published.projectName
-		});
-		redirect(303, `${url.pathname}?${query}`);
 	},
 	marketplaceInstall: async ({ request, url }) => {
 		let id: string;
@@ -310,6 +312,14 @@ export const actions: Actions = {
 				};
 				const own = { projectId: fork.id, path: fork.path, webUrl: fork.webUrl, forkOf: project };
 				({ id } = await pageLibrary.install(listed.name, html, listed.description, origin, own));
+				const remote = await marketplace.checkedRemote(fork.httpUrl, fork.path);
+				await pageLibrary.attachFork(id, remote, {
+					projectId: fork.id,
+					path: fork.path,
+					host: new URL(remote).hostname,
+					branch: artifactBranch(fork.defaultBranch),
+					forkOf: project
+				});
 				await pageLibrary.replacePreview(id, image);
 			} else ({ id } = await prepareMarketplaceRemix(project, field(form, 'slug')));
 		} catch (cause) {

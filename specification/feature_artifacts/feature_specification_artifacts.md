@@ -381,97 +381,48 @@ Every DevHarbour has one dedicated owner, so DevHarbour acts as the GitLab accou
   instead**, for instances without an OAuth application. When both exist, the OAuth grant is
   used.
 
-### Listing
+### Listing, installing and forking
 
-- A project is listed when it is below **Browse from** (subgroups included), the token can
-  read it, it has the discovery topic, it has a `vN` tag, and `devharbour.app.json` at the
-  highest `vN` tag is a valid web app manifest. The topic makes a project discoverable; the
-  manifest decides whether it is installable. Other projects count as skipped.
-- One card is one artifact family: the original and its listed forks at any depth, grouped
-  by the forge fork relationship. A fork whose source is not listed starts its own family.
-- A card shows the name, the description, the owner (the first group below **Browse
-  from**), the tag and the number of variants. It shows **Yours** for the operator's own
-  projects and **Installed** for listings in this library.
-- The detail panel lists the variants in lineage order. The selected variant shows its
-  description, needs, repository, tag, commit and date. Results are cached for one minute;
-  **Rescan** reads the forge again.
+- One Marketplace card is one artifact family: the original and its listed forks, grouped by GitLab fork relationships. A fork whose parent is not listed starts its own family.
+- A card shows the name, owner, highest published version and variant count. The details show the exact commit, runtime needs, and GitLab project.
+- **Install** uses the commit from the listing. It records that project as the origin and does not give the install permission to publish to it.
+- **Fork** copies the GitLab project and stages its working branch with history. The operator reviews a web app before installing it. Page HTML is bounded and opens in an opaque sandbox.
+- The Marketplace uses `preview.png` from the tagged commit, or the default image. A local preview override changes the Library card only. To publish a custom web app image, commit `preview.png` before saving the version.
+- The listing is reused until **Rescan** or an operation from this install invalidates it. Previews are cached per project and commit.
+- **Back up** shows the normalized project path and display name before creating a project. When GitLab reports a conflict on the default display name, DevHarbour retries with a disambiguated name. A project path conflict asks the operator to choose a different path.
 
-### Install and remix
+### One GitLab repository per artifact
 
-- **Install** accepts only a project in the current listing. It stages the listed tag and
-  continues with [Install from Git](#install-from-git). The app records the listing as its
-  origin.
-- **Remix** forks the listing into **Publish to**, removes the discovery topic from the
-  fork, and stages the fork at the listed tag for the same install review. The original
-  stays unchanged. The fork becomes a listed variant only when the operator publishes it.
-- An app installed from a colleague cannot be published directly. The operator remixes it.
+A GitLab-backed artifact uses one project for its working branch, saved versions, and
+Marketplace releases. The Library shows **Local only** before the first successful push and
+**Unpushed changes** after another commit. **Synced** reports what DevHarbour last pushed;
+it does not poll for changes on GitLab.
 
-### Publish
+1. Connect GitLab in **Artifacts → Marketplace**. Create a disposable Page or web app.
+2. Commit changes. Agents can supply `commit_message` (subject and optional body) to
+   `artifact_save` for web apps or `artifact_update` for Pages. The tool still uses the
+   existing file and draft-access checks. A commit does not create a version or list it.
+3. In **Library**, select **Back up**, review the project and visibility, then push. This
+   uploads the working history and sets the configured artifact topic (default
+   `devharbour-artifact`). It does not list the project. Backups never force-push.
+4. Open the artifact details. Select **Save version**. DevHarbour pushes the latest
+   committed revision if necessary and tags it `v1` in the same project. Rescan Marketplace
+   and verify the artifact is still absent.
+5. Select **Publish v1**. DevHarbour tags the same commit `marketplace/v1`. Save `v2`
+   without publishing it and verify Marketplace still lists `v1`. The Marketplace reads
+   the manifest and installs by commit SHA, not by a moving branch head.
+6. Fork a listed project. DevHarbour loads the fork's working branch with history and
+   provides a GitLab link for requesting a merge upstream. The fork does not appear in
+   Marketplace until its own version is published. A marker generated for another project
+   is not a publication for the fork.
 
-- **Publish to marketplace** requires a description of at least 20 characters. It checks
-  the installed revision against the runner template, then:
-  1. reuses the app's project, or an empty project at the chosen path from an earlier
-     attempt, or creates the project in **Publish to** (internal or private);
-  2. selects the tag that already names the revision, or the next free `vN` tag;
-  3. pushes the tag, and `main` when the project is empty, without force;
-  4. sets the project description and adds the discovery topic.
-- Each step is safe to repeat. A failed push names the project and keeps it; a retry
-  reuses it. Bindings, App secrets, runner state and drafts are never pushed.
+Marketplace requires both tags at the same commit. It does not grant or restrict GitLab
+access. Anyone who can read the project can read its working history. Protect `v*` and
+`marketplace/*` on GitLab if operators should not be able to move or delete them.
+DevHarbour never replaces a conflicting release tag.
 
-### Marketplace verification
-
-- Configure the Tern source and connect to GitLab. Confirm the account name in the source
-  dialog. Publish a web app from the library and confirm the project, the tag, the
-  description and the topic in GitLab.
-- Publish again more than two hours after connecting. Confirm that the push succeeds after
-  a token refresh.
-- Disconnect. Confirm that the application no longer has access in GitLab (user settings,
-  Applications, Authorized applications).
-- From a second DevHarbour with another person's token, install that tag. Confirm the
-  install review, the Stopped state and the origin.
-- Remix it, publish the fork, and confirm that it appears as a variant of the original.
-- Make the push fail (for example with a read-only token), then retry with a valid token.
-  Confirm that no second project exists.
-
-## Library and marketplace iteration
-
-- App and Page cards open the selected artifact in the embedded DevHarbour view. The Open button for a running app or Page opens it in a new browser tab; a stopped app offers Start instead.
-- Installed variants are grouped only by recorded GitLab project and fork identities. A card dropdown selects the specific install; each install retains separate bindings and can run independently.
-- The Details drawer slides over a dimmed main area. It has one description editor, preview replacement, marketplace publication and links to version controls. Arbitrary Git destination publication is not offered.
-- New web apps include a default 16:10 `preview.png` in their repository. MCP creation instructs the Agent to replace it with a representative 1280 × 800 PNG and write the manifest description. PNG previews are limited to 2 MB and 4096 × 4096 pixels. Older artifacts get the bundled fallback. The operator can upload a PNG in Details.
-- The marketplace serves the preview from the exact listed commit without running code. Publishing prepares a metadata commit containing the saved description and PNG, without changing the installed or running revision. GitLab only receives a token for the configured host.
-- Pages use `devharbour.page.json` with `kind: page`, `templateVersion: 1` and an optional description, plus `index.html` and `preview.png`. Page HTML opens in an opaque sandbox. Marketplace install copies a bounded pinned Page without executing it.
-
-## Card images and marketplace cache
-
-- The library shows the completed marketplace tag instead of Publish when the installed app revision, description and card image match its last publication. Saving a draft alone does not enable Publish. DevHarbour checks the local tag and publication ref without querying GitLab and rejects duplicate publish requests.
-
-- Details offers three ways to set the card image: upload any browser-readable image, capture the embedded running app or Page with the browser's tab capture, or ask Brimi. The browser crops the image to 16:10 and stores a PNG under 480 KB, inside the dashboard request limit.
-- The MCP tool `artifact_set_preview` sets the card image of a web app or Page from a base64 PNG of at most 700 KB. It does not change app code; the next publication includes it.
-- The marketplace listing is saved and reused until the operator selects Rescan. Actions that change the forge from this install clear it once. Card images are cached per project and commit.
-- GitLab API redirects are followed only on the configured host and API path. An old path of a renamed project is reported with the current project path.
-
-- GitLab requires unique project names and paths within the publish namespace. If GitLab rejects only the default display name as taken, DevHarbour retries once with the requested path appended to the display name. If both names are taken, or an explicit name is taken, the publish form asks the operator to choose another GitLab project name. A path conflict does not trigger a retry and asks for a different path.
-
-- Before publishing a new project, DevHarbour shows the normalized GitLab path and display name. The operator can enter a different GitLab project name without changing the artifact title or project path. After publication, DevHarbour shows the name of the GitLab project it used. It removes apostrophes and other unsupported characters from the project name. Paths use lowercase ASCII letters and digits with single hyphens between words. Normalization does not rename the local artifact or any existing GitLab project.
-
-### GitLab source backup
-
-A local Page or web app can be backed up without publishing a Marketplace version.
-The Library shows **Local only** until the first successful push and **Unpushed changes**
-when the latest saved commit differs from the last successful push. Installed artifacts are
-not eligible for this action. The sync indicator reflects DevHarbour's last push, not live
-changes made in GitLab.
-
-1. Connect GitLab in Artifacts → Marketplace using the existing OAuth or token setup.
-2. Create a disposable local Page or web app and save at least two revisions.
-3. In the Library, select **Back up**. Review the project destination and visibility.
-4. Select **Push saved history**. Verify that the new GitLab project's `main` includes both
-   revisions and has only the `devharbour-artifact-source` topic. Rescan Marketplace and
-   verify that it does not list the source project.
-5. Save another revision. Verify **Unpushed changes**, then push it to the same project.
-
-A failed push does not remove the local history. If DevHarbour already created the project,
-the next push uses that recorded project. If the remote branch diverges, DevHarbour reports the
-failure and does not force-push. Runner bindings, stored credentials and unsaved edits are not
-part of the push. Do not commit credentials into the artifact itself.
+Existing source links from the first trial remain usable. On first publish, the old
+`devharbour-artifact-source` topic is replaced with the configured artifact topic. Old
+Marketplace projects with version tags only are not listed under the new rule. To relist
+an old non-fork project deliberately, add `marketplace/vN` at the same commit as its `vN`
+tag. Projects that use a separate legacy release repo are not consolidated automatically.

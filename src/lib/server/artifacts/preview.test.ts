@@ -52,7 +52,7 @@ describe('artifact PNG preview', () => {
 		).toBe(true);
 		expect((await findWebApp(app.id))?.commit).toBe(app.commit);
 	});
-	it('blocks publishing the same app with the same card metadata', async () => {
+	it('recognizes legacy publication metadata without changing its commit', async () => {
 		directory = await mkdtemp(join(tmpdir(), 'devharbour-published-'));
 		process.env.DASHBOARD_ARTIFACT_ROOT = directory;
 		process.env.DEVHARBOUR_APP_TEMPLATE = resolve('integrations/artifact-runner/template');
@@ -60,7 +60,6 @@ describe('artifact PNG preview', () => {
 		const {
 			createWebApp,
 			publicationCommit,
-			publishWebApp,
 			replaceWebAppPreview,
 			webAppPreview,
 			webAppPublishedTag
@@ -94,7 +93,6 @@ describe('artifact PNG preview', () => {
 			})
 		).toBeUndefined();
 		await writeFile(join(directory, app.id, 'webapp.json'), JSON.stringify(published));
-		await expect(publishWebApp(app.id, { description })).rejects.toThrow('already published as v1');
 		const image = await webAppPreview(app.id);
 		await replaceWebAppPreview(app.id, image);
 		expect(await webAppPublishedTag(published)).toBe('v1');

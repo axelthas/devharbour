@@ -171,7 +171,7 @@
 	{#if !market.source || !market.hasToken}
 		{@render empty(
 			'Connect a marketplace',
-			'DevHarbour lists artifacts from GitLab projects with the discovery topic, and publishes yours to your own group.'
+			'DevHarbour lists published versions from GitLab projects with the artifact topic. Backing up or saving a version does not list it.'
 		)}
 	{:else if listing?.error}
 		{@render empty('Could not read the marketplace', listing.error)}
@@ -401,8 +401,9 @@
 				{message}
 			</p>{/if}
 		<p class="text-xs opacity-75">
-			DevHarbour lists projects below <b>Browse from</b> that have the topic and a valid
-			<code>devharbour.app.json</code> at a version tag. It publishes and forks into
+			DevHarbour lists projects below <b>Browse from</b> that have the artifact topic and a matching
+			<code>vN</code>
+			and <code>marketplace/vN</code> tag. It backs up artifacts and creates forks in
 			<b>Publish to</b>.
 		</p>
 		<label class={label}
@@ -427,7 +428,7 @@
 			/></label
 		>
 		<label class={label}
-			>Discovery topic<input
+			>Artifact topic<input
 				name="topic"
 				class="{input} font-mono"
 				bind:value={fields.topic}

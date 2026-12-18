@@ -49,8 +49,6 @@
 	let networksOpen = $state(false);
 	let selectedVariants = $state<Record<string, string>>({});
 	let drawerId = $state<string | null>(null);
-	let publishId = $state<string | null>(null);
-	let publishDialog = $state<HTMLDialogElement>();
 	let previewRevision = $state(0);
 	let appFrame = $state<HTMLIFrameElement>();
 	let pageFrame = $state<HTMLIFrameElement>();
@@ -259,7 +257,7 @@
 
 	function sourceState(card: BackupCard) {
 		const link = sourceLink(card);
-		if (card.app?.origin || card.page?.origin || card.app?.source) return 'Installed';
+		if (!link && (card.app?.origin || card.page?.origin || card.app?.source)) return 'Installed';
 		const commit = card.app?.draft?.saved ?? card.app?.commit ?? card.page?.commit;
 		if (!link?.pushed) return 'Local only';
 		return commit === link.pushed ? 'Synced' : 'Unpushed changes';
@@ -271,15 +269,6 @@
 	const drawerGroup = $derived(
 		cards.find((card) => (card.variants ?? [card]).some((entry) => entry.id === drawerId))
 	);
-	const publishCard = $derived.by(() =>
-		cards.flatMap((card) => card.variants ?? [card]).find((card) => card.id === publishId)
-	);
-	/** Open a marketplace publication review for one specific installed variant. */
-	function askPublish(card: Card) {
-		if (card.app?.publishedTag) return;
-		publishId = card.id;
-		publishDialog?.showModal();
-	}
 
 	/** Prevent sending a second action while this one is pending. */
 	const submit: Parameters<typeof enhance>[1] = () => {
@@ -398,7 +387,7 @@
 				{#if app.draft?.active}
 					<form method="POST" action={`?/save&app=${app.id}&draft=1`} use:enhance={submit}>
 						<input type="hidden" name="id" value={app.id} />
-						<button class={publishable ? btn : primary} disabled={pending}>Save</button>
+						<button class={publishable ? btn : primary} disabled={pending}>Commit changes</button>
 					</form>
 				{/if}
 				{#if publishable}
@@ -566,7 +555,7 @@
 							</div>
 						</dl>
 						<p class="text-xs opacity-70">
-							Published revision <code title={app.commit}>{app.commit.slice(0, 12)}</code>
+							Running revision <code title={app.commit}>{app.commit.slice(0, 12)}</code>
 						</p>
 						<section class="space-y-1.5">
 							<div class="flex items-center justify-between">
@@ -597,71 +586,7 @@
 							</h4>
 							{@render storage({ id: app.id, kind: 'webapp', name: app.name, app })}
 						</section>
-						<section class="space-y-2" aria-label="Marketplace">
-							<h4 class="text-xs font-semibold tracking-wide uppercase opacity-60">Marketplace</h4>
-							{#if app.origin && !app.marketplace}
-								<p class="text-xs opacity-75">
-									Installed from <code class="break-all">{app.origin.path}</code>. Remix it in the
-									<a class="underline" href={`${library}?view=marketplace`}>Marketplace</a> to publish
-									your own variant.
-								</p>
-							{:else if app.publishedTag}
-								<p class="text-xs opacity-75">This version is published as {app.publishedTag}.</p>
-							{:else if !data.market.source || !data.market.hasToken}
-								<p class="text-xs opacity-75">
-									Set up the source in the
-									<a class="underline" href={`${library}?view=marketplace`}>Marketplace</a> to publish.
-								</p>
-							{:else}
-								<form
-									method="POST"
-									action={`?/marketplacePublish&app=${app.id}`}
-									use:enhance={submit}
-									class="space-y-2"
-								>
-									<input type="hidden" name="id" value={app.id} /><input
-										type="hidden"
-										name="kind"
-										value="webapp"
-									/>
-									<p class="text-xs opacity-70">
-										Uses the description above. Edit it once before publishing.
-									</p>
-									{#if app.marketplace}
-										<p class="text-xs break-all opacity-70">
-											Publishes the next version tag to <code>{app.marketplace.path}</code>.
-										</p>
-									{:else}
-										{#key app.id}
-											<MarketplaceProjectFields
-												title={app.name}
-												namespace={data.market.source.publishTo}
-											/>
-										{/key}
-										<label class={label}
-											>Who can find it<select name="visibility" class={input}
-												><option value="internal">Everyone signed in to GitLab</option><option
-													value="private">Only members I add</option
-												></select
-											></label
-										>
-									{/if}
-									<p class="text-xs opacity-70">
-										Only this revision and its tag are pushed. Bindings, App secrets and drafts stay
-										here.
-									</p>
-									<button
-										class="{primary} w-full justify-center"
-										disabled={pending || !app.description || app.description.length < 20}
-										><Store size={14} />
-										{app.marketplace ? 'Publish new version' : 'Publish to marketplace'}</button
-									>
-									{#if form?.message}<p role="alert" class="text-xs text-[#bf616a]">
-											{form.message}
-										</p>{/if}
-								</form>
-							{/if}
-						</section>
+						{@render versionControls({ id: app.id, name: app.name, kind: 'webapp', app })}
 
 						{#if app.source}
 							<form
@@ -1043,16 +968,9 @@
 										title="Details"
 										onclick={() => (drawerId = variant.id)}><Info size={16} /></button
 									>
-									{#if variant.app?.publishedTag}
-										<span class="px-2 text-xs opacity-75">Published {variant.app.publishedTag}</span
-										>
-									{:else if !(variant.app?.origin ?? variant.page?.origin) || (variant.app?.marketplace ?? variant.page?.marketplace)}
-										<button
-											type="button"
-											class="{btn} h-8 text-xs"
-											onclick={() => askPublish(variant)}><Store size={13} /> Publish</button
-										>
-									{/if}
+									{#if variant.app?.publishedTag}<span class="px-2 text-xs opacity-75"
+											>Published {variant.app.publishedTag}</span
+										>{/if}
 									<span class="flex-1"></span>
 									{#if variant.kind === 'webapp' && !variant.live}
 										<form method="POST" action="?/start" use:enhance={submit}>
@@ -1212,30 +1130,7 @@
 						<h4 class="text-xs font-semibold tracking-wide uppercase opacity-60">Source storage</h4>
 						{@render storage(drawer)}
 					</section>
-					<section class="space-y-2 border-b border-[#d8dee9] p-4 dark:border-[#434c5e]">
-						<h4 class="text-xs font-semibold tracking-wide uppercase opacity-60">Marketplace</h4>
-						{#if (drawer.app?.origin ?? drawer.page?.origin) && !(drawer.app?.marketplace ?? drawer.page?.marketplace)}
-							<p class="text-xs opacity-70">
-								Installed from {(drawer.app?.origin ?? drawer.page?.origin)?.path}. Remix it in
-								Marketplace to publish your own variant.
-							</p>
-							<a class={btn} href={`${library}?view=marketplace`}>Open Marketplace</a>
-						{:else}
-							<p class="text-xs break-all opacity-70">
-								{(drawer.app?.marketplace ?? drawer.page?.marketplace)?.path ??
-									'Only on this install'}
-							</p>
-							{#if drawer.app?.publishedTag}
-								<p class="text-xs opacity-75">
-									This version is published as {drawer.app.publishedTag}.
-								</p>
-							{:else}
-								<button type="button" class={primary} onclick={() => askPublish(drawer!)}
-									><Store size={14} /> Publish to marketplace</button
-								>
-							{/if}
-						{/if}
-					</section>
+					{@render versionControls(drawer)}
 					<section class="space-y-2 p-4">
 						<h4 class="text-xs font-semibold tracking-wide uppercase opacity-60">Versions</h4>
 						<p class="text-xs">Selected revision <code>{drawer.meta}</code></p>
@@ -1296,92 +1191,6 @@
 			{form.message}
 		</p>{/if}
 {/snippet}
-
-<dialog
-	bind:this={publishDialog}
-	aria-labelledby="publish-marketplace-title"
-	class="m-auto w-[min(32rem,calc(100vw-2rem))] rounded-xl border border-[#d8dee9] bg-[#eceff4] p-0 text-[#2e3440] shadow-2xl backdrop:bg-[#2e3440]/55 dark:border-[#434c5e] dark:bg-[#2e3440] dark:text-[#d8dee9]"
->
-	{@render dialogHeader('publish-marketplace-title', 'Publish to marketplace')}
-	{#if publishCard && (publishCard.app || publishCard.page)}
-		<form
-			method="POST"
-			action="?/marketplacePublish"
-			use:enhance={closing(() => publishDialog)}
-			class="space-y-4 p-4"
-		>
-			<input type="hidden" name="id" value={publishCard.id} /><input
-				type="hidden"
-				name="kind"
-				value={publishCard.kind}
-			/>
-			<div class="flex gap-3 rounded-lg border border-[#d8dee9] p-2 dark:border-[#434c5e]">
-				<div class="w-32 shrink-0 overflow-hidden rounded-md">
-					<ArtifactThumb
-						kind={publishCard.kind}
-						id={publishCard.id}
-						name={publishCard.name}
-						cacheKey={previewRevision}
-					/>
-				</div>
-				<div>
-					<p class="font-medium">{publishCard.name}</p>
-					<p class="text-sm opacity-70">
-						{publishCard.description ?? 'Add a description before publishing.'}
-					</p>
-					<button
-						type="button"
-						class="text-xs text-[#5e81ac] underline dark:text-[#88c0d0]"
-						onclick={() => {
-							publishDialog?.close();
-							drawerId = publishCard!.id;
-							askDescribe(publishCard!);
-						}}>Edit description</button
-					>
-				</div>
-			</div>
-			{#if data.market.source && data.market.hasToken}
-				{#if !(publishCard.app?.marketplace ?? publishCard.page?.marketplace)}{#key publishCard.id}
-						<MarketplaceProjectFields
-							title={publishCard.name}
-							namespace={data.market.source.publishTo}
-						/>
-					{/key}<label class={label}
-						>Visibility<select name="visibility" class={input}
-							><option value="internal">Everyone signed in to GitLab</option><option value="private"
-								>Only members I add</option
-							></select
-						></label
-					>{:else}<p class="text-xs">
-						Destination: <code
-							>{(publishCard.app?.marketplace ?? publishCard.page?.marketplace)?.path}</code
-						>
-					</p>{/if}
-				<p class="text-xs opacity-70">
-					Only the selected revision and its tag are pushed. Bindings, secrets and drafts stay here.
-				</p>
-				<button
-					class={primary}
-					disabled={pending ||
-						!!publishCard.app?.publishedTag ||
-						!publishCard.description ||
-						publishCard.description.length < 20}><Store size={14} /> Publish</button
-				>
-				{#if form?.marketplacePublishId === publishCard.id}
-					<p role="alert" class="text-sm text-[#bf616a]">{form.message}</p>
-				{/if}
-				{#if publishCard.description && publishCard.description.length < 20}<p
-						class="text-xs text-[#bf616a]"
-					>
-						Use at least 20 characters in the description.
-					</p>{/if}
-			{:else}<p class="text-sm">
-					Set up the <a class="underline" href={`${library}?view=marketplace`}>marketplace source</a
-					> first.
-				</p>{/if}
-		</form>
-	{/if}
-</dialog>
 
 <dialog
 	bind:this={describeDialog}
@@ -1612,7 +1421,7 @@
 		{#if data.market.source && data.market.hasToken}
 			<form
 				method="POST"
-				action="?/backupSource"
+				action={`?/backupSource${data.app ? `&app=${backupCard.id}` : ''}`}
 				use:enhance={closing(() => backupDialog)}
 				class="space-y-4 p-4"
 			>
@@ -1626,11 +1435,13 @@
 				{#if sourceLink(backupCard)}
 					<input type="hidden" name="slug" value="" />
 					<p class="text-sm break-all">
-						Destination: <code>{sourceLink(backupCard)?.path}:main</code>
+						Destination: <code
+							>{sourceLink(backupCard)?.path}:{sourceLink(backupCard)?.branch ?? 'main'}</code
+						>
 					</p>
 				{:else}
 					{#key backupCard.id}<MarketplaceProjectFields
-							title={`${backupCard.name} Source`}
+							title={backupCard.name}
 							namespace={data.market.source.publishTo}
 						/>{/key}
 					<label class={label}
@@ -1641,7 +1452,7 @@
 						></label
 					>
 				{/if}
-				<p class="text-xs opacity-80">Source topic: <code>devharbour-artifact-source</code></p>
+				<p class="text-xs opacity-80">Artifact topic: <code>{data.market.source.topic}</code></p>
 				{#if form?.sourceBackupId === backupCard.id}<p role="alert" class="text-sm text-[#bf616a]">
 						{form.message}
 					</p>{/if}
@@ -1657,3 +1468,68 @@
 		{/if}
 	{/if}
 </dialog>
+
+{#snippet versionControls(card: BackupCard)}
+	{@const link = sourceLink(card)}
+	<section
+		class="space-y-2 border-b border-[#d8dee9] p-4 dark:border-[#434c5e]"
+		aria-label="GitLab versions"
+	>
+		<h4 class="text-xs font-semibold tracking-wide uppercase opacity-60">GitLab versions</h4>
+		{#if link}
+			{#if link.forkOf}
+				<a
+					class={btn}
+					href={`https://${link.host}/${link.path}/-/merge_requests/new?${new URLSearchParams({ 'merge_request[source_branch]': link.branch ?? 'main', 'merge_request[target_project_id]': String(link.forkOf) })}`}
+					target="_blank"
+					rel="noreferrer">Request merge upstream</a
+				>
+			{/if}
+			<p class="text-xs opacity-80">
+				Save version tags the latest committed revision. Only versions you publish appear in
+				Marketplace.
+			</p>
+			<form
+				method="POST"
+				action={`?/artifactVersion${card.app && data.app ? `&app=${card.id}` : ''}`}
+				use:enhance={submit}
+			>
+				<input type="hidden" name="id" value={card.id} /><input
+					type="hidden"
+					name="kind"
+					value={card.kind}
+				/>
+				<button class={btn} disabled={pending}>Save version</button>
+			</form>
+			{#each Object.entries(link.versions ?? {}).sort(([a], [b]) => Number(b.slice(1)) - Number(a.slice(1))) as [tag, version] (tag)}
+				<div class="flex items-center gap-2 text-xs">
+					<code>{tag}</code><code title={version.commit}>{version.commit.slice(0, 8)}</code>
+					{#if version.published}<span>Published</span>{:else}
+						<form
+							method="POST"
+							action={`?/artifactVersion${card.app && data.app ? `&app=${card.id}` : ''}`}
+							use:enhance={submit}
+						>
+							<input type="hidden" name="id" value={card.id} /><input
+								type="hidden"
+								name="kind"
+								value={card.kind}
+							/><input type="hidden" name="tag" value={tag} />
+							<button class={btn} disabled={pending}><Store size={13} /> Publish {tag}</button>
+						</form>
+					{/if}
+				</div>
+			{/each}
+			{#if form?.versionArtifactId === card.id}
+				{#if form.versionNotice}<p role="status" class="text-xs">
+						{form.versionNotice}
+					</p>{:else if form.message}<p role="alert" class="text-xs text-[#bf616a]">
+						{form.message}
+					</p>{/if}
+			{/if}
+		{:else if sourceState(card) === 'Installed'}<p class="text-xs opacity-80">
+				Fork this artifact in Marketplace to save and publish your own versions.
+			</p>
+		{:else}<p class="text-xs opacity-80">Back up to GitLab before saving a version.</p>{/if}
+	</section>
+{/snippet}

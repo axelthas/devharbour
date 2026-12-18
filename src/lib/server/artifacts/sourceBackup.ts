@@ -10,12 +10,64 @@ export interface SourceLink {
 	path: string;
 	host: string;
 	pushed?: string;
+	forkOf?: number;
+	branch?: string;
+	versions?: Record<string, { commit: string; published?: boolean }>;
 }
 
 export interface BackupOptions {
 	slug: string;
 	projectName?: string;
 	visibility: 'internal' | 'private';
+}
+
+/** Use only a checked, non-option branch name returned by GitLab. */
+export function artifactBranch(branch = 'main') {
+	if (
+		!/^[A-Za-z0-9][A-Za-z0-9_./-]{0,199}$/.test(branch) ||
+		/(?:\.\.|\/\/|\/$|\.$|(?:^|\/)\.|\.lock(?:\/|$))/.test(branch)
+	) {
+		throw new MarketplaceError('GitLab returned an unsupported default branch name.');
+	}
+	return branch;
+}
+
+/** Fetch the full fork branch into a private local repository without running repository code. */
+export async function fetchArtifactFork(repo: string, remote: string, branch: string) {
+	const auth = await marketplace.gitEnv(remote);
+	await transfer(repo, auth, [
+		'fetch',
+		'--no-tags',
+		'--',
+		remote,
+		`refs/heads/${artifactBranch(branch)}`
+	]);
+}
+
+/** Use the same restricted Git transport for source pushes and fork fetches. */
+async function transfer(repo: string, auth: Record<string, string>, args: string[]) {
+	return git(
+		'git',
+		[
+			`--git-dir=${repo}`,
+			'-c',
+			'core.hooksPath=/dev/null',
+			'-c',
+			'http.followRedirects=false',
+			...args
+		],
+		{
+			timeout: 45_000,
+			env: {
+				PATH: process.env.PATH,
+				GIT_CONFIG_NOSYSTEM: '1',
+				GIT_CONFIG_GLOBAL: '/dev/null',
+				GIT_TERMINAL_PROMPT: '0',
+				GIT_ALLOW_PROTOCOL: 'https',
+				...auth
+			}
+		}
+	);
 }
 
 /** Persist the project identity before pushing so a failed push can safely reuse that project. */
@@ -35,10 +87,10 @@ export async function backupSource(input: {
 	const project = input.link
 		? await marketplace.sourceProject(input.link)
 		: await marketplace.ensureProject({
-				name: `${input.name} Source`,
+				name: input.name,
 				slug: input.options.slug,
 				projectName: input.options.projectName,
-				description: 'DevHarbour artifact source history. Not a Marketplace release.',
+				description: 'DevHarbour artifact.',
 				visibility: input.options.visibility,
 				source: true
 			});
@@ -49,35 +101,54 @@ export async function backupSource(input: {
 	if (!input.link) await input.save(link);
 	const auth = await marketplace.gitEnv(remote);
 	try {
-		await git(
-			'git',
-			[
-				`--git-dir=${input.repo}`,
-				'-c',
-				'core.hooksPath=/dev/null',
-				'-c',
-				'http.followRedirects=false',
-				'push',
-				'--',
-				remote,
-				`${input.commit}:refs/heads/main`
-			],
-			{
-				timeout: 45_000,
-				env: {
-					PATH: process.env.PATH,
-					GIT_CONFIG_NOSYSTEM: '1',
-					GIT_CONFIG_GLOBAL: '/dev/null',
-					GIT_TERMINAL_PROMPT: '0',
-					GIT_ALLOW_PROTOCOL: 'https',
-					...auth
-				}
-			}
-		);
+		await transfer(input.repo, auth, [
+			'push',
+			'--',
+			remote,
+			`${input.commit}:refs/heads/${artifactBranch(link.branch)}`
+		]);
 	} catch {
 		throw new MarketplaceError(
-			`Could not push to ${link.path}. Check write access and whether main has diverged. Your saved work is still on this install.`
+			`Could not push to ${link.path}. Check write access and whether the working branch has diverged. Your saved work is still on this install.`
 		);
 	}
-	await input.save({ ...link, pushed: input.commit });
+	const pushed = { ...link, pushed: input.commit };
+	await input.save(pushed);
+	return pushed;
+}
+
+/** Work on the recorded project only. Saving uploads a version; publishing only adds a marker. */
+export async function artifactVersion(
+	input: Parameters<typeof backupSource>[0],
+	tag?: string,
+	description = ''
+) {
+	let link = input.link;
+	if (!link) throw new MarketplaceError('Back up this artifact to GitLab before saving a version.');
+	if (tag) {
+		const version = link.versions?.[tag];
+		if (!version || !/^v[1-9][0-9]{0,8}$/.test(tag))
+			throw new MarketplaceError('Choose a saved version.');
+		const project = await marketplace.sourceProject(link);
+		await marketplace.publishVersion(project.id, tag, version.commit, description);
+		await input.save({
+			...link,
+			versions: { ...link.versions, [tag]: { ...version, published: true } }
+		});
+		return { tag, projectName: project.name };
+	}
+	// Do not rewind main just to version a previously pushed revision.
+	if (link.pushed !== input.commit) link = await backupSource(input);
+	const project = await marketplace.sourceProject(link);
+	const previous = Object.entries(link.versions ?? {}).find(
+		([, value]) => value.commit === input.commit
+	);
+	const name =
+		previous?.[0] ??
+		(await marketplace.saveVersion(project.id, input.commit, Boolean(link.forkOf)));
+	await input.save({
+		...link,
+		versions: { ...link.versions, [name]: { ...link.versions?.[name], commit: input.commit } }
+	});
+	return { tag: name, projectName: project.name };
 }
