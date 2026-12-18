@@ -442,10 +442,10 @@ export function createPageLibrary(root = ARTIFACT_ROOT, sessions = AGENT_ROOT) {
 	}
 
 	/** Make a reusable metadata-only commit at the exact selected Page revision. */
-	async function publication(id: string, description: string) {
+	async function publication(id: string, description: string, revision?: string) {
 		const path = await directory(id);
 		if (!path) throw new Error('Page not found.');
-		const selected = await preview(id);
+		const selected = revision ? { selected: revision } : await preview(id);
 		if (!selected) throw new Error('Page not found.');
 		const manifest = Buffer.from(
 			`${JSON.stringify({ kind: 'page', templateVersion: 1, description }, null, 2)}\n`
@@ -533,17 +533,21 @@ export function createPageLibrary(root = ARTIFACT_ROOT, sessions = AGENT_ROOT) {
 			const description = artifactDescription(page.description) ?? '';
 			if (tag && description.length < 20)
 				throw new Error('Describe what the Page is for in at least 20 characters.');
+			const commit = (await git(path, 'rev-parse', 'HEAD')).trim();
+			const versionCommit =
+				!tag && page.sourceLink ? await publication(id, description, commit) : undefined;
 			return await artifactVersion(
 				{
 					name: page.name,
-					commit: (await git(path, 'rev-parse', 'HEAD')).trim(),
+					commit,
 					repo: join(path, '.git'),
 					link: page.sourceLink,
 					options: { slug: '', visibility: 'private' },
 					save: (sourceLink) => links(id, { sourceLink })
 				},
 				tag,
-				description
+				description,
+				versionCommit
 			);
 		} finally {
 			publishing.delete(id);

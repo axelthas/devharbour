@@ -52,6 +52,48 @@ describe('artifact PNG preview', () => {
 		).toBe(true);
 		expect((await findWebApp(app.id))?.commit).toBe(app.commit);
 	});
+	it('saves the Library override in a version without changing the installed revision', async () => {
+		directory = await mkdtemp(join(tmpdir(), 'devharbour-version-image-'));
+		process.env.DASHBOARD_ARTIFACT_ROOT = directory;
+		process.env.DEVHARBOUR_APP_TEMPLATE = resolve('integrations/artifact-runner/template');
+		vi.resetModules();
+		const transport = await import('./sourceBackup');
+		const version = vi
+			.spyOn(transport, 'artifactVersion')
+			.mockResolvedValue({ tag: 'v2', projectName: 'Board' });
+		try {
+			const { createWebApp, findWebApp, replaceWebAppPreview, webAppVersion } =
+				await import('./webapps');
+			const app = await createWebApp('Board');
+			const image = Buffer.from(
+				'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aGZkAAAAASUVORK5CYII=',
+				'base64'
+			);
+			await replaceWebAppPreview(app.id, image);
+			await writeFile(
+				join(directory, app.id, 'webapp.json'),
+				JSON.stringify({
+					...app,
+					sourceLink: { projectId: 42, host: 'gitlab.com', path: 'group/board', pushed: app.commit }
+				})
+			);
+			await webAppVersion(app.id);
+			const [input, tag, , commit] = version.mock.calls[0];
+			expect(input.commit).toBe(app.commit);
+			expect(tag).toBeUndefined();
+			if (!commit) throw new Error('Expected a version commit with the custom image.');
+			expect(commit).not.toBe(app.commit);
+			const git = (...args: string[]) => execFileSync('git', ['--git-dir', input.repo, ...args]);
+			expect(git('show', `${commit}:preview.png`).equals(image)).toBe(true);
+			expect(git('rev-parse', `${commit}^`).toString().trim()).toBe(app.commit);
+			expect(
+				git('diff-tree', '--no-commit-id', '--name-only', '-r', app.commit, commit).toString()
+			).not.toContain('src/');
+			expect((await findWebApp(app.id))?.commit).toBe(app.commit);
+		} finally {
+			version.mockRestore();
+		}
+	});
 	it('recognizes legacy publication metadata without changing its commit', async () => {
 		directory = await mkdtemp(join(tmpdir(), 'devharbour-published-'));
 		process.env.DASHBOARD_ARTIFACT_ROOT = directory;

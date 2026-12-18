@@ -1445,7 +1445,7 @@
 							namespace={data.market.source.publishTo}
 						/>{/key}
 					<label class={label}
-						>Source visibility<select name="visibility" class={input}
+						>Repository visibility<select name="visibility" class={input}
 							><option value="private">Only members I add</option><option value="internal"
 								>Eligible users on this GitLab instance</option
 							></select
@@ -1486,8 +1486,8 @@
 				>
 			{/if}
 			<p class="text-xs opacity-80">
-				Save version tags the latest committed revision. Only versions you publish appear in
-				Marketplace.
+				Save version captures the latest committed revision and its card image. Only versions you
+				publish appear in Marketplace.
 			</p>
 			<form
 				method="POST"

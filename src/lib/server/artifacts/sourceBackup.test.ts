@@ -1,5 +1,5 @@
 import { beforeEach, expect, it, vi } from 'vitest';
-import { backupSource, type SourceLink } from './sourceBackup.js';
+import { artifactVersion, backupSource, type SourceLink } from './sourceBackup.js';
 
 const { exec, forge } = vi.hoisted(() => ({
 	exec: vi.fn(),
@@ -8,7 +8,8 @@ const { exec, forge } = vi.hoisted(() => ({
 		ensureProject: vi.fn(),
 		sourceProject: vi.fn(),
 		checkedRemote: vi.fn(),
-		gitEnv: vi.fn()
+		gitEnv: vi.fn(),
+		versionFor: vi.fn()
 	}
 }));
 vi.mock('node:util', () => ({ promisify: () => exec }));
@@ -54,7 +55,43 @@ it('pushes the exact saved head without tags or force and marks it synced only o
 	]);
 	exec.mockResolvedValueOnce({});
 	await backupSource({ ...input, link });
-	expect(forge.ensureProject).toHaveBeenCalledTimes(1);
+	expect(forge.ensureProject).toHaveBeenCalledExactlyOnceWith(
+		expect.objectContaining({ name: 'Flight Board' })
+	);
 	expect(forge.sourceProject).toHaveBeenCalledWith(link);
 	expect(save.mock.calls).toEqual([[link], [{ ...link, pushed: commit }]]);
+});
+
+it('pushes the image commit to the version tag without changing the working branch', async () => {
+	const version = 'b'.repeat(40);
+	const savedLink = { ...link, pushed: commit };
+	const save = vi.fn();
+	forge.versionFor.mockResolvedValue({ tag: 'v2', pushed: false });
+	exec.mockResolvedValue({});
+	await expect(
+		artifactVersion(
+			{
+				name: 'Flight Board',
+				commit,
+				link: savedLink,
+				repo: '/library/app/repo.git',
+				options: { slug: '', visibility: 'private' },
+				save
+			},
+			undefined,
+			'',
+			version
+		)
+	).resolves.toMatchObject({ tag: 'v2' });
+	expect(exec).toHaveBeenCalledTimes(1);
+	expect(exec.mock.calls[0][1].slice(-4)).toEqual([
+		'push',
+		'--',
+		remote,
+		`${version}:refs/tags/v2`
+	]);
+	expect(save).toHaveBeenCalledWith({
+		...savedLink,
+		versions: { v2: { commit: version, workingCommit: commit } }
+	});
 });

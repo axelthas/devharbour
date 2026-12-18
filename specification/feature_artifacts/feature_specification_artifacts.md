@@ -387,7 +387,7 @@ Every DevHarbour has one dedicated owner, so DevHarbour acts as the GitLab accou
 - A card shows the name, owner, highest published version and variant count. The details show the exact commit, runtime needs, and GitLab project.
 - **Install** uses the commit from the listing. It records that project as the origin and does not give the install permission to publish to it.
 - **Fork** copies the GitLab project and stages its working branch with history. The operator reviews a web app before installing it. Page HTML is bounded and opens in an opaque sandbox.
-- The Marketplace uses `preview.png` from the tagged commit, or the default image. A local preview override changes the Library card only. To publish a custom web app image, commit `preview.png` before saving the version.
+- The Marketplace uses `preview.png` from the tagged commit, or the default image. Save version includes the selected Library card image. A metadata-only commit can carry the image on the version tag without changing the working branch or a running app. A new image needs a new version.
 - The listing is reused until **Rescan** or an operation from this install invalidates it. Previews are cached per project and commit.
 - **Back up** shows the normalized project path and display name before creating a project. When GitLab reports a conflict on the default display name, DevHarbour retries with a disambiguated name. A project path conflict asks the operator to choose a different path.
 

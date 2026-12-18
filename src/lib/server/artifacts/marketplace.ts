@@ -880,7 +880,7 @@ export function createMarketplace(
 	async function preview(projectId: number) {
 		const listed = await find(projectId);
 		if (!/^[a-f0-9]{40}$/.test(listed.commit)) return defaultPreview();
-		const cached = join(root, 'previews', `${projectId}-${listed.commit}.png`);
+		const cached = join(root, 'previews', `verified-${projectId}-${listed.commit}.png`);
 		const saved = await readFile(cached).catch(() => undefined);
 		if (saved && validPreview(saved)) return saved;
 		const file = await api<{ content?: string; size?: number }>(
@@ -894,10 +894,10 @@ export function createMarketplace(
 			file.content.length <= Math.ceil((PREVIEW_LIMIT * 4) / 3) + 8
 		) {
 			const decoded = Buffer.from(file.content, 'base64');
-			if (validPreview(decoded)) image = decoded;
+			if (decoded.length === file.size && validPreview(decoded)) image = decoded;
 		}
-		image ??= await defaultPreview();
-		// A commit never changes, so its image is cached for good, including the fallback.
+		// Do not cache a fallback after a temporary GitLab or connection failure.
+		if (!image) return defaultPreview();
 		await mkdir(join(root, 'previews'), { recursive: true, mode: 0o700 });
 		await writeFile(cached, image, { mode: 0o600 }).catch(() => {});
 		return image;

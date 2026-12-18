@@ -12,7 +12,7 @@ export interface SourceLink {
 	pushed?: string;
 	forkOf?: number;
 	branch?: string;
-	versions?: Record<string, { commit: string; published?: boolean }>;
+	versions?: Record<string, { commit: string; workingCommit?: string; published?: boolean }>;
 }
 
 export interface BackupOptions {
@@ -121,7 +121,8 @@ export async function backupSource(input: {
 export async function artifactVersion(
 	input: Parameters<typeof backupSource>[0],
 	tag?: string,
-	description = ''
+	description = '',
+	versionCommit = input.commit
 ) {
 	let link = input.link;
 	if (!link) throw new MarketplaceError('Back up this artifact to GitLab before saving a version.');
@@ -141,14 +142,41 @@ export async function artifactVersion(
 	if (link.pushed !== input.commit) link = await backupSource(input);
 	const project = await marketplace.sourceProject(link);
 	const previous = Object.entries(link.versions ?? {}).find(
-		([, value]) => value.commit === input.commit
+		([, value]) => value.commit === versionCommit
 	);
-	const name =
-		previous?.[0] ??
-		(await marketplace.saveVersion(project.id, input.commit, Boolean(link.forkOf)));
+	let name: string;
+	if (versionCommit === input.commit) {
+		name =
+			previous?.[0] ??
+			(await marketplace.saveVersion(project.id, versionCommit, Boolean(link.forkOf)));
+	} else {
+		// A metadata-only child belongs to the version tag, not the working branch.
+		if (!/^[a-f0-9]{40}$/.test(versionCommit))
+			throw new MarketplaceError('Invalid version commit.');
+		name = previous?.[0] ?? (await marketplace.versionFor(project.id, versionCommit)).tag;
+		if (!/^v[1-9][0-9]{0,8}$/.test(name))
+			throw new MarketplaceError('No more version numbers are available.');
+		const remote = await marketplace.checkedRemote(project.httpUrl, link.path);
+		const auth = await marketplace.gitEnv(remote);
+		try {
+			await transfer(input.repo, auth, [
+				'push',
+				'--',
+				remote,
+				`${versionCommit}:refs/tags/${name}`
+			]);
+		} catch {
+			throw new MarketplaceError(
+				`Could not save ${name}. Check tag permissions or rescan GitLab. No tag was moved.`
+			);
+		}
+	}
 	await input.save({
 		...link,
-		versions: { ...link.versions, [name]: { ...link.versions?.[name], commit: input.commit } }
+		versions: {
+			...link.versions,
+			[name]: { ...link.versions?.[name], commit: versionCommit, workingCommit: input.commit }
+		}
 	});
 	return { tag: name, projectName: project.name };
 }

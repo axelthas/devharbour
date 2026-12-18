@@ -1015,7 +1015,9 @@ async function publicationInput(app: WebApp, description: string) {
 /** Return the completed marketplace tag only if the current revision and card metadata match. */
 export async function webAppPublishedTag(app: WebApp) {
 	const saved = Object.entries(app.sourceLink?.versions ?? {}).find(
-		([, version]) => version.published && version.commit === (app.draft?.saved ?? app.commit)
+		([, version]) =>
+			version.published &&
+			(version.workingCommit ?? version.commit) === (app.draft?.saved ?? app.commit)
 	);
 	if (saved) return saved[0];
 	if (app.sourceLink) return;
@@ -1119,7 +1121,17 @@ export async function webAppVersion(id: string, tag?: string) {
 			throw new Error('Describe what the app is for in at least 20 characters.');
 		const path = pathOf(id);
 		const commit = app.draft?.saved ?? app.commit;
-		if (!tag) await reviewAppCommit(join(path, 'repo.git'), commit, await template());
+		let versionCommit: string | undefined;
+		if (!tag && app.sourceLink) {
+			const reviewed = await reviewAppCommit(join(path, 'repo.git'), commit, await template());
+			const image = await readFile(join(path, 'preview.png')).catch(() => undefined);
+			if (image && validPreview(image)) {
+				versionCommit = await publicationCommit(
+					{ ...app, commit },
+					description || reviewed.manifest.description || ''
+				);
+			}
+		}
 		return artifactVersion(
 			{
 				name: app.name,
@@ -1130,7 +1142,8 @@ export async function webAppVersion(id: string, tag?: string) {
 				save: (sourceLink) => state(path, 'webapp.json', { ...app, sourceLink })
 			},
 			tag,
-			description
+			description,
+			versionCommit
 		);
 	});
 }
