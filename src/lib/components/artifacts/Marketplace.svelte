@@ -339,24 +339,24 @@
 					<a class={primary} href={links.app(localApp(variant.projectId))}
 						><Check size={14} /> {mine(variant) ? 'Yours' : 'Installed'} · Open</a
 					>
-				{:else if mine(variant)}
-					<span class="text-xs opacity-70">Published from another install.</span>
 				{:else}
-					<form
-						method="POST"
-						action="?/marketplaceRemix"
-						use:enhance={submit}
-						class="flex items-center gap-1.5"
-					>
-						<input type="hidden" name="project" value={variant.projectId} />
-						<input type="hidden" name="slug" value={remixSlug(variant.path, taken)} />
-						<button
-							class={btn}
-							disabled={pending}
-							title={`Fork into ${publishTo}/${remixSlug(variant.path, taken)}`}
-							><GitFork size={14} /> Remix</button
+					{#if !mine(variant)}
+						<form
+							method="POST"
+							action="?/marketplaceRemix"
+							use:enhance={submit}
+							class="flex items-center gap-1.5"
 						>
-					</form>
+							<input type="hidden" name="project" value={variant.projectId} />
+							<input type="hidden" name="slug" value={remixSlug(variant.path, taken)} />
+							<button
+								class={btn}
+								disabled={pending}
+								title={`Fork into ${publishTo}/${remixSlug(variant.path, taken)}`}
+								><GitFork size={14} /> Remix</button
+							>
+						</form>
+					{/if}
 					<form method="POST" action="?/marketplaceInstall" use:enhance={submit}>
 						<input type="hidden" name="project" value={variant.projectId} />
 						<button class={primary} disabled={pending}
