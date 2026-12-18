@@ -385,7 +385,7 @@ Every DevHarbour has one dedicated owner, so DevHarbour acts as the GitLab accou
 
 - One Marketplace card is one artifact family: the original and its listed forks, grouped by GitLab fork relationships. A fork whose parent is not listed starts its own family.
 - A card shows the name, owner, highest published version and variant count. The details show the exact commit, runtime needs, and GitLab project.
-- **Install** uses the commit from the listing. It records that project as the origin and does not give the install permission to publish to it.
+- **Install** uses the commit from the listing. It records that project as the origin and does not give the install permission to publish to it. A Page or web app with no requested services is added to the Library in one step. A web app that requests services opens binding review. Installation does not start the runner.
 - **Fork** copies the GitLab project and stages its working branch with history. The operator reviews a web app before installing it. Page HTML is bounded and opens in an opaque sandbox.
 - The Marketplace uses `preview.png` from the tagged commit, or the default image. Save version includes the selected Library card image. A metadata-only commit can carry the image on the version tag without changing the working branch or a running app. A new image needs a new version.
 - The listing is reused until **Rescan** or an operation from this install invalidates it. Previews are cached per project and commit.

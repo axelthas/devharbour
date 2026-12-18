@@ -270,12 +270,12 @@ export const actions: Actions = {
 	},
 	marketplaceInstall: async ({ request, url }) => {
 		let id: string;
-		let kind: 'page' | 'webapp';
+		let view: 'page' | 'app' | 'review';
 		try {
 			const project = projectId(await request.formData());
 			const listed = await marketplace.find(project);
-			kind = listed.kind === 'page' ? 'page' : 'webapp';
-			if (kind === 'page') {
+			if (listed.kind === 'page') {
+				view = 'page';
 				const { html } = await marketplace.pageContent(project);
 				const origin = {
 					projectId: project,
@@ -286,11 +286,19 @@ export const actions: Actions = {
 				({ id } = await pageLibrary.install(listed.name, html, listed.description, origin));
 				const image = await marketplace.preview(project);
 				await pageLibrary.replacePreview(id, image);
-			} else ({ id } = await prepareMarketplaceInstall(project));
+			} else {
+				const staged = await prepareMarketplaceInstall(project);
+				id = staged.id;
+				view = 'review';
+				if (staged.manifest.needs.length === 0) {
+					await installWebApp(id, []);
+					view = 'app';
+				}
+			}
 		} catch (cause) {
-			return failure(cause, 'Could not review the listed artifact.');
+			return failure(cause, 'Could not install the listed artifact.');
 		}
-		redirect(303, `${url.pathname}?${kind === 'page' ? 'page' : 'review'}=${id}`);
+		redirect(303, `${url.pathname}?${view}=${id}`);
 	},
 	marketplaceRemix: async ({ request, url }) => {
 		let id: string;
