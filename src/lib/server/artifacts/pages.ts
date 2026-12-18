@@ -19,6 +19,7 @@ import { AGENT_ROOT, listArtifacts, MAX_ARTIFACT } from '../agentSessions.js';
 import { artifactDescription } from './manifest.js';
 import { artifactRemote } from './gitCandidate.js';
 import { MarketplaceError, marketplace, slugFor } from './marketplace.js';
+import { backupSource, type BackupOptions, type SourceLink } from './sourceBackup.js';
 import { defaultPreview, PREVIEW_LIMIT, validPreview } from './preview.js';
 
 const ARTIFACT_ROOT = process.env.DASHBOARD_ARTIFACT_ROOT ?? join(dirname(AGENT_ROOT), 'artifacts');
@@ -38,6 +39,7 @@ interface PageSource {
 	description?: string;
 	origin?: PageForgeLink;
 	marketplace?: PageForgeLink;
+	sourceLink?: SourceLink;
 	shareTag?: string;
 }
 
@@ -140,7 +142,7 @@ export function createPageLibrary(root = ARTIFACT_ROOT, sessions = AGENT_ROOT) {
 					const tmp = join(path, `.page-${randomUUID()}`);
 					// Keep a description that the operator wrote when an Agent session takes the Page over.
 					const description = source.description ?? old?.description;
-					const next = description ? { ...source, description } : source;
+					const next = { ...old, ...source, ...(description ? { description } : {}) };
 					await writeFile(tmp, JSON.stringify(next), { mode: 0o600, flag: 'wx' });
 					await rename(tmp, join(path, 'page.json'));
 				}
@@ -278,6 +280,7 @@ export function createPageLibrary(root = ARTIFACT_ROOT, sessions = AGENT_ROOT) {
 				description: source.description,
 				origin: source.origin,
 				marketplace: source.marketplace,
+				sourceLink: source.sourceLink,
 				shareTag: source.shareTag,
 				commit,
 				created,
@@ -333,7 +336,7 @@ export function createPageLibrary(root = ARTIFACT_ROOT, sessions = AGENT_ROOT) {
 	/** Atomically update the locally stored forge identity without changing Page HTML. */
 	async function links(
 		id: string,
-		values: Pick<PageSource, 'origin' | 'marketplace' | 'shareTag'>
+		values: Pick<PageSource, 'origin' | 'marketplace' | 'shareTag' | 'sourceLink'>
 	) {
 		const path = await directory(id);
 		if (!path) throw new Error('Page not found.');
@@ -481,6 +484,28 @@ export function createPageLibrary(root = ARTIFACT_ROOT, sessions = AGENT_ROOT) {
 		}
 	}
 
+	/** Back up the Page's saved history, without publishing a version. */
+	async function backup(id: string, options: BackupOptions) {
+		if (publishing.has(id)) throw new Error('Another GitLab action is running for this Page.');
+		publishing.add(id);
+		try {
+			const path = await directory(id);
+			if (!path) throw new Error('Page not found.');
+			const page = await metadata(path);
+			if (page.origin) throw new Error('A Marketplace install is not an editable source project.');
+			await backupSource({
+				name: page.name,
+				commit: (await git(path, 'rev-parse', 'HEAD')).trim(),
+				repo: join(path, '.git'),
+				link: page.sourceLink,
+				options,
+				save: (sourceLink) => links(id, { sourceLink })
+			});
+		} finally {
+			publishing.delete(id);
+		}
+	}
+
 	/** Publish a Page repository only to the configured GitLab marketplace. */
 	async function publish(
 		id: string,
@@ -567,6 +592,7 @@ export function createPageLibrary(root = ARTIFACT_ROOT, sessions = AGENT_ROOT) {
 	}
 
 	return {
+		backup,
 		capture,
 		create,
 		describe,

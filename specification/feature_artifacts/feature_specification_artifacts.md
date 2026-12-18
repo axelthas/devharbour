@@ -454,3 +454,24 @@ Every DevHarbour has one dedicated owner, so DevHarbour acts as the GitLab accou
 - GitLab requires unique project names and paths within the publish namespace. If GitLab rejects only the default display name as taken, DevHarbour retries once with the requested path appended to the display name. If both names are taken, or an explicit name is taken, the publish form asks the operator to choose another GitLab project name. A path conflict does not trigger a retry and asks for a different path.
 
 - Before publishing a new project, DevHarbour shows the normalized GitLab path and display name. The operator can enter a different GitLab project name without changing the artifact title or project path. After publication, DevHarbour shows the name of the GitLab project it used. It removes apostrophes and other unsupported characters from the project name. Paths use lowercase ASCII letters and digits with single hyphens between words. Normalization does not rename the local artifact or any existing GitLab project.
+
+### GitLab source backup
+
+A local Page or web app can be backed up without publishing a Marketplace version.
+The Library shows **Local only** until the first successful push and **Unpushed changes**
+when the latest saved commit differs from the last successful push. Installed artifacts are
+not eligible for this action. The sync indicator reflects DevHarbour's last push, not live
+changes made in GitLab.
+
+1. Connect GitLab in Artifacts → Marketplace using the existing OAuth or token setup.
+2. Create a disposable local Page or web app and save at least two revisions.
+3. In the Library, select **Back up**. Review the project destination and visibility.
+4. Select **Push saved history**. Verify that the new GitLab project's `main` includes both
+   revisions and has only the `devharbour-artifact-source` topic. Rescan Marketplace and
+   verify that it does not list the source project.
+5. Save another revision. Verify **Unpushed changes**, then push it to the same project.
+
+A failed push does not remove the local history. If DevHarbour already created the project,
+the next push uses that recorded project. If the remote branch diverges, DevHarbour reports the
+failure and does not force-push. Runner bindings, stored credentials and unsaved edits are not
+part of the push. Do not commit credentials into the artifact itself.

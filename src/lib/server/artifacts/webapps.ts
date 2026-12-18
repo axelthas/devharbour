@@ -1,4 +1,5 @@
 import { execFile } from 'node:child_process';
+import { backupSource, type BackupOptions, type SourceLink } from './sourceBackup.js';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import {
 	cp,
@@ -98,6 +99,7 @@ interface Review {
 	};
 }
 interface WebApp extends Review {
+	sourceLink?: SourceLink;
 	bindings: AppBinding[];
 	versions?: string[];
 	draft?: DraftBuild & { active: boolean; saved?: string; base: string };
@@ -907,6 +909,26 @@ export async function shareWebApp(id: string, remoteValue: string, tag: string) 
 	});
 }
 
+/** Back up the latest saved draft, or the installed revision if there is no saved draft. */
+export async function backupWebApp(id: string, options: BackupOptions) {
+	return exclusive(id, async () => {
+		const app = await requireWebApp(id);
+		if (app.origin || app.source)
+			throw new Error('An installed app is not an editable source project.');
+		const path = pathOf(id);
+		const commit = app.draft?.saved ?? app.commit;
+		await reviewAppCommit(join(path, 'repo.git'), commit, await template());
+		await backupSource({
+			name: app.name,
+			commit,
+			repo: join(path, 'repo.git'),
+			link: app.sourceLink,
+			options,
+			save: (sourceLink) => state(path, 'webapp.json', { ...app, sourceLink })
+		});
+	});
+}
+
 /** Save what the app is for. The next publish copies it to the forge project. */
 export async function describeWebApp(id: string, text: string) {
 	const description = artifactDescription(text);
@@ -1211,12 +1233,14 @@ export function appSummary({
 	networks,
 	description,
 	origin,
+	sourceLink,
 	marketplace: published
 }: WebApp) {
 	return {
 		description,
 		origin,
 		marketplace: published,
+		sourceLink,
 		networks: networks ?? [],
 		id,
 		name,

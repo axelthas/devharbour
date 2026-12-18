@@ -28,6 +28,7 @@ import {
 	type OAuthGrant
 } from './marketplaceOAuth.js';
 
+export const SOURCE_TOPIC = 'devharbour-artifact-source';
 export const DEFAULT_TOPIC = 'devharbour-artifact';
 const HOST = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$/;
 const SEGMENT = '[A-Za-z0-9](?:[A-Za-z0-9_.-]{0,98}[A-Za-z0-9_])?';
@@ -196,6 +197,8 @@ export function parseMarketplaceSource(input: Record<string, unknown>): Marketpl
 	}
 	const topic =
 		typeof input.topic === 'string' && input.topic.trim() ? input.topic.trim() : DEFAULT_TOPIC;
+	if (topic === SOURCE_TOPIC)
+		throw new MarketplaceError('The source topic cannot be used to list releases.');
 	if (!TOPIC.test(topic)) {
 		throw new MarketplaceError('Use a topic of lowercase letters, digits and hyphens.');
 	}
@@ -632,9 +635,13 @@ export function createMarketplace(
 			projects.push(...batch);
 			if (batch.length < 100) break;
 		}
-		const listings = (await limited(projects, 6, (value) => listing(value, configured))).filter(
-			(value): value is MarketplaceListing => Boolean(value)
-		);
+		const listings = (
+			await limited(projects, 6, (value) =>
+				value.topics?.includes(SOURCE_TOPIC)
+					? Promise.resolve(undefined)
+					: listing(value, configured)
+			)
+		).filter((value): value is MarketplaceListing => Boolean(value));
 		const result = {
 			families: groupFamilies(listings),
 			scanned: projects.length,
@@ -659,6 +666,7 @@ export function createMarketplace(
 	/** Reuse the publish project or create it in the publish namespace. Retries never duplicate it. */
 	async function ensureProject(input: {
 		existing?: number;
+		source?: boolean;
 		name: string;
 		projectName?: string;
 		slug: string;
@@ -685,6 +693,10 @@ export function createMarketplace(
 		);
 		if (found) {
 			const value = project(found);
+			if (!input.source && found.topics?.includes(SOURCE_TOPIC))
+				throw new MarketplaceError(
+					`${path} is a source repo. Choose another release project path.`
+				);
 			// GitLab keeps old paths of renamed projects as redirects to the new project.
 			if (value.path.toLowerCase() !== path.toLowerCase()) {
 				throw new MarketplaceError(
@@ -692,7 +704,7 @@ export function createMarketplace(
 				);
 			}
 			// An empty project is the result of an earlier attempt whose push failed: reuse it.
-			if (!value.empty) {
+			if (!value.empty || input.source) {
 				throw new MarketplaceError(`${path} already exists. Choose another project path.`);
 			}
 			return { ...value, created: false };
@@ -710,7 +722,8 @@ export function createMarketplace(
 					path: slug,
 					namespace_id: owner.id,
 					visibility: input.visibility,
-					description: input.description
+					description: input.description,
+					...(input.source ? { topics: [SOURCE_TOPIC] } : {})
 				}
 			});
 		const created = await create(name).catch(async (cause) => {
@@ -730,6 +743,20 @@ export function createMarketplace(
 			}
 		});
 		return { ...project(created), empty: true, created: true };
+	}
+
+	/** Resolve a previously allocated source project without silently switching host or path. */
+	async function sourceProject(link: { projectId: number; path: string; host: string }) {
+		const { configured } = await requireSource();
+		if (configured.host !== link.host)
+			throw new MarketplaceError('Reconnect to the original GitLab host before pushing.');
+		const value = await api<GitLabProject>(`/projects/${link.projectId}`);
+		if (value.path_with_namespace !== link.path || !(value.topics ?? []).includes(SOURCE_TOPIC)) {
+			throw new MarketplaceError(
+				'The source project path or topic changed in GitLab. Restore it before pushing.'
+			);
+		}
+		return project(value);
 	}
 
 	/** Read a Page from the exact listed revision, without rendering or executing it. */
@@ -1002,6 +1029,7 @@ export function createMarketplace(
 		checkedRemote,
 		preview,
 		ensureProject,
+		sourceProject,
 		versionFor,
 		listProject,
 		fork,

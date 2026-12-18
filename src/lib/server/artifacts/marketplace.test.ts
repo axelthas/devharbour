@@ -715,3 +715,67 @@ describe('GitLab OAuth sign-in', () => {
 		expect(formBody(revoke.init).get('token')).toBe('access-1');
 	});
 });
+
+it('creates a separate source project with only the source topic', async () => {
+	const path = `${source.publishTo}/flight-board-source`;
+	const { fetcher, calls } = fakeFetch({
+		[`GET /api/v4/namespaces/${encodeURIComponent(source.publishTo)}`]: () => ({ id: 5 }),
+		'POST /api/v4/projects': () => gitlabProject(17, path)
+	});
+	const market = createMarketplace(root, fetcher);
+	await market.configure(source, 'test-token');
+	await expect(
+		market.ensureProject({
+			name: 'Flight Board Source',
+			slug: '',
+			description: 'Source',
+			visibility: 'private',
+			source: true
+		})
+	).resolves.toMatchObject({ id: 17, path });
+	const post = calls.find(({ init }) => init.method === 'POST');
+	expect(JSON.parse(String(post?.init.body))).toMatchObject({
+		path: 'flight-board-source',
+		namespace_id: 5,
+		visibility: 'private',
+		topics: ['devharbour-artifact-source']
+	});
+});
+
+it('does not reuse an unrelated empty project for backup or a source project for release', async () => {
+	const slug = 'flight-board-source';
+	const path = `${source.publishTo}/${slug}`;
+	const { fetcher } = fakeFetch({
+		[`GET /api/v4/projects/${encodeURIComponent(path)}`]: () =>
+			gitlabProject(17, path, { empty_repo: true, topics: ['devharbour-artifact-source'] })
+	});
+	const market = createMarketplace(root, fetcher);
+	await market.configure(source, 'test-token');
+	const input = {
+		name: 'Flight Board Source',
+		slug,
+		description: 'Source',
+		visibility: 'private' as const
+	};
+	await expect(market.ensureProject({ ...input, source: true })).rejects.toThrow('already exists');
+	await expect(market.ensureProject(input)).rejects.toThrow('is a source repo');
+});
+
+it('checks the saved host and project path before reusing a source project', async () => {
+	const path = `${source.publishTo}/flight-board-source`;
+	const { fetcher, calls } = fakeFetch({
+		'GET /api/v4/projects/17': () =>
+			gitlabProject(17, path, { topics: ['devharbour-artifact-source'] })
+	});
+	const market = createMarketplace(root, fetcher);
+	await market.configure(source, 'test-token');
+	const link = { projectId: 17, path, host: source.host };
+	await expect(market.sourceProject({ ...link, host: 'other.example' })).rejects.toThrow(
+		'original GitLab host'
+	);
+	expect(calls).toHaveLength(0);
+	await expect(market.sourceProject({ ...link, path: `${path}-old` })).rejects.toThrow(
+		'path or topic changed'
+	);
+	await expect(market.sourceProject(link)).resolves.toMatchObject({ id: 17, path });
+});

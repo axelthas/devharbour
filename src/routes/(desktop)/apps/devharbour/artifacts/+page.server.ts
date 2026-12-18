@@ -8,6 +8,7 @@ import {
 	appReview,
 	appServiceTargets,
 	appSummary,
+	backupWebApp,
 	createWebApp,
 	deleteWebApp,
 	editWebApp,
@@ -154,6 +155,33 @@ function projectId(form: FormData) {
 }
 
 export const actions: Actions = {
+	backupSource: async ({ request }) => {
+		let id: string | undefined;
+		try {
+			const form = await request.formData();
+			id = field(form, 'id');
+			const kind = field(form, 'kind');
+			const options = {
+				slug: field(form, 'slug'),
+				projectName: String(form.get('projectName') ?? '').trim() || undefined,
+				visibility:
+					form.get('visibility') === 'internal' ? ('internal' as const) : ('private' as const)
+			};
+			if (kind === 'page') await pageLibrary.backup(id, options);
+			else if (kind === 'webapp') await backupWebApp(id, options);
+			else throw new Error('Choose a Page or web app.');
+			return { sourceBackedUp: true };
+		} catch (cause) {
+			return fail(400, {
+				sourceBackupId: id,
+				message:
+					cause instanceof MarketplaceError ||
+					(cause instanceof Error && cause.constructor === Error && !('code' in cause))
+						? cause.message
+						: 'Could not back up the artifact.'
+			});
+		}
+	},
 	describe: async ({ request }) => {
 		try {
 			const form = await request.formData();

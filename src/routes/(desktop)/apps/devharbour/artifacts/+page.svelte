@@ -237,6 +237,34 @@
 		const name = link?.forkOf ? link.path.split('/').at(-1) : 'Original';
 		return `${name ?? card.name}${owner ? ` · ${owner}` : ''} · ${card.status ? STATUS[card.status].text : 'Page'}`;
 	}
+	type BackupCard = Pick<Card, 'id' | 'name' | 'kind' | 'app' | 'page'>;
+	let backupId = $state<string>();
+	let backupDialog = $state<HTMLDialogElement>();
+	const backupCard = $derived.by(() => {
+		const app = data.app;
+		if (app && app.id === backupId)
+			return { id: app.id, kind: 'webapp' as const, name: app.name, app } satisfies BackupCard;
+		return cards.flatMap((card) => card.variants ?? [card]).find((card) => card.id === backupId);
+	});
+
+	/** Review what will leave this install before creating or pushing to a GitLab project. */
+	function askBackup(card: BackupCard) {
+		backupId = card.id;
+		backupDialog?.showModal();
+	}
+
+	function sourceLink(card: BackupCard) {
+		return card.app?.sourceLink ?? card.page?.sourceLink;
+	}
+
+	function sourceState(card: BackupCard) {
+		const link = sourceLink(card);
+		if (card.app?.origin || card.page?.origin || card.app?.source) return 'Installed';
+		const commit = card.app?.draft?.saved ?? card.app?.commit ?? card.page?.commit;
+		if (!link?.pushed) return 'Local only';
+		return commit === link.pushed ? 'Synced' : 'Unpushed changes';
+	}
+
 	const drawer = $derived.by(() =>
 		cards.flatMap((card) => card.variants ?? [card]).find((card) => card.id === drawerId)
 	);
@@ -562,6 +590,12 @@
 							<p class="text-sm {app.description ? '' : 'italic opacity-60'}">
 								{app.description ?? 'No description yet. Publishing needs one.'}
 							</p>
+						</section>
+						<section class="space-y-2" aria-label="Source storage">
+							<h4 class="text-xs font-semibold tracking-wide uppercase opacity-60">
+								Source storage
+							</h4>
+							{@render storage({ id: app.id, kind: 'webapp', name: app.name, app })}
 						</section>
 						<section class="space-y-2" aria-label="Marketplace">
 							<h4 class="text-xs font-semibold tracking-wide uppercase opacity-60">Marketplace</h4>
@@ -998,13 +1032,7 @@
 								>
 									{variant.description ?? 'No description yet.'}
 								</p>
-								<p class="truncate px-3 pt-2 pb-3 text-xs opacity-70">
-									{variant.app?.marketplace?.path ??
-										variant.app?.origin?.path ??
-										variant.page?.marketplace?.path ??
-										variant.page?.origin?.path ??
-										'Only on this install'}
-								</p>
+								{@render storage(variant)}
 								<div
 									class="mt-auto flex items-center gap-2 border-t border-[#d8dee9] px-2 py-2 dark:border-[#434c5e]"
 								>
@@ -1179,6 +1207,10 @@
 						<p class="text-sm {drawer.description ? '' : 'italic opacity-60'}">
 							{drawer.description ?? 'Add a description before publishing.'}
 						</p>
+					</section>
+					<section class="space-y-2 border-b border-[#d8dee9] p-4 dark:border-[#434c5e]">
+						<h4 class="text-xs font-semibold tracking-wide uppercase opacity-60">Source storage</h4>
+						{@render storage(drawer)}
 					</section>
 					<section class="space-y-2 border-b border-[#d8dee9] p-4 dark:border-[#434c5e]">
 						<h4 class="text-xs font-semibold tracking-wide uppercase opacity-60">Marketplace</h4>
@@ -1545,3 +1577,83 @@
 </dialog>
 
 <!-- eslint-enable svelte/no-navigation-without-resolve -->
+
+{#snippet storage(card: BackupCard)}
+	{@const state = sourceState(card)}
+	{@const link = sourceLink(card)}
+	<div class="flex min-w-0 items-center gap-2 px-3 py-2 text-xs">
+		<span
+			class="shrink-0 font-medium {state === 'Local only' || state === 'Unpushed changes'
+				? 'text-[#8b5b10] dark:text-[#ebcb8b]'
+				: 'opacity-80'}">{state}</span
+		>
+		{#if link}<a
+				class="min-w-0 flex-1 truncate underline opacity-80"
+				href={`https://${link.host}/${link.path}`}
+				target="_blank"
+				rel="noreferrer"
+				title={link.path}>{link.path}</a
+			>{/if}
+		{#if state !== 'Installed' && state !== 'Synced'}
+			<button type="button" class="{btn} ml-auto shrink-0" onclick={() => askBackup(card)}
+				>{link ? 'Push to GitLab' : 'Back up'}</button
+			>
+		{/if}
+	</div>
+{/snippet}
+
+<dialog
+	bind:this={backupDialog}
+	aria-labelledby="artifact-source-title"
+	class="m-auto w-[min(30rem,calc(100vw-2rem))] rounded-xl border border-[#d8dee9] bg-[#eceff4] p-0 text-[#2e3440] shadow-2xl backdrop:bg-[#2e3440]/40 dark:border-[#434c5e] dark:bg-[#2e3440] dark:text-[#d8dee9]"
+>
+	{@render dialogHeader('artifact-source-title', 'Back up to GitLab')}
+	{#if backupCard}
+		{#if data.market.source && data.market.hasToken}
+			<form
+				method="POST"
+				action="?/backupSource"
+				use:enhance={closing(() => backupDialog)}
+				class="space-y-4 p-4"
+			>
+				<input type="hidden" name="id" value={backupCard.id} />
+				<input type="hidden" name="kind" value={backupCard.kind} />
+				<p class="text-sm">
+					Push the saved history of <strong>{backupCard.name}</strong>. This does not list the
+					artifact in the Marketplace. Runtime bindings, stored credentials and unsaved edits are
+					not sent. Review your Git history for committed secrets before pushing.
+				</p>
+				{#if sourceLink(backupCard)}
+					<input type="hidden" name="slug" value="" />
+					<p class="text-sm break-all">
+						Destination: <code>{sourceLink(backupCard)?.path}:main</code>
+					</p>
+				{:else}
+					{#key backupCard.id}<MarketplaceProjectFields
+							title={`${backupCard.name} Source`}
+							namespace={data.market.source.publishTo}
+						/>{/key}
+					<label class={label}
+						>Source visibility<select name="visibility" class={input}
+							><option value="private">Only members I add</option><option value="internal"
+								>Eligible users on this GitLab instance</option
+							></select
+						></label
+					>
+				{/if}
+				<p class="text-xs opacity-80">Source topic: <code>devharbour-artifact-source</code></p>
+				{#if form?.sourceBackupId === backupCard.id}<p role="alert" class="text-sm text-[#bf616a]">
+						{form.message}
+					</p>{/if}
+				<button class={primary} disabled={pending}
+					>{pending ? 'Pushing…' : 'Push saved history'}</button
+				>
+			</form>
+		{:else}
+			<p class="p-4 text-sm">
+				Your work is still on this install. Close this dialog and connect to GitLab in Marketplace
+				before backing up.
+			</p>
+		{/if}
+	{/if}
+</dialog>
