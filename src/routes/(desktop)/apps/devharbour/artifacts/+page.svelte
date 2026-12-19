@@ -269,7 +269,8 @@
 			card.app?.marketplace ?? card.app?.origin ?? card.page?.marketplace ?? card.page?.origin;
 		const owner = link?.path.split('/').slice(-2, -1)[0];
 		const name = link?.forkOf ? link.path.split('/').at(-1) : 'Original';
-		return `${name ?? card.name}${owner ? ` · ${owner}` : ''} · ${card.status ? STATUS[card.status].text : 'Page'}`;
+		const tag = card.app?.installedRelease?.tag ?? card.page?.installedRelease?.tag;
+		return `${name ?? card.name}${tag ? ` ${tag}` : ''}${owner ? ` · ${owner}` : ''} · ${card.status ? STATUS[card.status].text : 'Page'}`;
 	}
 	type BackupCard = Pick<Card, 'id' | 'name' | 'kind' | 'app' | 'page'>;
 	let backupId = $state<string>();

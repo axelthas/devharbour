@@ -23,6 +23,8 @@ export interface MarketplaceListingView {
 	updated: string;
 	forkOf?: number;
 	needs: MarketplaceNeedView[];
+	/** Every verified version, newest first. Older caches do not have it. */
+	versions?: { tag: string; commit: string; updated: string }[];
 }
 
 export interface MarketplaceFamilyView {
