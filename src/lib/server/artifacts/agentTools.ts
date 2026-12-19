@@ -146,7 +146,15 @@ const artifactTools: ToolDefinition[] = [
 			type: 'object',
 			additionalProperties: false,
 			required: ['id'],
-			properties: { id: clientId }
+			properties: {
+				id: clientId,
+				goal: {
+					type: 'string',
+					minLength: 1,
+					maxLength: 200,
+					description: 'Optional overall goal shown in the artifact activity view.'
+				}
+			}
 		}
 	},
 	{
@@ -193,7 +201,7 @@ function argumentsOf(name: string, raw: unknown) {
 						: name === 'artifact_status'
 							? ['id']
 							: name === 'artifact_edit'
-								? ['id']
+								? ['id', 'goal']
 								: name === 'artifact_update'
 									? ['id', 'html', 'commit_message']
 									: name === 'artifact_set_preview'
@@ -226,7 +234,7 @@ async function verifySession(value: unknown) {
  * Start the draft of one web app and give the Agent access to only that draft.
  * The runner labels are checked again so no other container is granted without a review.
  */
-async function openDraftAccess(id: string) {
+async function openDraftAccess(id: string, goal?: string) {
 	await editWebApp(id);
 	const draft = (await findWebApp(id))?.draft;
 	if (!draft?.active || !draft.container) throw new Error('The draft did not start.');
@@ -257,6 +265,8 @@ async function openDraftAccess(id: string) {
 		(grant) => grant.containerId === target.containerId
 	);
 	const grant = existing ?? createGrant(target, 240);
+	grant.artifactId = id;
+	if (goal !== undefined) grant.artifactGoal = goal;
 	return {
 		target_id: grant.id,
 		workdir: target.workdir ?? '/app',
@@ -332,10 +342,13 @@ async function artifactCall(name: string, input: unknown): Promise<Record<string
 	}
 	if (name === 'artifact_edit') {
 		if (!app) throw new Error('Web app not found.');
+		const goal = args.goal;
+		if (goal !== undefined && (typeof goal !== 'string' || !goal.trim() || goal.length > 200))
+			throw new Error('Provide an overall goal of 1 to 200 characters.');
 		return {
 			id,
 			path: `/apps/devharbour/artifacts?app=${id}&draft=1`,
-			...(await openDraftAccess(id))
+			...(await openDraftAccess(id, typeof goal === 'string' ? goal.trim() : undefined))
 		};
 	}
 	if (name === 'artifact_set_preview') {

@@ -6,6 +6,7 @@
 	import { page } from '$app/state';
 	import { fade, fly } from 'svelte/transition';
 	import BrainAccessDialog from '$lib/components/BrainAccessDialog.svelte';
+	import BrainActivity from '$lib/components/BrainActivity.svelte';
 	import ArtifactThumb from '$lib/components/artifacts/ArtifactThumb.svelte';
 	import Marketplace from '$lib/components/artifacts/Marketplace.svelte';
 	import MarketplaceProjectFields from '$lib/components/artifacts/MarketplaceProjectFields.svelte';
@@ -46,6 +47,8 @@
 	const access = useBrainAccess();
 	let grantOpen = $state(false);
 	let panelOpen = $state(false);
+	let activityChoice = $state<boolean | null>(null);
+	const activityOpen = $derived(activityChoice ?? page.url.searchParams.get('activity') === '1');
 	let networksOpen = $state(false);
 	let selectedVariants = $state<Record<string, string>>({});
 	let drawerId = $state<string | null>(null);
@@ -101,6 +104,14 @@
 		const text = `Create a 1280×800 PNG card image for the DevHarbour ${card.kind === 'page' ? 'Page' : 'web app'} "${card.name}" (artifact id ${card.id}).${card.description ? ` It is for: ${card.description}` : ''} Keep it under 700 KB and set it with artifact_set_preview.`;
 		await navigator.clipboard.writeText(text).catch(() => {});
 		imageMessage = 'Image request copied. Paste it to Brimi in the Agent.';
+	}
+	/** Artifact runners have stable names based on their exact library ID. */
+	function runnerName(id: string) {
+		return `devharbour-app-${id.slice(0, 20)}-draft`;
+	}
+	/** A live grant is access, not necessarily a running command. */
+	function artifactGrant(id: string) {
+		return access?.status?.grants.find((grant) => grant.artifactId === id);
 	}
 	let filter = $state<'all' | 'webapp' | 'page'>('all');
 	let query = $state('');
@@ -451,6 +462,16 @@
 					panelOpen = false;
 				}}><Network size={16} /></button
 			>
+			{#if access}
+				<button
+					type="button"
+					class={iconBtn}
+					aria-label="Artifact agent activity"
+					title="Artifact agent activity"
+					aria-pressed={activityOpen}
+					onclick={() => (activityChoice = !activityOpen)}><Bot size={16} /></button
+				>
+			{/if}
 			<button
 				type="button"
 				class={iconBtn}
@@ -476,39 +497,58 @@
 				grant={access.grantFor(app.draft.id)}
 				onClose={() => (grantOpen = false)}
 			/>{/if}
-		<div class="relative flex min-h-0 flex-1 flex-col">
-			{#if draft ? app.draft?.active : app.started}
-				<iframe
-					bind:this={appFrame}
-					class="min-h-0 w-full flex-1 border-0 bg-white"
-					title={draft ? `Draft: ${app.name}` : app.name}
-					src={`${resolve('/api/artifacts/[id]/frame', { id: app.id })}${draft ? '?draft=1' : ''}`}
-				></iframe>
-			{:else}
-				<div class="grid flex-1 place-content-center justify-items-center gap-3 p-8 text-center">
-					<span
-						class="grid size-12 place-items-center rounded-xl bg-[#e5e9f0] dark:bg-[#3b4252]"
-						aria-hidden="true"><Globe size={22} /></span
-					>
-					<p class="font-medium">{draft ? 'Draft paused' : 'Web app stopped'}</p>
-					<p class="max-w-sm text-sm opacity-70">
-						{draft
-							? 'Start a separate draft to edit the app. The published version does not change.'
-							: 'Start builds the selected revision offline and opens it on its own origin.'}
-					</p>
-					<form
-						method="POST"
-						action={draft ? `?/edit&app=${app.id}&draft=1` : `?/start&app=${app.id}`}
-						use:enhance={submit}
-					>
-						<input type="hidden" name="id" value={app.id} />
-						<button class={primary} disabled={pending}
-							><Play size={14} />
-							{pending ? 'Working…' : draft ? 'Start draft' : 'Start'}</button
-						>
-					</form>
-				</div>
+		<div class="relative flex min-h-0 flex-1 flex-row">
+			{#if activityOpen && access}
+				<aside
+					aria-label="Artifact agent activity"
+					class="w-96 max-w-[45%] shrink-0 overflow-auto border-r border-[#d8dee9] bg-[#eceff4] p-3 dark:border-[#434c5e] dark:bg-[#2e3440]"
+				>
+					<h3 class="mb-3 text-sm font-semibold">Agent activity</h3>
+					{#if access.error}<p role="alert" class="mb-3 text-xs text-[#bf616a]">
+							{access.error}
+						</p>{/if}
+					<BrainActivity
+						{access}
+						containerName={runnerName(app.id)}
+						onOpenTerminal={(id) => access.reveal(id)}
+						compact
+					/>
+				</aside>
 			{/if}
+			<div class="relative flex min-h-0 min-w-0 flex-1 flex-col">
+				{#if draft ? app.draft?.active : app.started}
+					<iframe
+						bind:this={appFrame}
+						class="min-h-0 w-full flex-1 border-0 bg-white"
+						title={draft ? `Draft: ${app.name}` : app.name}
+						src={`${resolve('/api/artifacts/[id]/frame', { id: app.id })}${draft ? '?draft=1' : ''}`}
+					></iframe>
+				{:else}
+					<div class="grid flex-1 place-content-center justify-items-center gap-3 p-8 text-center">
+						<span
+							class="grid size-12 place-items-center rounded-xl bg-[#e5e9f0] dark:bg-[#3b4252]"
+							aria-hidden="true"><Globe size={22} /></span
+						>
+						<p class="font-medium">{draft ? 'Draft paused' : 'Web app stopped'}</p>
+						<p class="max-w-sm text-sm opacity-70">
+							{draft
+								? 'Start a separate draft to edit the app. The published version does not change.'
+								: 'Start builds the selected revision offline and opens it on its own origin.'}
+						</p>
+						<form
+							method="POST"
+							action={draft ? `?/edit&app=${app.id}&draft=1` : `?/start&app=${app.id}`}
+							use:enhance={submit}
+						>
+							<input type="hidden" name="id" value={app.id} />
+							<button class={primary} disabled={pending}
+								><Play size={14} />
+								{pending ? 'Working…' : draft ? 'Start draft' : 'Start'}</button
+							>
+						</form>
+					</div>
+				{/if}
+			</div>
 			{#if networksOpen && 'networks' in data && data.networks}
 				<NetworksPanel
 					appId={app.id}
@@ -957,6 +997,17 @@
 								>
 									{variant.description ?? 'No description yet.'}
 								</p>
+								{#if variant.kind === 'webapp' && artifactGrant(variant.id)}
+									{@const grant = artifactGrant(variant.id)!}
+									<a
+										class="mx-3 mt-2 flex items-center gap-2 rounded-md bg-[#ebcb8b]/20 px-2 py-1.5 text-xs hover:bg-[#ebcb8b]/30"
+										href={`${library}?app=${variant.id}&draft=1&activity=1`}
+									>
+										<Bot size={14} />{grant.runningExecutions
+											? `Agent running · ${grant.runningExecutions} command${grant.runningExecutions === 1 ? '' : 's'}`
+											: 'Agent access active · no command running'}
+									</a>
+								{/if}
 								{@render storage(variant)}
 								<div
 									class="mt-auto flex items-center gap-2 border-t border-[#d8dee9] px-2 py-2 dark:border-[#434c5e]"

@@ -76,7 +76,12 @@ describe.skipIf(!image)('seamless artifact editing', () => {
 			wait_seconds: 20
 		});
 		expect(run).toMatchObject({ status: 'exited', exit_code: 0 });
-		const again = await call('artifact_edit', { id: app.id });
+		const again = await call('artifact_edit', { id: app.id, goal: 'Improve the test app' });
+		const { brainStatus } = await import('../brain/access');
+		expect(brainStatus().grants.find((grant) => grant.id === again.target_id)).toMatchObject({
+			artifactId: app.id,
+			artifactGoal: 'Improve the test app'
+		});
 		expect(again.target_id).toBe(app.target_id);
 		const saved = await call('artifact_save', { id: app.id, target_id: app.target_id });
 		expect(saved.commit).toMatch(/^[a-f0-9]{40}$/);

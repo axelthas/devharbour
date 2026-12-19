@@ -75,6 +75,10 @@ export interface BrainGrantView extends BrainTargetPreview {
 	allowScreenshot?: boolean;
 	/** Requires `allowScreenshot`. */
 	allowInput?: boolean;
+	/** Artifact ID verified when this grant was opened for an artifact runner. */
+	artifactId?: string;
+	/** Overall artifact goal reported by the client, when supplied. */
+	artifactGoal?: string;
 	/** The broader task Brain last supplied for this grant. */
 	intent?: string;
 	/** Brain's pending request for more time; a dismissed request is not shown */
