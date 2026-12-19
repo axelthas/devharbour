@@ -3,8 +3,7 @@ import { execFile } from 'node:child_process';
 import {
 	artifactVersion,
 	backupSource,
-	ORIGIN_CHANGED,
-	originSource,
+	webAppOriginLink,
 	type BackupOptions,
 	type SourceLink
 } from './sourceBackup.js';
@@ -695,23 +694,26 @@ async function requireEditableApp(app: WebApp) {
 	await requireEditable(app, 'webapp');
 }
 
-/**
- * Link an owned install to its origin project before the first push.
- * The install continues the origin history, so the push must be a fast-forward.
- */
+/** Read the Marketplace version recorded when this app was installed. */
+function installedMarketplaceTag(app: Pick<WebApp, 'origin' | 'source' | 'versions'>) {
+	return app.origin && !app.versions?.length
+		? /^refs\/tags\/(v[1-9][0-9]{0,8})$/.exec(app.source?.ref ?? '')?.[1]
+		: undefined;
+}
+
+/** Link an owned install to its origin project before the first push. */
 async function connectOrigin(app: WebApp): Promise<WebApp> {
 	if (app.sourceLink || !app.origin) return app;
-	await requireEditableApp(app);
-	const path = pathOf(app.id);
-	const { link, head } = await originSource(app.origin, join(path, 'repo.git'));
-	const commit = app.draft?.saved ?? app.commit;
-	try {
-		await git(path, '--git-dir=repo.git', 'merge-base', '--is-ancestor', head, commit);
-	} catch {
-		throw new Error(ORIGIN_CHANGED);
-	}
-	const linked = { ...app, sourceLink: link };
-	await state(path, 'webapp.json', linked);
+	const tag = installedMarketplaceTag(app);
+	const sourceLink = await webAppOriginLink({
+		origin: app.origin,
+		repo: join(pathOf(app.id), 'repo.git'),
+		id: app.id,
+		commit: app.draft?.saved ?? app.commit,
+		installed: tag ? { tag, commit: app.commit } : undefined
+	});
+	const linked = { ...app, sourceLink };
+	await state(pathOf(app.id), 'webapp.json', linked);
 	return linked;
 }
 
@@ -1271,7 +1273,7 @@ export async function webAppVersion(id: string, tag?: string) {
 			throw new Error('Commit the working copy before saving or publishing a version.');
 		if (found.draft && !snapshot)
 			throw new Error('Open the working preview to confirm there are no uncommitted changes.');
-		const app = await connectOrigin(found);
+		const app = found;
 		const description = artifactDescription(app.description) ?? '';
 		if (tag && description.length < 20)
 			throw new Error('Describe what the app is for in at least 20 characters.');
@@ -1396,6 +1398,7 @@ export function appSummary({
 	return {
 		description,
 		origin,
+		installedTag: installedMarketplaceTag({ origin, source, versions }),
 		marketplace: published,
 		sourceLink,
 		networks: networks ?? [],

@@ -75,7 +75,11 @@ async function transfer(repo: string, auth: Record<string, string>, args: string
  * Link an owned install to its origin project and fetch the origin branch.
  * The caller must check that its local history continues from the returned head.
  */
-export async function originSource(origin: ArtifactOrigin, repo: string) {
+export async function originSource(
+	origin: ArtifactOrigin,
+	repo: string,
+	installed?: { tag: string; commit: string }
+) {
 	const { source, hasToken } = await marketplace.status();
 	if (!source || !hasToken)
 		throw new MarketplaceError('Connect GitLab in Artifacts before backing up.');
@@ -89,29 +93,82 @@ export async function originSource(origin: ArtifactOrigin, repo: string) {
 	const branch = artifactBranch(project.defaultBranch);
 	const remote = await marketplace.checkedRemote(project.httpUrl, project.path);
 	const auth = await marketplace.gitEnv(remote);
+	const release =
+		installed && (await marketplace.isPublishedVersion(project, installed.tag, installed.commit))
+			? installed
+			: undefined;
 	// A web app install is a shallow clone. Fetch its full history for the ancestry check.
 	const shallow =
 		(await transfer(repo, {}, ['rev-parse', '--is-shallow-repository'])).stdout.trim() === 'true';
 	try {
+		// A shallow tag install needs the full tag history, even when it is not on main.
+		if (shallow && release) {
+			await transfer(repo, auth, [
+				'fetch',
+				'--no-tags',
+				'--unshallow',
+				'--',
+				remote,
+				`refs/tags/${release.tag}`
+			]);
+			const fetched = (
+				await transfer(repo, {}, ['rev-parse', 'FETCH_HEAD^{commit}'])
+			).stdout.trim();
+			if (fetched !== release.commit)
+				throw new MarketplaceError('The installed tag changed. Rescan Marketplace.');
+		}
 		await transfer(repo, auth, [
 			'fetch',
 			'--no-tags',
-			...(shallow ? ['--unshallow'] : []),
+			...(shallow && !release ? ['--unshallow'] : []),
 			'--',
 			remote,
 			`refs/heads/${branch}`
 		]);
-	} catch {
+	} catch (cause) {
+		if (cause instanceof MarketplaceError) throw cause;
 		throw new MarketplaceError(`Could not read ${project.path}. Check your GitLab access.`);
 	}
 	const head = (await transfer(repo, {}, ['rev-parse', 'FETCH_HEAD^{commit}'])).stdout.trim();
 	const link: SourceLink = { projectId: project.id, path: project.path, host: source.host, branch };
-	return { link, head };
+	return { link, head, release };
 }
 
 /** The message for an origin that changed after the install. */
 export const ORIGIN_CHANGED =
 	'The source project changed after this install. Install its latest version or fork it.';
+
+/** Check ancestry without treating unrelated Git errors as divergence. */
+async function descendsFrom(repo: string, commit: string, parent: string) {
+	if (!/^[a-f0-9]{40}$/.test(commit) || !/^[a-f0-9]{40}$/.test(parent))
+		throw new MarketplaceError('Could not verify the working commit.');
+	try {
+		await transfer(repo, {}, ['merge-base', '--is-ancestor', parent, commit]);
+		return true;
+	} catch (cause) {
+		if ((cause as { code?: unknown })?.code === 1) return false;
+		throw new MarketplaceError('Could not verify the Git history.');
+	}
+}
+
+/** Reuse the default branch when possible. Otherwise continue the verified release in its repo. */
+export async function webAppOriginLink(input: {
+	origin: ArtifactOrigin;
+	repo: string;
+	id: string;
+	commit: string;
+	installed?: { tag: string; commit: string };
+}): Promise<SourceLink> {
+	const { link, head, release } = await originSource(input.origin, input.repo, input.installed);
+	if (!(await descendsFrom(input.repo, input.commit, head))) {
+		if (!release || !(await descendsFrom(input.repo, input.commit, release.commit)))
+			throw new MarketplaceError(ORIGIN_CHANGED);
+		if (!/^[a-f0-9]{64}$/.test(input.id)) throw new MarketplaceError('Invalid artifact ID.');
+		link.branch = `devharbour/install-${input.id}`;
+	}
+	if (release) link.versions = { [release.tag]: { commit: release.commit, published: true } };
+	return link;
+}
 
 /** Persist the project identity before pushing so a failed push can safely reuse that project. */
 export async function backupSource(input: {

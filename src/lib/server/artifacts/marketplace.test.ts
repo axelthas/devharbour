@@ -909,3 +909,35 @@ describe('Marketplace forks', () => {
 		expect(calls.every(({ init }) => init.method === 'GET')).toBe(true);
 	});
 });
+
+it('verifies the exact published version and rejects a moved tag or an inherited fork marker', async () => {
+	const commit = 'a'.repeat(40);
+	const remote = gitlabProject(17, `${source.publishTo}/flight-board`);
+	const { fetcher } = fakeFetch({
+		'GET /api/v4/projects/17/repository/tags/v2': () => ({ commit: { id: commit } }),
+		'GET /api/v4/projects/17/repository/tags/marketplace%2Fv2': () => ({
+			commit: { id: commit },
+			message: 'DevHarbour project 17'
+		}),
+		'GET /api/v4/projects/18/repository/tags/v2': () => ({ commit: { id: commit } }),
+		'GET /api/v4/projects/18/repository/tags/marketplace%2Fv2': () => ({
+			commit: { id: commit },
+			message: 'DevHarbour project 17'
+		})
+	});
+	const market = createMarketplace(root, fetcher);
+	await market.configure(source, 'glpat-secret');
+	const project = {
+		id: remote.id,
+		name: remote.name,
+		path: remote.path_with_namespace,
+		webUrl: remote.web_url,
+		httpUrl: remote.http_url_to_repo,
+		empty: false
+	};
+	await expect(market.isPublishedVersion(project, 'v2', commit)).resolves.toBe(true);
+	await expect(market.isPublishedVersion(project, 'v2', 'b'.repeat(40))).resolves.toBe(false);
+	await expect(
+		market.isPublishedVersion({ ...project, id: 18, forkOf: 17 }, 'v2', commit)
+	).resolves.toBe(false);
+});

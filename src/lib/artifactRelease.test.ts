@@ -48,6 +48,17 @@ describe('artifact workflow stage', () => {
 		});
 	});
 
+	it('distinguishes an installed release from a connected working copy', () => {
+		const installed = { tag: 'v2', commit: 'one' };
+		const input = { ...base, versions: undefined, connected: false, installed };
+		expect(artifactWorkflow(input)).toMatchObject({
+			stage: 'marketplace',
+			title: 'Installed from v2',
+			next: 'Connect to GitLab before pushing changes.'
+		});
+		expect(artifactWorkflow({ ...input, commit: 'two' })).toMatchObject({ stage: 'commits' });
+	});
+
 	it('describes a local commit without falsely claiming it is backed up', () => {
 		expect(artifactWorkflow({ ...base, versions: undefined, connected: false })).toMatchObject({
 			stage: 'commits',

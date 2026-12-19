@@ -14,6 +14,7 @@ export interface WorkflowInput {
 	versions?: Record<string, ReleaseVersion>;
 	editable: boolean;
 	connected: boolean;
+	installed?: { tag: string; commit: string };
 }
 
 export interface WorkflowStatus {
@@ -45,6 +46,14 @@ export function artifactWorkflow(input: WorkflowInput): WorkflowStatus {
 	const current = Object.entries(input.versions ?? {})
 		.filter(([, version]) => (version.workingCommit ?? version.commit) === input.commit)
 		.sort(([a], [b]) => Number(b.slice(1)) - Number(a.slice(1)))[0];
+	if (!current && input.installed?.commit === input.commit)
+		return {
+			stage: 'marketplace',
+			title: `Installed from ${input.installed.tag}`,
+			next: input.editable
+				? 'Connect to GitLab before pushing changes.'
+				: 'Fork this artifact to make and release changes.'
+		};
 	if (!current)
 		return {
 			stage: 'commits',
