@@ -777,6 +777,7 @@
 	</section>
 {:else if data.detail}
 	{@const detail = data.detail}
+	{@const workingPage = page.url.searchParams.get('working') === '1' && detail.work}
 	<section class="flex h-full min-h-0 flex-col" aria-label="Page preview">
 		<header
 			class="flex h-12 shrink-0 items-center gap-2 border-b border-[#d8dee9] px-2 dark:border-[#434c5e]"
@@ -789,6 +790,20 @@
 					value={detail.updated}
 				/></span
 			>
+			{#if detail.workingUpdated}
+				<nav class={segments} aria-label="Page revision">
+					<a
+						class={segment}
+						aria-current={!workingPage ? 'page' : undefined}
+						href={`${library}${queryFor(detail.id)}`}>Committed</a
+					>
+					<a
+						class={segment}
+						aria-current={workingPage ? 'page' : undefined}
+						href={`${library}${queryFor(detail.id)}&working=1`}>Working copy</a
+					>
+				</nav>
+			{/if}
 			{#if detail.session}<a
 					class={btn}
 					href={`${resolve('/apps/devharbour/agent')}?${new URLSearchParams({ session: detail.session })}`}
@@ -856,13 +871,36 @@
 				{imageMessage ||
 					'Press the camera button, then share this tab. DevHarbour saves the visible Page as the card image.'}
 			</p>{/if}
+		{#if workingPage}
+			<div
+				class="flex flex-wrap items-center gap-2 border-b border-[#ebcb8b]/50 bg-[#ebcb8b]/15 px-4 py-2 text-sm"
+			>
+				<span class="min-w-0 flex-1 break-words"
+					>Uncommitted · <code>index.html</code> · {workingPage.message}</span
+				>
+				<button class={btn} type="button" onclick={() => void invalidateAll()}>Refresh</button>
+				<form
+					method="POST"
+					action={`?/commitPage&${new URLSearchParams({ page: detail.id, working: '1' })}`}
+					use:enhance={submit}
+				>
+					<input type="hidden" name="id" value={detail.id} />
+					<input type="hidden" name="revision" value={workingPage.revision} />
+					<button class={primary} disabled={pending}>Commit changes</button>
+				</form>
+			</div>
+		{:else if detail.workingUpdated}
+			<p class="border-b border-[#ebcb8b]/50 bg-[#ebcb8b]/15 px-4 py-2 text-sm">
+				Uncommitted changes are available. Select Working copy to review them.
+			</p>
+		{/if}
 		<iframe
 			bind:this={pageFrame}
 			class="min-h-0 w-full flex-1 border-0 bg-white"
 			title={detail.name}
 			sandbox="allow-scripts"
 			referrerpolicy="no-referrer"
-			srcdoc={withArtifactCsp(detail.html)}
+			srcdoc={withArtifactCsp(workingPage ? workingPage.html : detail.html)}
 		></iframe>
 	</section>
 {:else}
@@ -1006,6 +1044,14 @@
 										<Bot size={14} />{grant.runningExecutions
 											? `Agent running · ${grant.runningExecutions} command${grant.runningExecutions === 1 ? '' : 's'}`
 											: 'Agent access active · no command running'}
+									</a>
+								{/if}
+								{#if variant.page?.workingUpdated}
+									<a
+										class="mx-3 mt-2 flex items-center gap-2 rounded-md bg-[#ebcb8b]/20 px-2 py-1.5 text-xs hover:bg-[#ebcb8b]/30"
+										href={`${variant.href}&working=1`}
+									>
+										<Pencil size={14} /> Review uncommitted Page changes
 									</a>
 								{/if}
 								{@render storage(variant)}

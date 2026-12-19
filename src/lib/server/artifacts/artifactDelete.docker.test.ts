@@ -30,7 +30,8 @@ describe.skipIf(!image)('artifact deletion and timestamps', () => {
 		const { pageLibrary } = await import('./pages');
 		const page = await pageLibrary.create('Delete me', '<p>one</p>');
 		await new Promise((done) => setTimeout(done, 1100));
-		await pageLibrary.update(page.id, '<p>two</p>');
+		const { revision } = await pageLibrary.stage(page.id, '<p>two</p>');
+		await pageLibrary.commitWorking(page.id, revision);
 		const listed = (await pageLibrary.list()).find((item) => item.id === page.id);
 		expect(listed?.created).toMatch(/^\d{4}-\d\d-\d\dT/);
 		expect(Date.parse(listed!.updated)).toBeGreaterThan(Date.parse(listed!.created));

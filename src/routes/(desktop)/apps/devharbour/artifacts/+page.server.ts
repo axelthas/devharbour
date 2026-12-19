@@ -52,7 +52,12 @@ export const load: PageServerLoad = async ({ url, setHeaders }) => {
 		const entry = (await pageLibrary.list()).find((page) => page.id === pageId);
 		if (!entry) error(404, 'Page not found.');
 		return {
-			detail: { ...entry, ...preview },
+			detail: {
+				...entry,
+				...preview,
+				work:
+					url.searchParams.get('working') === '1' ? await pageLibrary.working(pageId) : undefined
+			},
 			pages: [],
 			apps: [],
 			app: null,
@@ -155,6 +160,17 @@ function projectId(form: FormData) {
 }
 
 export const actions: Actions = {
+	commitPage: async ({ request, url }) => {
+		let id: string;
+		try {
+			const form = await request.formData();
+			id = field(form, 'id');
+			await pageLibrary.commitWorking(id, field(form, 'revision'));
+		} catch (cause) {
+			return failure(cause, 'Could not commit the Page working copy.');
+		}
+		redirect(303, `${url.pathname}?page=${id}`);
+	},
 	backupSource: async ({ request }) => {
 		let id: string | undefined;
 		try {

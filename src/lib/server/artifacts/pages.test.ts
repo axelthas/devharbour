@@ -78,14 +78,57 @@ it('records the agent-provided subject and body in Page history', async () => {
 		const library = createPageLibrary(path, join(path, 'sessions'));
 		const page = await library.create('Message test', '<p>Before</p>');
 		const message = 'Explain the change\n\nPreserve the reasoning in Git.';
-		const { commit } = await library.update(page.id, '<p>After</p>', message);
+		const { revision } = await library.stage(page.id, '<p>After</p>', message);
+		const { commit } = await library.commitWorking(page.id, revision);
 		expect(
 			execFileSync('git', ['-C', join(path, page.id), 'show', '-s', '--format=%B', commit], {
 				encoding: 'utf8'
 			}).trim()
 		).toBe(message);
-		await expect(library.update(page.id, '<p>No</p>', '\x00')).rejects.toThrow('commit message');
+		await expect(library.stage(page.id, '<p>No</p>', '\x00')).rejects.toThrow('commit message');
 	} finally {
 		await rm(path, { recursive: true, force: true });
 	}
+});
+
+it('retains edits across restart and commits only the reviewed working revision', async () => {
+	const scratch = randomUUID();
+	const file = await writePage(scratch, 'map', '<p>Original</p>');
+	const pages = createPageLibrary(library, sessions);
+	await pages.discover();
+	const [page] = await pages.list();
+	const stale = await pages.stage(page.id, '<p>First</p>');
+	const latest = await pages.stage(page.id, '<p>Second</p>');
+	const reopened = createPageLibrary(library, sessions);
+	expect((await reopened.list())[0]).toMatchObject({
+		commit: page.commit,
+		workingUpdated: expect.any(String)
+	});
+	expect(await reopened.preview(page.id)).toMatchObject({
+		selected: page.commit,
+		html: '<p>Original</p>'
+	});
+	expect(await reopened.working(page.id)).toMatchObject({
+		revision: latest.revision,
+		html: '<p>Second</p>'
+	});
+	await expect(reopened.commitWorking(page.id, stale.revision)).rejects.toThrow('Review it again');
+	await expect(reopened.version(page.id)).rejects.toThrow('Commit the working copy');
+	await reopened.commitWorking(page.id, latest.revision);
+	await writeFile(file, '<p>Stale scratch edit</p>');
+	await reopened.discover();
+	expect(await reopened.preview(page.id)).toMatchObject({ html: '<p>Second</p>' });
+	expect(await reopened.working(page.id)).toBeUndefined();
+	expect(await reopened.preview(page.id, page.commit)).toMatchObject({ html: '<p>Original</p>' });
+});
+
+it('does not stage edits on installed Pages without an editable source', async () => {
+	const pages = createPageLibrary(library, sessions);
+	const page = await pages.install('Imported', '<p>Original</p>', undefined, {
+		projectId: 1,
+		path: 'another-team/page',
+		webUrl: 'https://gitlab.example/another-team/page'
+	});
+	await expect(pages.stage(page.id, '<p>New</p>')).rejects.toThrow('Fork it to edit');
+	expect(await pages.working(page.id)).toBeUndefined();
 });

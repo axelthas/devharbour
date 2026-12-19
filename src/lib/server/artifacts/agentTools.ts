@@ -89,7 +89,7 @@ const artifactTools: ToolDefinition[] = [
 		name: 'artifact_update',
 		title: 'Update a Page',
 		description:
-			'Commit self-contained HTML to an existing Page. Use commit_message to explain what changed and why.',
+			'Stage replacement HTML in a Page working copy without committing. The operator reviews and commits it. Use commit_message to suggest a commit message.',
 		inputSchema: {
 			type: 'object',
 			additionalProperties: false,
@@ -320,8 +320,8 @@ async function artifactCall(name: string, input: unknown): Promise<Record<string
 		const { html } = args;
 		if (typeof html !== 'string' || Buffer.byteLength(html) > MAX_PAGE_TOOL)
 			throw new Error('Provide self-contained HTML of at most 48,000 bytes.');
-		const updated = await pageLibrary.update(id, html, args.commit_message);
-		return { ...updated, path: `/apps/devharbour/artifacts?page=${id}` };
+		const updated = await pageLibrary.stage(id, html, args.commit_message);
+		return { ...updated, path: `/apps/devharbour/artifacts?page=${id}&working=1` };
 	}
 	const app = await findWebApp(id);
 	if (
