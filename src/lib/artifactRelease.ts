@@ -86,3 +86,26 @@ export function artifactWorkflow(input: WorkflowInput): WorkflowStatus {
 		next: 'This committed version is listed in Marketplace.'
 	};
 }
+
+/** Where the published revision came from, for the Published view. */
+export interface PublishedRelease {
+	tag?: string;
+	marketplace: 'listed' | 'saved' | 'installed' | 'none';
+}
+
+/** Describe the published revision only. Work in progress belongs to the working-copy lane. */
+export function publishedRelease(input: {
+	commit: string;
+	versions?: Record<string, ReleaseVersion>;
+	installed?: InstalledRelease;
+	listedTag?: string;
+}): PublishedRelease {
+	const saved = Object.entries(input.versions ?? {})
+		.filter(([, version]) => (version.workingCommit ?? version.commit) === input.commit)
+		.sort(([a], [b]) => Number(b.slice(1)) - Number(a.slice(1)))[0];
+	if (saved) return { tag: saved[0], marketplace: saved[1].published ? 'listed' : 'saved' };
+	if (input.installed?.commit === input.commit)
+		return { tag: input.installed.tag, marketplace: 'installed' };
+	if (input.listedTag) return { tag: input.listedTag, marketplace: 'listed' };
+	return { marketplace: 'none' };
+}

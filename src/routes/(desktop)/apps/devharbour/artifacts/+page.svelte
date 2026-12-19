@@ -8,6 +8,8 @@
 	import BrainAccessDialog from '$lib/components/BrainAccessDialog.svelte';
 	import ArtifactAgent from '$lib/components/artifacts/ArtifactAgent.svelte';
 	import ReleaseLane from '$lib/components/artifacts/ReleaseLane.svelte';
+	import PublishedSummary from '$lib/components/artifacts/PublishedSummary.svelte';
+	import { publishedRelease } from '$lib/artifactRelease';
 	import ArtifactThumb from '$lib/components/artifacts/ArtifactThumb.svelte';
 	import Marketplace from '$lib/components/artifacts/Marketplace.svelte';
 	import MarketplaceProjectFields from '$lib/components/artifacts/MarketplaceProjectFields.svelte';
@@ -440,6 +442,18 @@
 	{/if}
 {/snippet}
 
+{#snippet stopRunners(id: string, back: 'app' | 'working' | 'library', button = btn)}
+	<form method="POST" action={`?/stop&app=${id}`} use:enhance={submit}>
+		<input type="hidden" name="id" value={id} /><input type="hidden" name="return" value={back} />
+		<button
+			class={button}
+			disabled={pending}
+			title="Stop the published app and the working copy. Working-copy files stay."
+			><Square size={14} /> Stop</button
+		>
+	</form>
+{/snippet}
+
 {#snippet readOnly()}
 	<span class="inline-flex shrink-0 items-center gap-1 text-xs"><Lock size={13} /> Read only</span>
 	{#if data.forkCandidate}<button
@@ -546,6 +560,10 @@
 						>
 					</form>
 				{/if}
+				{#if (app.started || app.draft?.active) && !brimiBusy[app.id]}{@render stopRunners(
+						app.id,
+						'working'
+					)}{/if}
 			{:else}
 				{#if !app.draft && !brimiBusy[app.id]}{@render connectSource({
 						id: app.id,
@@ -553,16 +571,13 @@
 						kind: 'webapp',
 						app
 					})}{/if}
-				<form
-					method="POST"
-					action={`?/${app.started ? 'stop' : 'start'}&app=${app.id}`}
-					use:enhance={submit}
-				>
-					<input type="hidden" name="id" value={app.id} />
-					<button class={app.started ? btn : primary} disabled={pending}
-						>{#if app.started}<Square size={14} /> Stop{:else}<Play size={14} /> Start{/if}</button
-					>
-				</form>
+				{#if app.started || app.draft?.active}{@render stopRunners(app.id, 'app')}{/if}
+				{#if !app.started}
+					<form method="POST" action={`?/start&app=${app.id}`} use:enhance={submit}>
+						<input type="hidden" name="id" value={app.id} />
+						<button class={primary} disabled={pending}><Play size={14} /> Start</button>
+					</form>
+				{/if}
 			{/if}
 			<span class="mx-1 h-5 w-px bg-[#d8dee9] dark:bg-[#434c5e]" aria-hidden="true"></span>
 			{#if app.manifest.needs.length}
@@ -630,31 +645,44 @@
 				}}><GitBranch size={16} /></button
 			>
 		</header>
-		<ReleaseLane
-			working={brimiBusy[app.id] || artifactGrant(app.id)?.runningExecutions
-				? 'editing'
-				: app.work
-					? app.work.files.length
-						? 'changed'
-						: 'clean'
-					: app.draft
-						? 'unknown'
-						: 'clean'}
-			versions={app.sourceLink?.versions}
-			editable={appEditable}
-			connected={Boolean(app.sourceLink)}
-			installed={app.installedRelease}
-			changes={brimiBusy[app.id] || artifactGrant(app.id)?.runningExecutions
-				? 'Agent editing'
-				: app.work
-					? `${app.work.files.length} changed files`
-					: app.draft
-						? 'Check working copy'
-						: 'No changes'}
-			commit={app.draft?.saved ?? app.commit}
-			{...appRelease}
-			onVersions={() => (panelOpen = true)}
-		/>
+		{#if draft}
+			<ReleaseLane
+				working={brimiBusy[app.id] || artifactGrant(app.id)?.runningExecutions
+					? 'editing'
+					: app.work
+						? app.work.files.length
+							? 'changed'
+							: 'clean'
+						: app.draft
+							? 'unknown'
+							: 'clean'}
+				versions={app.sourceLink?.versions}
+				editable={appEditable}
+				connected={Boolean(app.sourceLink)}
+				installed={app.installedRelease}
+				changes={brimiBusy[app.id] || artifactGrant(app.id)?.runningExecutions
+					? 'Agent editing'
+					: app.work
+						? `${app.work.files.length} changed files`
+						: app.draft
+							? 'Check working copy'
+							: 'No changes'}
+				commit={app.draft?.saved ?? app.commit}
+				{...appRelease}
+				onVersions={() => (panelOpen = true)}
+			/>
+		{:else}
+			<PublishedSummary
+				release={publishedRelease({
+					commit: app.commit,
+					versions: app.sourceLink?.versions,
+					installed: app.installedRelease,
+					listedTag: app.sourceLink ? undefined : app.publishedTag
+				})}
+				commit={app.commit}
+				onVersions={() => (panelOpen = true)}
+			/>
+		{/if}
 		{#if draft && app.draft?.active}
 			<div
 				class="flex items-center gap-2 border-b border-[#d8dee9] px-3 py-1.5 text-xs dark:border-[#434c5e]"
@@ -1345,6 +1373,10 @@
 											>Published {variant.app.publishedTag}</span
 										>{/if}
 									<span class="flex-1"></span>
+									{#if variant.kind === 'webapp' && (variant.live || variant.app?.draft?.active)}{@render stopRunners(
+											variant.id,
+											'library'
+										)}{/if}
 									{#if variant.kind === 'webapp' && !variant.live}
 										<form method="POST" action="?/start" use:enhance={submit}>
 											<input type="hidden" name="id" value={variant.id} /><button
@@ -1518,7 +1550,7 @@
 				<div
 					class="flex shrink-0 items-center justify-end gap-2 border-t border-[#d8dee9] p-3 dark:border-[#434c5e]"
 				>
-					{#if drawer.kind === 'webapp' && drawer.live}<form
+					{#if drawer.kind === 'webapp' && (drawer.live || drawer.app?.draft?.active)}<form
 							method="POST"
 							action="?/stop"
 							use:enhance={submit}
