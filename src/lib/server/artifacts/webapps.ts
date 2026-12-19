@@ -1,3 +1,4 @@
+import type { InstalledRelease } from '../../artifactRelease.js';
 import { artifactCommitMessage } from './commitMessage.js';
 import { execFile } from 'node:child_process';
 import {
@@ -78,6 +79,7 @@ interface ForgeLink {
 
 /** Optional metadata for a staged import. */
 interface ImportOrigin {
+	installedTag?: string;
 	expectedCommit?: string;
 	sourceLink?: SourceLink;
 	name?: string;
@@ -89,6 +91,7 @@ interface ImportOrigin {
 }
 
 interface Review {
+	installedRelease?: InstalledRelease;
 	sourceLink?: SourceLink;
 	id: string;
 	name: string;
@@ -265,6 +268,7 @@ async function stage(name: string, source?: AppSource, extra: ImportOrigin = {})
 			created: Date.now(),
 			source,
 			...checked,
+			...(extra.installedTag ? { installedRelease: { tag: extra.installedTag, commit } } : {}),
 			...(description ? { description } : {}),
 			...(extra.origin ? { origin: extra.origin } : {}),
 			...(extra.marketplace ? { marketplace: extra.marketplace } : {}),
@@ -308,6 +312,7 @@ export async function prepareMarketplaceInstall(projectId: number) {
 		`refs/tags/${listed.tag}`,
 		{
 			expectedCommit: listed.commit,
+			installedTag: listed.tag,
 			name: listed.name,
 			description: listed.description,
 			origin
@@ -694,23 +699,28 @@ async function requireEditableApp(app: WebApp) {
 	await requireEditable(app, 'webapp');
 }
 
-/** Read the Marketplace version recorded when this app was installed. */
-function installedMarketplaceTag(app: Pick<WebApp, 'origin' | 'source' | 'versions'>) {
-	return app.origin && !app.versions?.length
-		? /^refs\/tags\/(v[1-9][0-9]{0,8})$/.exec(app.source?.ref ?? '')?.[1]
-		: undefined;
+/** Recover older Marketplace installs from the tag ref when the installed commit hasn't changed. */
+function marketplaceInstallRelease(
+	app: Pick<WebApp, 'origin' | 'source' | 'versions' | 'commit' | 'installedRelease'>
+): InstalledRelease | undefined {
+	if (app.installedRelease) return app.installedRelease;
+	const tag =
+		app.origin && !app.versions?.length
+			? /^refs\/tags\/(v[1-9][0-9]{0,8})$/.exec(app.source?.ref ?? '')?.[1]
+			: undefined;
+	return tag ? { tag, commit: app.commit } : undefined;
 }
 
 /** Link an owned install to its origin project before the first push. */
 async function connectOrigin(app: WebApp): Promise<WebApp> {
 	if (app.sourceLink || !app.origin) return app;
-	const tag = installedMarketplaceTag(app);
+	const installed = marketplaceInstallRelease(app);
 	const sourceLink = await webAppOriginLink({
 		origin: app.origin,
 		repo: join(pathOf(app.id), 'repo.git'),
 		id: app.id,
 		commit: app.draft?.saved ?? app.commit,
-		installed: tag ? { tag, commit: app.commit } : undefined
+		installed
 	});
 	const linked = { ...app, sourceLink };
 	await state(pathOf(app.id), 'webapp.json', linked);
@@ -1015,6 +1025,7 @@ export async function applyAppChange(reviewId: string, bindings: AppBinding[]) {
 			throw new Error('The binding review changed. Review the revision again.');
 		const next: WebApp = {
 			...current,
+			installedRelease: marketplaceInstallRelease(current),
 			...checked,
 			description:
 				!current.description || current.description === current.manifest.description
@@ -1392,13 +1403,20 @@ export function appSummary({
 	networks,
 	description,
 	origin,
+	installedRelease,
 	sourceLink,
 	marketplace: published
 }: WebApp) {
 	return {
 		description,
 		origin,
-		installedTag: installedMarketplaceTag({ origin, source, versions }),
+		installedRelease: marketplaceInstallRelease({
+			origin,
+			source,
+			versions,
+			commit,
+			installedRelease
+		}),
 		marketplace: published,
 		sourceLink,
 		networks: networks ?? [],

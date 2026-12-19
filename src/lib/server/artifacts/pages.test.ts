@@ -149,3 +149,18 @@ it('only discards the latest reviewed Page revision and preserves Git history', 
 		versions: [expect.any(Object)]
 	});
 });
+
+it('keeps the installed Marketplace tag and remote commit with its local snapshot', async () => {
+	const pages = createPageLibrary(library, sessions);
+	const sourceCommit = 'a'.repeat(40);
+	const origin = { projectId: 17, path: 'group/page', webUrl: 'https://gitlab.example/group/page' };
+	const page = await pages.install('Imported', '<p>Published content</p>', undefined, origin, {
+		tag: 'v3',
+		sourceCommit
+	});
+	const [record] = await createPageLibrary(library, sessions).list();
+	expect(record.id).toBe(page.id);
+	expect(record.installedRelease).toEqual({ tag: 'v3', sourceCommit, commit: record.commit });
+	expect(record.commit).not.toBe(sourceCommit);
+	expect(record.sourceLink).toBeUndefined();
+});

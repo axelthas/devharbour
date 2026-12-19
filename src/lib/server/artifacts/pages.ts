@@ -1,3 +1,4 @@
+import type { InstalledRelease } from '../../artifactRelease.js';
 import { artifactCommitMessage } from './commitMessage.js';
 import { execFile } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
@@ -47,6 +48,7 @@ interface PageSource {
 	/** What the Page is for. Metadata is copied into the published Page manifest. */
 	description?: string;
 	origin?: PageForgeLink;
+	installedRelease?: InstalledRelease;
 	marketplace?: PageForgeLink;
 	sourceLink?: SourceLink;
 	shareTag?: string;
@@ -427,6 +429,7 @@ export function createPageLibrary(root = ARTIFACT_ROOT, sessions = AGENT_ROOT) {
 				session: source.session,
 				description: source.description,
 				origin: source.origin,
+				installedRelease: source.installedRelease,
 				marketplace: source.marketplace,
 				sourceLink: source.sourceLink,
 				shareTag: source.shareTag,
@@ -486,7 +489,10 @@ export function createPageLibrary(root = ARTIFACT_ROOT, sessions = AGENT_ROOT) {
 	/** Atomically update the locally stored forge identity without changing Page HTML. */
 	async function links(
 		id: string,
-		values: Pick<PageSource, 'origin' | 'marketplace' | 'shareTag' | 'sourceLink'>
+		values: Pick<
+			PageSource,
+			'origin' | 'marketplace' | 'shareTag' | 'sourceLink' | 'installedRelease'
+		>
 	) {
 		const path = await directory(id);
 		if (!path) throw new Error('Page not found.');
@@ -520,12 +526,18 @@ export function createPageLibrary(root = ARTIFACT_ROOT, sessions = AGENT_ROOT) {
 		html: string,
 		description: string | undefined,
 		origin: PageForgeLink,
-		fork?: PageForgeLink
+		release?: { tag: string; sourceCommit: string }
 	) {
 		const clean = artifactDescription(description);
 		const created = await create(name, html);
 		if (clean) await describe(created.id, clean);
-		await links(created.id, { origin, ...(fork ? { marketplace: fork } : {}) });
+		const snapshot = release ? await preview(created.id) : undefined;
+		await links(created.id, {
+			origin,
+			...(release && snapshot
+				? { installedRelease: { ...release, commit: snapshot.selected } }
+				: {})
+		});
 		return created;
 	}
 

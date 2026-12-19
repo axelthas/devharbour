@@ -301,7 +301,7 @@
 
 	function sourceState(card: BackupCard) {
 		const link = sourceLink(card);
-		if (!link && card.app?.installedTag) return 'Installed';
+		if (!link && (card.app?.installedRelease || card.page?.installedRelease)) return 'Installed';
 		if (ownedOrigin(card)) return 'Not connected';
 		if (!link && (card.app?.origin || card.page?.origin || card.app?.source)) return 'Installed';
 		const commit = card.app?.draft?.saved ?? card.app?.commit ?? card.page?.commit;
@@ -409,9 +409,16 @@
 {#snippet nextRelease(card: BackupCard, locked: boolean)}
 	{@const status = release(card)}
 	{@const commit = card.app?.draft?.saved ?? card.app?.commit ?? card.page?.commit}
-	{@const versioned =
+	{@const linked = sourceLink(card)}
+	{@const installed = card.app?.installedRelease ?? card.page?.installedRelease}
+	{@const origin = card.app?.origin ?? card.page?.origin}
+	{@const savedCurrent =
 		status.latest && (status.latest.workingCommit ?? status.latest.commit) === commit}
-	{@const tag = versioned && status.latest && !status.latest.published ? status.saved : undefined}
+	{@const versioned =
+		savedCurrent ||
+		(linked?.projectId === origin?.projectId && installed?.commit === commit && Boolean(installed))}
+	{@const tag =
+		savedCurrent && status.latest && !status.latest.published ? status.saved : undefined}
 	{#if !locked && ownedOrigin(card)}{@render connectSource(
 			card
 		)}{:else if !locked && sourceLink(card) && (tag || !versioned)}
@@ -636,9 +643,7 @@
 			versions={app.sourceLink?.versions}
 			editable={appEditable}
 			connected={Boolean(app.sourceLink)}
-			installed={!app.sourceLink && app.installedTag
-				? { tag: app.installedTag, commit: app.commit }
-				: undefined}
+			installed={app.installedRelease}
 			changes={brimiBusy[app.id] || artifactGrant(app.id)?.runningExecutions
 				? 'Agent editing'
 				: app.work
@@ -1071,6 +1076,7 @@
 		<ReleaseLane
 			working={brimiBusy[detail.id] ? 'editing' : detail.workingUpdated ? 'changed' : 'clean'}
 			versions={detail.sourceLink?.versions}
+			installed={detail.installedRelease}
 			editable={pageEditable}
 			connected={Boolean(detail.sourceLink)}
 			changes={brimiBusy[detail.id]
@@ -1832,6 +1838,7 @@
 <!-- eslint-enable svelte/no-navigation-without-resolve -->
 
 {#snippet storage(card: BackupCard)}
+	{@const installed = card.app?.installedRelease ?? card.page?.installedRelease}
 	{@const state = sourceState(card)}
 	{@const link = sourceLink(card)}
 	<div class="flex min-w-0 items-center gap-2 px-3 py-2 text-xs">
@@ -1839,9 +1846,7 @@
 			class="shrink-0 font-medium {state === 'Local only' || state === 'Unpushed changes'
 				? 'text-[#8b5b10] dark:text-[#ebcb8b]'
 				: 'opacity-80'}"
-			>{state === 'Installed' && card.app?.installedTag
-				? `Installed from ${card.app.installedTag}`
-				: state}</span
+			>{state === 'Installed' && installed ? `Installed from ${installed.tag}` : state}</span
 		>
 		{#if ownedOrigin(card)}{@const origin = ownedOrigin(card)!}<a
 				class="min-w-0 flex-1 truncate underline opacity-80"
@@ -1925,12 +1930,16 @@
 </dialog>
 
 {#snippet versionControls(card: BackupCard)}
+	{@const installed = card.app?.installedRelease ?? card.page?.installedRelease}
 	{@const link = sourceLink(card)}
 	<section
 		class="space-y-2 border-b border-[#d8dee9] p-4 dark:border-[#434c5e]"
 		aria-label="GitLab versions"
 	>
 		<h4 class="text-xs font-semibold tracking-wide uppercase opacity-60">GitLab versions</h4>
+		{#if installed}<p class="text-xs opacity-80">
+				Installed from <code>{installed.tag}</code> in Marketplace.
+			</p>{/if}
 		{#if link}
 			{#if link.forkOf}
 				{@const upstream = card.app?.origin ?? card.page?.origin}
