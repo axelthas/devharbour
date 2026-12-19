@@ -67,6 +67,7 @@ interface PageWork {
 	html: string;
 	message: string;
 	updated: string;
+	reportedBy?: { name: string; goal?: string };
 }
 
 /** Run Git only against repositories owned by the library. Do not use operator Git config or hooks. */
@@ -265,7 +266,13 @@ export function createPageLibrary(root = ARTIFACT_ROOT, sessions = AGENT_ROOT) {
 	}
 
 	/** Record replacement HTML without touching the committed Page or published version. */
-	async function stage(id: string, html: string, message?: unknown) {
+	async function stage(
+		id: string,
+		html: string,
+		message?: unknown,
+		expected?: string,
+		reportedBy?: PageWork['reportedBy']
+	) {
 		if (Buffer.byteLength(html) > MAX_ARTIFACT) throw new Error('Invalid Page content.');
 		const subject = artifactCommitMessage(message, 'Update Page');
 		return serial(id, async () => {
@@ -274,13 +281,16 @@ export function createPageLibrary(root = ARTIFACT_ROOT, sessions = AGENT_ROOT) {
 			if (!path) throw new Error('Page not found.');
 			const source = await editable(path);
 			const base = (await git(path, 'rev-parse', 'HEAD')).trim();
+			if (expected !== undefined && expected !== ((await working(id))?.revision ?? base))
+				throw new Error('Another edit changed the working copy. Read it again before staging.');
 			const revision = randomUUID();
 			const work: PageWork = {
 				base,
 				revision,
 				html,
 				message: subject,
-				updated: new Date().toISOString()
+				updated: new Date().toISOString(),
+				reportedBy
 			};
 			const temp = join(path, `.working-${revision}`);
 			try {
@@ -326,6 +336,17 @@ export function createPageLibrary(root = ARTIFACT_ROOT, sessions = AGENT_ROOT) {
 			await git(path, 'commit', '--quiet', '--no-gpg-sign', '-m', subject, '--', 'index.html');
 			return { commit: (await git(path, 'rev-parse', 'HEAD')).trim() };
 		});
+	}
+
+	/** Discard only the reviewed revision; another writer wins over an old discard request. */
+	async function discardWorking(id: string, revision: string) {
+		const previewed = await working(id);
+		if (!previewed || previewed.revision !== revision)
+			throw new Error('The working copy changed. Review it again before discarding.');
+		const committed = await preview(id);
+		if (!committed || committed.selected !== previewed.base)
+			throw new Error('The committed Page changed. Review it again before discarding.');
+		await stage(id, committed.html, undefined, revision);
 	}
 
 	/** Import old and offline-session Pages without depending on OpenCode availability. */
@@ -375,6 +396,7 @@ export function createPageLibrary(root = ARTIFACT_ROOT, sessions = AGENT_ROOT) {
 				sourceLink: source.sourceLink,
 				shareTag: source.shareTag,
 				workingUpdated: pending?.updated,
+				workingAgent: pending?.reportedBy,
 				commit,
 				created,
 				updated
@@ -694,7 +716,8 @@ export function createPageLibrary(root = ARTIFACT_ROOT, sessions = AGENT_ROOT) {
 		replacePreview,
 		stage,
 		working,
-		commitWorking
+		commitWorking,
+		discardWorking
 	};
 }
 

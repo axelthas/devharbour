@@ -2,7 +2,8 @@ import { describe, expect, it } from 'vitest';
 import { once } from 'node:events';
 import { createBrainServer } from '../brain/gateway';
 import { handleMcpMessage } from '../brain/mcp';
-import { handleArtifactMcp } from './agentTools';
+import { artifactTurn, endArtifactTurns, issueArtifactTurn } from './editorSession';
+import { handleArtifactMcp, handleLocalArtifactMcp } from './agentTools';
 import { createGrant, grantView, revokeGrant } from '../brain/access';
 
 /** Make one MCP call without opening a live server or grant. */
@@ -11,6 +12,31 @@ function request(method: string, params: Record<string, unknown> = {}) {
 }
 
 describe('authenticated artifact tools', () => {
+	it('exposes the editor capability only to the private Brimi listener', async () => {
+		const local = await handleLocalArtifactMcp(request('tools/list'));
+		const remote = await handleArtifactMcp(request('tools/list'));
+		expect(JSON.stringify(local?.result)).toContain('artifact_work');
+		expect(JSON.stringify(remote?.result)).not.toContain('artifact_work');
+	});
+
+	it('binds a turn to one artifact and revokes it without affecting another session', () => {
+		const first = issueArtifactTurn('ses_first', { kind: 'page', id: 'a'.repeat(64) });
+		const second = issueArtifactTurn(
+			'ses_second',
+			{ kind: 'webapp', id: 'b'.repeat(64) },
+			'g_other'
+		);
+		try {
+			expect(artifactTurn(first).editor).toEqual({ kind: 'page', id: 'a'.repeat(64) });
+			expect(endArtifactTurns('ses_first')).toEqual([]);
+			expect(() => artifactTurn(first)).toThrow('no longer active');
+			expect(artifactTurn(second).grant).toBe('g_other');
+		} finally {
+			endArtifactTurns('ses_first');
+			endArtifactTurns('ses_second');
+		}
+	});
+
 	it('adds a closed create schema to the configured artifact handler', async () => {
 		const local = await handleArtifactMcp(request('tools/list'));
 		const external = await handleMcpMessage(request('tools/list'));

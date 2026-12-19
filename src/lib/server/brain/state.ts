@@ -43,6 +43,9 @@ export interface BrainGrant {
 	expiresAt: number;
 	/** Artifact ID verified when this grant was opened for an artifact runner. */
 	artifactId?: string;
+	artifactAgent?: 'Brimi';
+	/** Display name supplied by the external MCP client, not an authenticated identity. */
+	artifactAgentName?: string;
 	/** Overall artifact goal reported by the client, when supplied. */
 	artifactGoal?: string;
 	/** The broader task Brain last supplied for this grant. */

@@ -6,9 +6,19 @@
 import { error, json } from '@sveltejs/kit';
 import { mkdir } from 'node:fs/promises';
 import { basename } from 'node:path';
+import {
+	artifactEditorOf,
+	issueArtifactTurn,
+	endArtifactTurns,
+	type ArtifactEditor
+} from '$lib/server/artifacts/editorSession';
+import { findWebApp } from '$lib/server/artifacts/webapps';
+import { openDraftAccess } from '$lib/server/artifacts/agentTools';
+import { stopExecution } from '$lib/server/brain/executions';
 import { pageLibrary } from '$lib/server/artifacts/pages';
 import {
 	AGENT_ROOT,
+	AGENT_CONTEXT_NAME,
 	agentMetadata,
 	agentRules,
 	allowedOf,
@@ -29,6 +39,13 @@ import { defaultModelRef } from '$lib/server/aiConfig';
 import { fetchAiChat } from '$lib/server/aiRuntime';
 import type { RequestHandler } from './$types';
 
+const ARTIFACT_ID = /^[a-f0-9]{64}$/;
+const EDITOR_TOOLS = { devharbour: 'allow', web: 'off', openwork: 'off' } as const;
+const EDITOR_RULES: PermissionRule[] = [
+	{ action: '*', resource: '*', effect: 'deny' },
+	{ action: 'question', resource: '*', effect: 'allow' },
+	{ action: 'devharbour_artifact_work', resource: '*', effect: 'allow' }
+];
 const SESSION_ID = /^ses[A-Za-z0-9_-]{1,120}$/;
 const PERMISSION_ID = /^per[A-Za-z0-9_-]{1,120}$/;
 const MESSAGE_ID = /^msg_[A-Za-z0-9_-]{1,120}$/;
@@ -269,6 +286,48 @@ async function sessions() {
 	);
 }
 
+/** Resolve only editable local projects. Installed copies must be forked before opening chat. */
+async function verifyEditor(value: unknown): Promise<ArtifactEditor> {
+	const editor = value as Partial<ArtifactEditor> | undefined;
+	const artifact = id(editor?.id, ARTIFACT_ID);
+	if (editor?.kind === 'page') {
+		const entry = (await pageLibrary.list()).find((item) => item.id === artifact);
+		if (!entry) error(404, 'Page not found.');
+		if (entry.origin && !entry.sourceLink) error(403, 'Fork this Page before editing.');
+		return { id: artifact, kind: 'page' };
+	}
+	if (editor?.kind === 'webapp') {
+		const app = await findWebApp(artifact);
+		if (!app) error(404, 'Web app not found.');
+		if ((app.origin || app.source) && !app.sourceLink)
+			error(403, 'Fork this web app before editing.');
+		return { id: artifact, kind: 'webapp' };
+	}
+	error(400, 'Choose an artifact type.');
+}
+
+/** Restore the latest conversation for this artifact without selecting an unrelated session. */
+async function editorSession(editor: ArtifactEditor) {
+	const list = await read('/api/session?parentID=null&archived=false&limit=200&order=desc');
+	return (Array.isArray(list.data) ? list.data : []).find((item) => {
+		const target = artifactEditorOf(item);
+		return isAgentSession(item) && target?.id === editor.id && target.kind === editor.kind;
+	}) as SessionInfo | undefined;
+}
+
+/** Supply task-scoped editing context without granting local files or commit/publish tools. */
+function editorContext(editor: ArtifactEditor, turn: string) {
+	const action =
+		editor.kind === 'page'
+			? 'Read the Page with read_page. Use stage_page to stage the complete self-contained replacement HTML. No network dependencies.'
+			: 'Use execute to edit and check the assigned working copy in /app. Use output with that call’s execution_id to check results.';
+	const text = `Edit only the assigned DevHarbour artifact with devharbour_artifact_work. Use turn ${turn} on each call. ${action} Do not commit, tag or publish. First call report with your overall goal for the requested change. Leave the result for review.`;
+	return {
+		name: AGENT_CONTEXT_NAME,
+		uri: `data:text/plain;base64,${Buffer.from(text).toString('base64')}`
+	};
+}
+
 /** Stream only events of the selected session, discarding other sessions' data. */
 function filterEvents(
 	body: ReadableStream<Uint8Array>,
@@ -314,6 +373,13 @@ export const GET: RequestHandler = async ({ url, request }) => {
 	if (action === 'info') {
 		const info = await read('/api/info');
 		return json({ version: typeof info.version === 'string' ? info.version : '' }, NO_STORE);
+	}
+	if (action === 'artifactSession') {
+		const editor = await verifyEditor({
+			id: url.searchParams.get('artifact'),
+			kind: url.searchParams.get('kind')
+		});
+		return json({ session: (await editorSession(editor))?.id ?? null }, NO_STORE);
 	}
 	if (action === 'sessions') return json({ data: await sessions() }, NO_STORE);
 	if (action === 'models') return json(await models(), NO_STORE);
@@ -419,6 +485,10 @@ export const POST: RequestHandler = async ({ request }) => {
 		return json({ ok: true });
 	}
 	if (body.action === 'create') {
+		const editor =
+			body.artifactEditor === undefined ? undefined : await verifyEditor(body.artifactEditor);
+		const existing = editor && (await editorSession(editor));
+		if (existing) return json({ data: { id: existing.id } });
 		const worksIn = validWorksIn(body.worksIn ?? []);
 		if (!worksIn) error(400, 'Choose up to 16 containers by name.');
 		if (body.agent !== undefined && !AGENTS.includes(String(body.agent)))
@@ -431,8 +501,15 @@ export const POST: RequestHandler = async ({ request }) => {
 				'/api/session',
 				send({
 					location: { directory },
-					metadata: agentMetadata(worksIn, tools),
-					permissions: agentRules(tools),
+					metadata: editor
+						? {
+								devharbour: {
+									...agentMetadata([], EDITOR_TOOLS).devharbour,
+									artifactEditor: editor
+								}
+							}
+						: agentMetadata(worksIn, tools),
+					permissions: editor ? EDITOR_RULES : agentRules(tools),
 					...(body.agent ? { agent: body.agent } : {}),
 					...(body.model ? { model: modelRef(body.model) } : {})
 				})
@@ -440,22 +517,52 @@ export const POST: RequestHandler = async ({ request }) => {
 		);
 	}
 	const { base, info } = await agentSession(body.session);
+	const editor = artifactEditorOf(info);
+	if (editor && ['tools', 'worksIn', 'permission', 'agent'].includes(String(body.action)))
+		error(403, 'Artifact editing access is fixed to this artifact.');
 	if (body.action === 'prompt') {
 		if (typeof body.text !== 'string' || !body.text.trim() || body.text.length > MAX_INPUT - 2000)
 			error(400, 'Enter a message.');
 		const messageId = id(body.id, MESSAGE_ID);
+		let attachment = contextFile(worksInOf(info), toolsOf(info));
+		if (editor) {
+			await verifyEditor(editor);
+			const grant =
+				editor.kind === 'webapp'
+					? (
+							await openDraftAccess(editor.id, body.text.trim().slice(0, 200), true).catch(
+								(cause: unknown) =>
+									error(
+										409,
+										cause instanceof Error && cause.constructor === Error
+											? cause.message
+											: 'Could not open the working copy.'
+									)
+							)
+						).target_id
+					: undefined;
+			attachment = editorContext(editor, issueArtifactTurn(info.id, editor, grant));
+		}
 		return json(
 			await read(
 				`${base}/prompt`,
 				send({
 					id: messageId,
 					text: body.text,
-					files: [contextFile(worksInOf(info), toolsOf(info))]
+					files: [attachment]
 				})
 			)
 		);
 	}
-	if (body.action === 'interrupt') return json(await read(`${base}/interrupt`, send()));
+	if (body.action === 'interrupt') {
+		if (editor)
+			await Promise.allSettled(
+				endArtifactTurns(info.id).map((execution) =>
+					stopExecution(execution, 'Stopped in the artifact editor')
+				)
+			);
+		return json(await read(`${base}/interrupt`, send()));
+	}
 	if (body.action === 'model')
 		return json(await read(`${base}/model`, send({ model: modelRef(body.model) })));
 	if (body.action === 'agent') {

@@ -850,37 +850,39 @@ async function runTool(
 	if (name === 'list_targets') {
 		argumentsOf(input, []);
 		pruneExpiredGrants();
-		const targets = [...brainState.grants.values()].map((grant) => {
-			const view = grantView(grant);
-			return {
-				target_id: view.id,
-				...(view.allowScreenshot ? { screenshot_allowed: true } : {}),
-				...(view.allowInput ? { input_allowed: true } : {}),
-				name: view.containerName,
-				kind: view.kind,
-				...(view.composeProject ? { compose_project: view.composeProject } : {}),
-				...(view.composeService ? { compose_service: view.composeService } : {}),
-				...(view.localFolder ? { workspace: view.localFolder } : {}),
-				user: view.user,
-				...(view.intent ? { intent: view.intent } : {}),
-				...(view.workdir ? { workdir: view.workdir } : {}),
-				expires_at: view.expiresAt,
-				seconds_left: secondsLeft(grant),
-				...timeRequestResult(grant),
-				running_executions: view.runningExecutions,
-				shells: shellsOf(grant.id).map((execution) => {
-					const shell = shellView(shellOf(execution));
-					return {
-						shell_id: execution.id,
-						name: shell.name,
-						ready: shell.ready,
-						busy: shell.busy,
-						controller: execution.controller,
-						...(shell.cwd === undefined ? {} : { cwd: shell.cwd })
-					};
-				})
-			};
-		});
+		const targets = [...brainState.grants.values()]
+			.filter((grant) => grant.artifactAgent !== 'Brimi')
+			.map((grant) => {
+				const view = grantView(grant);
+				return {
+					target_id: view.id,
+					...(view.allowScreenshot ? { screenshot_allowed: true } : {}),
+					...(view.allowInput ? { input_allowed: true } : {}),
+					name: view.containerName,
+					kind: view.kind,
+					...(view.composeProject ? { compose_project: view.composeProject } : {}),
+					...(view.composeService ? { compose_service: view.composeService } : {}),
+					...(view.localFolder ? { workspace: view.localFolder } : {}),
+					user: view.user,
+					...(view.intent ? { intent: view.intent } : {}),
+					...(view.workdir ? { workdir: view.workdir } : {}),
+					expires_at: view.expiresAt,
+					seconds_left: secondsLeft(grant),
+					...timeRequestResult(grant),
+					running_executions: view.runningExecutions,
+					shells: shellsOf(grant.id).map((execution) => {
+						const shell = shellView(shellOf(execution));
+						return {
+							shell_id: execution.id,
+							name: shell.name,
+							ready: shell.ready,
+							busy: shell.busy,
+							controller: execution.controller,
+							...(shell.cwd === undefined ? {} : { cwd: shell.cwd })
+						};
+					})
+				};
+			});
 		describe(undefined, `${targets.length} targets`);
 		return success({ targets });
 	}

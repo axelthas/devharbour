@@ -132,3 +132,20 @@ it('does not stage edits on installed Pages without an editable source', async (
 	await expect(pages.stage(page.id, '<p>New</p>')).rejects.toThrow('Fork it to edit');
 	expect(await pages.working(page.id)).toBeUndefined();
 });
+
+it('only discards the latest reviewed Page revision and preserves Git history', async () => {
+	const pages = createPageLibrary(library, sessions);
+	const page = await pages.create('Discard test', '<p>Original</p>');
+	const old = await pages.stage(page.id, '<p>First</p>');
+	const newer = await pages.stage(page.id, '<p>Second</p>');
+	await expect(pages.discardWorking(page.id, old.revision)).rejects.toThrow('Review it again');
+	await expect(pages.stage(page.id, '<p>Stale agent</p>', undefined, old.revision)).rejects.toThrow(
+		'Read it again'
+	);
+	await pages.discardWorking(page.id, newer.revision);
+	expect(await pages.working(page.id)).toBeUndefined();
+	expect(await pages.preview(page.id)).toMatchObject({
+		html: '<p>Original</p>',
+		versions: [expect.any(Object)]
+	});
+});

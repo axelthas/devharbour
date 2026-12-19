@@ -124,6 +124,10 @@ export interface GitLabProject {
 	default_branch?: string;
 	topics?: string[];
 	import_status?: string;
+	permissions?: {
+		project_access?: { access_level?: number } | null;
+		group_access?: { access_level?: number } | null;
+	};
 	forked_from_project?: { id: number } | null;
 }
 
@@ -828,6 +832,25 @@ export function createMarketplace(
 		return { ...project(created), empty: true, created: true };
 	}
 
+	/** Report only positive evidence of contributor access on the configured GitLab host. */
+	async function canContribute(projectId: number, host: string) {
+		try {
+			const { configured } = await requireSource();
+			if (configured.host !== host || !Number.isSafeInteger(projectId) || projectId < 1)
+				return false;
+			const { id, permissions } = await api<GitLabProject>(`/projects/${projectId}`);
+			return (
+				id === projectId &&
+				Math.max(
+					permissions?.project_access?.access_level ?? 0,
+					permissions?.group_access?.access_level ?? 0
+				) >= 30
+			);
+		} catch {
+			return false;
+		}
+	}
+
 	/** Resolve a previously allocated source project without silently switching host or path. */
 	async function sourceProject(link: {
 		projectId: number;
@@ -1182,6 +1205,7 @@ export function createMarketplace(
 		preview,
 		ensureProject,
 		sourceProject,
+		canContribute,
 		versionFor,
 		saveVersion,
 		publishVersion,
