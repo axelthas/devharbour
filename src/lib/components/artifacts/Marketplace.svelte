@@ -40,7 +40,13 @@
 			error?: string;
 		} | null;
 		market: MarketplaceStatusView;
-		apps: { id: string; kind?: 'page'; origin?: MarketplaceLink; marketplace?: MarketplaceLink }[];
+		apps: {
+			id: string;
+			kind?: 'page';
+			origin?: MarketplaceLink;
+			marketplace?: MarketplaceLink;
+			installedRelease?: { tag: string };
+		}[];
 		query: string;
 		pending: boolean;
 		submit: SubmitFunction;
@@ -134,6 +140,28 @@
 	function localApp(projectId: number) {
 		return apps.find((app) => (app.marketplace?.projectId ?? app.origin?.projectId) === projectId);
 	}
+
+	/** Return the listed versions, newest first. An older cache lists only the newest. */
+	const versionsOf = (item: MarketplaceListingView) =>
+		item.versions?.length
+			? item.versions
+			: [{ tag: item.tag, commit: item.commit, updated: item.updated }];
+
+	/** Return the versions of a listing that the library already holds. */
+	function installedTags(projectId: number) {
+		return new Set(
+			apps
+				.filter((app) => (app.marketplace?.projectId ?? app.origin?.projectId) === projectId)
+				.flatMap((app) => app.installedRelease?.tag ?? [])
+		);
+	}
+
+	/** Version chosen in the install dropdown, per project. The newest is the default. */
+	let chosen = $state<Record<number, string>>({});
+
+	/** Return the version to install: the chosen one, or the newest. */
+	const selectedTag = (item: MarketplaceListingView) =>
+		chosen[item.projectId] ?? versionsOf(item)[0].tag;
 
 	/** Return true when the operator's own namespace holds the listing. */
 	const mine = (item: MarketplaceListingView) => item.path.startsWith(`${publishTo}/`);
@@ -399,17 +427,43 @@
 				>
 				{#if localApp(variant.projectId)}
 					<!-- eslint-disable-next-line svelte/no-navigation-without-resolve -- the library path comes from resolve() -->
-					<a class={primary} href={links.app(localApp(variant.projectId))}
+					<a class={btn} href={links.app(localApp(variant.projectId))}
 						><Check size={14} /> {mine(variant) ? 'Yours' : 'Installed'} · Open</a
 					>
-				{:else}
-					<form method="POST" action="?/marketplaceInstall" use:enhance={submit}>
-						<input type="hidden" name="project" value={variant.projectId} />
-						<button class={primary} disabled={pending}
-							><Download size={14} /> Install {variant.tag}</button
-						>
-					</form>
 				{/if}
+				<form
+					method="POST"
+					action="?/marketplaceInstall"
+					use:enhance={submit}
+					class="flex items-center gap-2"
+				>
+					<input type="hidden" name="project" value={variant.projectId} />
+					{#if versionsOf(variant).length > 1}
+						<select
+							name="tag"
+							class="rounded-md border border-[#d8dee9] bg-transparent px-2 py-1.5 font-mono text-sm dark:border-[#4c566a]"
+							aria-label={`Version of ${variant.name} to install`}
+							value={selectedTag(variant)}
+							onchange={(event) =>
+								(chosen = { ...chosen, [variant!.projectId]: event.currentTarget.value })}
+						>
+							{#each versionsOf(variant) as version, index (version.tag)}<option value={version.tag}
+									>{version.tag}{index === 0 ? ' · latest' : ''}{installedTags(
+										variant.projectId
+									).has(version.tag)
+										? ' · installed'
+										: ''}</option
+								>{/each}
+						</select>
+					{:else}<input type="hidden" name="tag" value={selectedTag(variant)} />{/if}
+					<button
+						class={localApp(variant.projectId) ? btn : primary}
+						disabled={pending}
+						title={installedTags(variant.projectId).has(selectedTag(variant))
+							? `${selectedTag(variant)} is already in your library. This adds another copy.`
+							: undefined}><Download size={14} /> Install {selectedTag(variant)}</button
+					>
+				</form>
 			</div>
 		</aside>
 	{/if}

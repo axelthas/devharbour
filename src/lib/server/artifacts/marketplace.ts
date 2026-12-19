@@ -71,6 +71,13 @@ export interface MarketplaceStatus {
 export type OAuthOutcome = 'connected' | 'denied' | 'expired' | 'failed';
 
 /** One installable repository at its newest version tag. */
+/** One verified Marketplace version: the version tag and its marker point to one commit. */
+export interface MarketplaceVersion {
+	tag: string;
+	commit: string;
+	updated: string;
+}
+
 export interface MarketplaceListing {
 	kind?: 'webapp' | 'page';
 	projectId: number;
@@ -85,7 +92,12 @@ export interface MarketplaceListing {
 	updated: string;
 	forkOf?: number;
 	needs: AppNeed[];
+	/** Every verified version, newest first. The listing fields describe the first. */
+	versions?: MarketplaceVersion[];
 }
+
+/** Most versions offered for one project. */
+const VERSION_LIMIT = 20;
 
 /** The original repository first, then its listed forks at any depth. */
 export interface MarketplaceFamily {
@@ -659,15 +671,19 @@ export function createMarketplace(
 				return [{ ...marker, name }];
 			})
 			.sort((a, b) => Number(b.name.slice(1)) - Number(a.name.slice(1)));
-		let tag: GitLabTag | undefined;
-		for (const marker of candidates) {
+		// A version is offered only when its version tag and its marker point to the same commit.
+		const verified: GitLabTag[] = [];
+		for (const marker of candidates.slice(0, VERSION_LIMIT)) {
 			const version = await tagAt(id, marker.name).catch(() => undefined);
-			if (version && version.commit?.id === marker.commit?.id) {
-				tag = version;
-				break;
-			}
+			if (
+				version?.commit?.id &&
+				version.commit.id === marker.commit?.id &&
+				/^[a-f0-9]{40}$/.test(version.commit.id)
+			)
+				verified.push(version);
 		}
-		if (!tag?.commit?.id || !/^[a-f0-9]{40}$/.test(tag.commit.id)) return undefined;
+		const tag = verified[0];
+		if (!tag?.commit?.id) return undefined;
 		const file = await api<{ content?: string }>(
 			`/projects/${id}/repository/files/devharbour.app.json?ref=${encodeURIComponent(tag.commit.id)}`
 		).catch(() => undefined);
@@ -711,7 +727,18 @@ export function createMarketplace(
 			commit: tag.commit.id,
 			updated: tag.commit.committed_date ?? value.last_activity_at ?? '',
 			forkOf: value.forked_from_project?.id,
-			needs: manifest.needs ?? []
+			needs: manifest.needs ?? [],
+			versions: verified.flatMap((version) =>
+				version.commit?.id
+					? [
+							{
+								tag: version.name,
+								commit: version.commit.id,
+								updated: version.commit.committed_date ?? ''
+							}
+						]
+					: []
+			)
 		};
 		return result;
 	}
@@ -719,7 +746,8 @@ export function createMarketplace(
 	/** List every readable project with the topic below the browse root, grouped as families. */
 	async function list(refresh = false): Promise<MarketplaceListResult> {
 		const { configured } = await requireSource();
-		const key = JSON.stringify({ configured, tagProtocol: 1 });
+		// Version 2 adds the list of verified versions; an older cache is scanned again.
+		const key = JSON.stringify({ configured, tagProtocol: 2 });
 		if (!refresh && !cache) {
 			const saved = await readFile(join(root, 'listing.json'), 'utf8')
 				.then((text) => JSON.parse(text) as typeof cache)
@@ -757,11 +785,17 @@ export function createMarketplace(
 	}
 
 	/** Find one listing in the current scan. Install and remix accept only listed projects. */
-	async function find(projectId: number) {
+	async function find(projectId: number, tag?: string) {
 		const { families } = await list();
 		for (const family of families) {
 			const match = family.variants.find((variant) => variant.projectId === projectId);
-			if (match) return match;
+			if (!match) continue;
+			if (!tag || tag === match.tag) return match;
+			// Install only a version the last scan verified. The listing fields then describe it.
+			const version = match.versions?.find((entry) => entry.tag === tag);
+			if (!version)
+				throw new MarketplaceError('That version is not listed. Rescan the marketplace.');
+			return { ...match, ...version };
 		}
 		throw new MarketplaceError('That artifact is no longer listed. Rescan the marketplace.');
 	}
@@ -894,8 +928,8 @@ export function createMarketplace(
 	}
 
 	/** Read a Page from the exact listed revision, without rendering or executing it. */
-	async function pageContent(projectId: number) {
-		const listed = await find(projectId);
+	async function pageContent(projectId: number, tag?: string) {
+		const listed = await find(projectId, tag);
 		if (listed.kind !== 'page' || !/^[a-f0-9]{40}$/.test(listed.commit))
 			throw new MarketplaceError('Choose a listed Page.');
 		const file = await api<{ content?: string; size?: number }>(
@@ -916,8 +950,8 @@ export function createMarketplace(
 	}
 
 	/** Read the PNG at a listed commit; never fetch a repository-supplied URL. */
-	async function preview(projectId: number) {
-		const listed = await find(projectId);
+	async function preview(projectId: number, tag?: string) {
+		const listed = await find(projectId, tag);
 		if (!/^[a-f0-9]{40}$/.test(listed.commit)) return defaultPreview();
 		const cached = join(root, 'previews', `verified-${projectId}-${listed.commit}.png`);
 		const saved = await readFile(cached).catch(() => undefined);

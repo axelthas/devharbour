@@ -343,11 +343,14 @@ export const actions: Actions = {
 		let id: string;
 		let view: 'page' | 'app' | 'review';
 		try {
-			const project = projectId(await request.formData());
-			const listed = await marketplace.find(project);
+			const form = await request.formData();
+			const project = projectId(form);
+			const tag = String(form.get('tag') ?? '').trim() || undefined;
+			if (tag && !/^v[1-9][0-9]{0,8}$/.test(tag)) throw new Error('Choose a listed version.');
+			const listed = await marketplace.find(project, tag);
 			if (listed.kind === 'page') {
 				view = 'page';
-				const { listed: installed, html } = await marketplace.pageContent(project);
+				const { listed: installed, html } = await marketplace.pageContent(project, tag);
 				const origin = {
 					projectId: project,
 					path: installed.path,
@@ -358,10 +361,10 @@ export const actions: Actions = {
 					tag: installed.tag,
 					sourceCommit: installed.commit
 				}));
-				const image = await marketplace.preview(project);
+				const image = await marketplace.preview(project, tag);
 				await pageLibrary.replacePreview(id, image);
 			} else {
-				const staged = await prepareMarketplaceInstall(project);
+				const staged = await prepareMarketplaceInstall(project, tag);
 				id = staged.id;
 				view = 'review';
 				if (staged.manifest.needs.length === 0) {

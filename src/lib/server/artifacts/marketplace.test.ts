@@ -223,6 +223,45 @@ describe('marketplace listing and publishing', () => {
 		expect((calls[0].init.headers as Record<string, string>)['PRIVATE-TOKEN']).toBe('glpat-secret');
 	});
 
+	it('lists every verified version newest first and finds a selected one', async () => {
+		const { fetcher } = fakeFetch({
+			'GET /api/v4/groups/TernDev%2Fsandbox/projects': () => [
+				gitlabProject(1, 'TernDev/sandbox/axel/board')
+			],
+			'GET /api/v4/projects/1/repository/tags': () => [
+				{ name: 'marketplace/v1', commit: { id: '1'.repeat(40) } },
+				{ name: 'marketplace/v3', commit: { id: '9'.repeat(40) } },
+				{ name: 'marketplace/v2', commit: { id: '2'.repeat(40) } }
+			],
+			'GET /api/v4/projects/1/repository/tags/v3': () => ({
+				name: 'v3',
+				commit: { id: '3'.repeat(40) }
+			}),
+			'GET /api/v4/projects/1/repository/tags/v2': () => ({
+				name: 'v2',
+				commit: { id: '2'.repeat(40), committed_date: '2026-12-02' }
+			}),
+			'GET /api/v4/projects/1/repository/tags/v1': () => ({
+				name: 'v1',
+				commit: { id: '1'.repeat(40), committed_date: '2026-12-01' }
+			}),
+			'GET /api/v4/projects/1/repository/files/devharbour.app.json': () => ({ content: manifest() })
+		});
+		const market = createMarketplace(root, fetcher);
+		await market.configure(source, 'glpat-secret');
+		const [listed] = (await market.list()).families[0].variants;
+		expect(listed.tag).toBe('v2');
+		// v3 is skipped: its marker and its version tag point to different commits.
+		expect(listed.versions?.map((version) => version.tag)).toEqual(['v2', 'v1']);
+		await expect(market.find(1)).resolves.toMatchObject({ tag: 'v2', commit: '2'.repeat(40) });
+		await expect(market.find(1, 'v1')).resolves.toMatchObject({
+			tag: 'v1',
+			commit: '1'.repeat(40),
+			updated: '2026-12-01'
+		});
+		await expect(market.find(1, 'v3')).rejects.toThrow('That version is not listed');
+	});
+
 	it('discovers Page manifests and reads only the pinned Page revision', async () => {
 		const html = '<h1>Sandboxed Page</h1>';
 		const { fetcher, calls } = fakeFetch({

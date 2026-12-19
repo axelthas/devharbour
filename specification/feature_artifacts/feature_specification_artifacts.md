@@ -60,6 +60,7 @@ workflow. Its data is simulated. The requirements below govern production behavi
 - Other installed Marketplace copies without a linked working project are read-only. **Fork to edit** starts a
   reviewed GitLab fork in the selected namespace without changing the installed copy. **Request merge
   upstream** is shown only when GitLab reports contributor access on the upstream project.
+- The Marketplace lists every verified version of a project, newest first (at most 20). A version is verified when its version tag and its `marketplace/` marker point to the same commit. The install dropdown installs the selected version. The Library can hold several copies of one project, also of different versions. The Library labels each copy with its installed version.
 - The Published view shows only the published version, its commit and its Marketplace state. The workflow lane appears only in the Working copy view.
 - A web app has two runners: the published runner and the working-copy runner. They are separate containers. **Stop** on the editor header and the Library card stops both runners. The working copy keeps its files.
 - The workflow lane highlights the stage of the current working copy or commit. It states the next action and keeps earlier saved and published versions visible without implying that new work is published. If the working copy has not been checked, it asks the operator to check it.

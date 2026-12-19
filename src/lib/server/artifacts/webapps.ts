@@ -304,8 +304,8 @@ export async function prepareAppImport(url: string, ref: string, extra: ImportOr
 }
 
 /** Stage the newest tag of a listed marketplace project for the normal install review. */
-export async function prepareMarketplaceInstall(projectId: number) {
-	const listed = await marketplace.find(projectId);
+export async function prepareMarketplaceInstall(projectId: number, tag?: string) {
+	const listed = await marketplace.find(projectId, tag);
 	const origin = { projectId, path: listed.path, webUrl: listed.webUrl, forkOf: listed.forkOf };
 	return prepareAppImport(
 		await marketplace.checkedRemote(listed.httpUrl, listed.path),
