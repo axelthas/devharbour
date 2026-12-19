@@ -613,7 +613,19 @@
 			>
 		</header>
 		<ReleaseLane
-			changes={artifactGrant(app.id)?.runningExecutions
+			working={brimiBusy[app.id] || artifactGrant(app.id)?.runningExecutions
+				? 'editing'
+				: app.work
+					? app.work.files.length
+						? 'changed'
+						: 'clean'
+					: app.draft
+						? 'unknown'
+						: 'clean'}
+			versions={app.sourceLink?.versions}
+			editable={appEditable}
+			connected={Boolean(app.sourceLink)}
+			changes={brimiBusy[app.id] || artifactGrant(app.id)?.runningExecutions
 				? 'Agent editing'
 				: app.work
 					? `${app.work.files.length} changed files`
@@ -1043,6 +1055,10 @@
 			>
 		</header>
 		<ReleaseLane
+			working={brimiBusy[detail.id] ? 'editing' : detail.workingUpdated ? 'changed' : 'clean'}
+			versions={detail.sourceLink?.versions}
+			editable={pageEditable}
+			connected={Boolean(detail.sourceLink)}
 			changes={brimiBusy[detail.id]
 				? 'Brimi editing'
 				: detail.workingUpdated

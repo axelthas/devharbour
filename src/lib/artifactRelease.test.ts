@@ -1,0 +1,64 @@
+import { describe, expect, it } from 'vitest';
+import { artifactWorkflow, type WorkflowInput } from './artifactRelease';
+
+const published = { v3: { commit: 'published-metadata', workingCommit: 'one', published: true } };
+const base: WorkflowInput = {
+	working: 'clean',
+	commit: 'one',
+	versions: published,
+	editable: true,
+	connected: true
+};
+
+describe('artifact workflow stage', () => {
+	it('shows new work before any earlier published version', () => {
+		expect(artifactWorkflow({ ...base, working: 'changed' })).toMatchObject({
+			stage: 'changes',
+			title: 'Changes to review'
+		});
+		expect(artifactWorkflow({ ...base, working: 'editing' })).toMatchObject({
+			stage: 'changes',
+			title: 'Agent working'
+		});
+	});
+
+	it('does not assume an unchecked working copy is clean', () => {
+		expect(artifactWorkflow({ ...base, working: 'unknown' })).toMatchObject({
+			stage: 'changes',
+			title: 'Working copy needs a check'
+		});
+	});
+
+	it('shows a newer commit rather than an earlier published version', () => {
+		expect(artifactWorkflow({ ...base, commit: 'two' })).toMatchObject({ stage: 'commits' });
+	});
+
+	it('shows when the current commit is saved but not published', () => {
+		const versions = { ...published, v4: { commit: 'metadata', workingCommit: 'two' } };
+		expect(artifactWorkflow({ ...base, commit: 'two', versions })).toMatchObject({
+			stage: 'versions',
+			title: 'Saved as v4'
+		});
+	});
+
+	it('shows when the current working commit is published', () => {
+		expect(artifactWorkflow(base)).toMatchObject({
+			stage: 'marketplace',
+			title: 'Published as v3'
+		});
+	});
+
+	it('describes a local commit without falsely claiming it is backed up', () => {
+		expect(artifactWorkflow({ ...base, versions: undefined, connected: false })).toMatchObject({
+			stage: 'commits',
+			next: 'Back up or connect to GitLab before saving a version.'
+		});
+	});
+
+	it('does not suggest releasing a read-only install', () => {
+		expect(artifactWorkflow({ ...base, versions: undefined, editable: false })).toMatchObject({
+			stage: 'commits',
+			next: 'Fork this artifact to make and release changes.'
+		});
+	});
+});
