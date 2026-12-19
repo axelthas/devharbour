@@ -26,6 +26,7 @@ import docker from '../docker.js';
 import { revokeGrant } from '../brain/access.js';
 import { brainState } from '../brain/state.js';
 import { saveDraftTree } from './draftSnapshot.js';
+import { ownedFileTar } from '../editor/runtime.js';
 import { artifactSecrets } from './secrets.js';
 import { artifactBridgeActivity, closeArtifactBridge, openArtifactBridge } from './bridge.js';
 import { planBindings, type AppBinding, type ServiceEndpoint } from './bindings.js';
@@ -607,48 +608,51 @@ export async function prepareAppChange(id: string, ref: string, rollback = false
 /** Start an isolated draft preview from the approved revision or its existing draft volume. */
 export async function editWebApp(id: string) {
 	monitorDrafts();
-	return exclusive(id, async () => {
-		const app = await requireWebApp(id);
-		await requireEditableApp(app);
-		const path = pathOf(id);
-		const old = app.draft;
-		const inspected = old ? await inspectDraftApp(docker, id, old) : undefined;
-		if (old && inspected?.running) return;
-		if (old) await stopDraftApp(docker, id, old);
-		if (old && old.base !== app.commit && old.saved !== app.commit)
-			throw new Error(
-				'This draft is based on another version. Publish or restore the original version before editing.'
-			);
-		const source = old
-			? undefined
-			: await git(path, '--git-dir=repo.git', 'archive', '--format=tar', app.commit);
-		const draftHost = process.env.ORIGIN ? new URL(process.env.ORIGIN).hostname : undefined;
-		const launched = await startDraftApp(
-			docker,
-			id,
-			id.slice(0, 20),
-			source,
-			runnerImage,
-			old?.workspace,
-			draftHost,
-			app.networks ?? []
+	return exclusive(id, async () => openDraft(await requireWebApp(id)));
+}
+
+/** Start the working copy after its caller has locked the app. A running copy is kept. */
+async function openDraft(app: WebApp) {
+	const id = app.id;
+	await requireEditableApp(app);
+	const path = pathOf(id);
+	const old = app.draft;
+	const inspected = old ? await inspectDraftApp(docker, id, old) : undefined;
+	if (old && inspected?.running) return;
+	if (old) await stopDraftApp(docker, id, old);
+	if (old && old.base !== app.commit && old.saved !== app.commit)
+		throw new Error(
+			'This draft is based on another version. Publish or restore the original version before editing.'
 		);
-		try {
-			await state(path, 'webapp.json', {
-				...app,
-				draft: {
-					...launched,
-					active: true,
-					saved: old?.saved,
-					base: old?.base ?? app.commit,
-					reviewNeeded: old?.reviewNeeded
-				}
-			});
-		} catch (cause) {
-			await stopDraftApp(docker, id, launched).catch(() => {});
-			throw cause;
-		}
-	});
+	const source = old
+		? undefined
+		: await git(path, '--git-dir=repo.git', 'archive', '--format=tar', app.commit);
+	const draftHost = process.env.ORIGIN ? new URL(process.env.ORIGIN).hostname : undefined;
+	const launched = await startDraftApp(
+		docker,
+		id,
+		id.slice(0, 20),
+		source,
+		runnerImage,
+		old?.workspace,
+		draftHost,
+		app.networks ?? []
+	);
+	try {
+		await state(path, 'webapp.json', {
+			...app,
+			draft: {
+				...launched,
+				active: true,
+				saved: old?.saved,
+				base: old?.base ?? app.commit,
+				reviewNeeded: old?.reviewNeeded
+			}
+		});
+	} catch (cause) {
+		await stopDraftApp(docker, id, launched).catch(() => {});
+		throw cause;
+	}
 }
 
 /** Stop the draft but leave its editable volume. This does not stop the published runner. */
@@ -1127,20 +1131,43 @@ export async function describeWebApp(id: string, text: string) {
 	});
 }
 
-/** Save a reviewed local PNG override. It does not change a running revision. */
+/**
+ * Put a reviewed PNG card image in the working copy as /app/preview.png.
+ * It is an uncommitted change like any other file: Commit keeps it, Discard removes it,
+ * and the next version publishes it. The published revision does not change.
+ */
 export async function replaceWebAppPreview(id: string, image: Buffer) {
 	if (image.length > PREVIEW_LIMIT || !validPreview(image))
 		throw new Error('Use a PNG preview under 2 MB and at most 4096 × 4096 pixels.');
+	monitorDrafts();
 	return exclusive(id, async () => {
-		await requireWebApp(id);
-		const path = pathOf(id);
-		const temp = join(path, `.preview-${randomUUID()}`);
-		try {
-			await writeFile(temp, image, { flag: 'wx', mode: 0o600 });
-			await rename(temp, join(path, 'preview.png'));
-		} finally {
-			await rm(temp, { force: true });
+		let app = await requireWebApp(id);
+		await requireEditableApp(app);
+		const open = app.draft?.active && (await inspectDraftApp(docker, id, app.draft));
+		if (!open || !open.running) {
+			await openDraft(app);
+			app = await requireWebApp(id);
 		}
+		const draft = app.draft;
+		const own = draft?.active ? await inspectDraftApp(docker, id, draft) : undefined;
+		if (!draft || !own?.running)
+			throw new Error('Open the working copy before setting the card image.');
+		const busyAgent = [...brainState.executions.values()].some(
+			(run) =>
+				run.containerId === draft.container &&
+				['running', 'stopping', 'stop_unconfirmed'].includes(run.status)
+		);
+		if (busyAgent)
+			throw new Error('Wait for the agent command to finish before setting the card image.');
+		// The runner user (node, 1000:1000) owns /app, so later edits can replace the image.
+		await own.container.putArchive(ownedFileTar('preview.png', image, 0o644, 1000, 1000), {
+			path: '/app',
+			copyUIDGID: '1'
+		});
+		const path = pathOf(id);
+		// Retire the older local override. It was outside Git and hid committed card images.
+		await rm(join(path, 'preview.png'), { force: true });
+		await state(path, 'webapp.json', { ...app, draft: { ...draft, reviewNeeded: true } });
 	});
 }
 
@@ -1351,12 +1378,11 @@ export async function webAppPreview(id: string) {
 	if (!/^[a-f0-9]{40}$/.test(app.commit)) throw new Error('Invalid app revision.');
 	const override = await readFile(join(pathOf(id), 'preview.png')).catch(() => undefined);
 	if (override && validPreview(override)) return override;
-	const image = await git(
-		pathOf(id),
-		'--git-dir=repo.git',
-		'show',
-		`${app.commit}:preview.png`
-	).catch(() => undefined);
+	// Show the latest commit, so a committed card image appears before it is published.
+	const commit = app.draft?.saved ?? app.commit;
+	const image = await git(pathOf(id), '--git-dir=repo.git', 'show', `${commit}:preview.png`).catch(
+		() => undefined
+	);
 	return image && validPreview(image) ? image : defaultPreview();
 }
 

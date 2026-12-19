@@ -400,8 +400,16 @@ async function artifactCall(name: string, input: unknown): Promise<Record<string
 			throw new Error('Provide a base64 PNG of at most 700 KB.');
 		const image = Buffer.from(encoded, 'base64');
 		if (image.length > 700 * 1024) throw new Error('Provide a base64 PNG of at most 700 KB.');
-		if (app) await replaceWebAppPreview(id, image);
-		else if ((await pageLibrary.list()).some((page) => page.id === id))
+		if (app) {
+			await replaceWebAppPreview(id, image);
+			return {
+				id,
+				preview: 'staged',
+				next: 'The card image is /app/preview.png in the working copy. Call artifact_save to commit it.',
+				path: `/apps/devharbour/artifacts?app=${id}&working=1`
+			};
+		}
+		if ((await pageLibrary.list()).some((page) => page.id === id))
 			await pageLibrary.replacePreview(id, image);
 		else throw new Error('Artifact not found.');
 		return { id, preview: 'saved', path: `/apps/devharbour/artifacts` };

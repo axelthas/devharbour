@@ -86,7 +86,11 @@
 			throw new Error(text ?? 'Could not save the card image.');
 		}
 		previewRevision++;
-		await invalidateAll();
+		// A web app card image is a working-copy change. Show it where it is reviewed and committed.
+		if (kind === 'webapp' && data.app?.id === id && page.url.searchParams.get('working') !== '1')
+			// eslint-disable-next-line svelte/no-navigation-without-resolve -- library comes from resolve()
+			await goto(`${library}?app=${id}&working=1`);
+		else await invalidateAll();
 	}
 
 	/** Run one card image action and report its result next to the control. */
@@ -600,16 +604,16 @@
 				onclick={() => askDelete({ id: app.id, kind: 'webapp', name: app.name })}
 				><Trash2 size={16} /></button
 			>
-			{#if !draft && app.started}<button
+			{#if data.editable && (draft ? app.draft?.active : app.started)}<button
 					type="button"
 					class={iconBtn}
 					aria-label="Capture card image"
-					title="Capture card image from this view"
+					title="Capture card image from this view. It becomes a working-copy change."
 					onclick={() =>
 						appFrame &&
 						imageAction(
 							async () => savePreview('webapp', app.id, await captureElement(appFrame!)),
-							'Card image saved from the running app.'
+							'Card image added to the working copy. Commit it to keep it.'
 						)}><Camera size={16} /></button
 				>{/if}
 			<button
@@ -1475,7 +1479,9 @@
 											const target = drawer;
 											void imageAction(
 												async () => savePreview(target.kind, target.id, await fileToPreview(file)),
-												'Card image saved.'
+												target.kind === 'webapp'
+													? 'Card image added to the working copy. Open it and commit the change.'
+													: 'Card image saved.'
 											);
 										}
 									}}

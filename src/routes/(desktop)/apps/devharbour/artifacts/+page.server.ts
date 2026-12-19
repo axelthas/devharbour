@@ -1,3 +1,4 @@
+import { heldVersion } from '$lib/artifactMarketplace';
 import { error, fail, redirect } from '@sveltejs/kit';
 import { pageLibrary } from '$lib/server/artifacts/pages';
 import { saveArtifactSecret } from '$lib/server/artifacts/secrets';
@@ -348,6 +349,10 @@ export const actions: Actions = {
 			const tag = String(form.get('tag') ?? '').trim() || undefined;
 			if (tag && !/^v[1-9][0-9]{0,8}$/.test(tag)) throw new Error('Choose a listed version.');
 			const listed = await marketplace.find(project, tag);
+			// One Library copy per version. Another copy of the same version is a fork.
+			const copies = [...(await listWebApps()), ...(await pageLibrary.list())];
+			if (copies.some((copy) => heldVersion(copy, project) === listed.tag))
+				throw new Error(`${listed.tag} is already in your Library. Open it there, or fork it.`);
 			if (listed.kind === 'page') {
 				view = 'page';
 				const { listed: installed, html } = await marketplace.pageContent(project, tag);
