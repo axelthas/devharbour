@@ -191,6 +191,23 @@ export function emptyEntriesTar(entries: TarEntry[]): Buffer {
 	return Buffer.concat([...blocks, Buffer.alloc(1024)]);
 }
 
+/** Build a tar archive of one regular file at the destination root, owned by the given IDs. */
+export function ownedFileTar(
+	name: string,
+	content: Buffer,
+	mode: number,
+	owner: number,
+	group: number
+): Buffer {
+	if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,98}$/.test(name)) throw new Error('Invalid archive entry.');
+	return Buffer.concat([
+		tarHeader(name, false, mode, owner, group, content.length),
+		content,
+		Buffer.alloc((512 - (content.length % 512)) % 512),
+		Buffer.alloc(1024)
+	]);
+}
+
 /** Build a tar archive of one directory that holds one file. Both belong to root. */
 export function singleFileTar(
 	directory: string,
