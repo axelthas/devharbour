@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { artifactWorkflow, type WorkflowInput } from './artifactRelease';
+import { artifactWorkflow, publishedRelease, type WorkflowInput } from './artifactRelease';
 
 const published = { v3: { commit: 'published-metadata', workingCommit: 'one', published: true } };
 const base: WorkflowInput = {
@@ -76,5 +76,31 @@ describe('artifact workflow stage', () => {
 			stage: 'commits',
 			next: 'Fork this artifact to make and release changes.'
 		});
+	});
+});
+
+describe('published release summary', () => {
+	it('reports a saved version and whether it is listed', () => {
+		const versions = {
+			v2: { commit: 'meta', workingCommit: 'one' },
+			v3: { commit: 'm3', workingCommit: 'one', published: true }
+		};
+		expect(publishedRelease({ commit: 'one', versions })).toEqual({
+			tag: 'v3',
+			marketplace: 'listed'
+		});
+		expect(publishedRelease({ commit: 'one', versions: { v2: versions.v2 } })).toEqual({
+			tag: 'v2',
+			marketplace: 'saved'
+		});
+	});
+
+	it('falls back to the installed release, then to no version', () => {
+		const installed = { tag: 'v1', commit: 'one' };
+		expect(publishedRelease({ commit: 'one', installed })).toEqual({
+			tag: 'v1',
+			marketplace: 'installed'
+		});
+		expect(publishedRelease({ commit: 'two', installed })).toEqual({ marketplace: 'none' });
 	});
 });

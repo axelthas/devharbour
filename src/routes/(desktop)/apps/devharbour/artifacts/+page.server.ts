@@ -590,15 +590,20 @@ export const actions: Actions = {
 	stop: async ({ request, url }) => {
 		let id: string;
 		let library: boolean;
+		let working: boolean;
 		try {
 			const form = await request.formData();
 			id = field(form, 'id');
 			library = form.get('return') === 'library';
+			working = form.get('return') === 'working';
 			await stopWebApp(id);
 		} catch (cause) {
 			return failure(cause, 'Could not stop the web app.');
 		}
-		redirect(303, library ? url.pathname : `${url.pathname}?app=${id}`);
+		redirect(
+			303,
+			library ? url.pathname : `${url.pathname}?app=${id}${working ? '&working=1' : ''}`
+		);
 	},
 	delete: async ({ request, url }) => {
 		try {

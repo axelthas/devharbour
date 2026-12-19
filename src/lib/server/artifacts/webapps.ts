@@ -1331,12 +1331,17 @@ async function stop(app: WebApp) {
 	});
 }
 
-/** Stop the installed version; there is no change to any source container. */
+/**
+ * Stop the published runner and the working-copy runner. They are separate containers.
+ * The working copy keeps its files and Git state; only its runner stops.
+ */
 export async function stopWebApp(id: string) {
 	return exclusive(id, async () => {
 		const app = await findWebApp(id);
 		if (!app) throw new Error('Web app not found.');
 		await stop(app);
+		const current = await requireWebApp(id);
+		if (current.draft?.active) await pauseDraft(current);
 	});
 }
 
