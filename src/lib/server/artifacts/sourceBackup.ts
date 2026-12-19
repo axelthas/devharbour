@@ -2,6 +2,7 @@
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { marketplace, MarketplaceError } from './marketplace.js';
+import { ownsOrigin, type ArtifactOrigin } from './ownership.js';
 
 const git = promisify(execFile);
 
@@ -69,6 +70,48 @@ async function transfer(repo: string, auth: Record<string, string>, args: string
 		}
 	);
 }
+
+/**
+ * Link an owned install to its origin project and fetch the origin branch.
+ * The caller must check that its local history continues from the returned head.
+ */
+export async function originSource(origin: ArtifactOrigin, repo: string) {
+	const { source, hasToken } = await marketplace.status();
+	if (!source || !hasToken)
+		throw new MarketplaceError('Connect GitLab in Artifacts before backing up.');
+	if (!(await ownsOrigin(origin)))
+		throw new MarketplaceError('You cannot push to the source project. Fork it to edit.');
+	const project = await marketplace.sourceProject({
+		projectId: origin.projectId,
+		path: origin.path,
+		host: source.host
+	});
+	const branch = artifactBranch(project.defaultBranch);
+	const remote = await marketplace.checkedRemote(project.httpUrl, project.path);
+	const auth = await marketplace.gitEnv(remote);
+	// A web app install is a shallow clone. Fetch its full history for the ancestry check.
+	const shallow =
+		(await transfer(repo, {}, ['rev-parse', '--is-shallow-repository'])).stdout.trim() === 'true';
+	try {
+		await transfer(repo, auth, [
+			'fetch',
+			'--no-tags',
+			...(shallow ? ['--unshallow'] : []),
+			'--',
+			remote,
+			`refs/heads/${branch}`
+		]);
+	} catch {
+		throw new MarketplaceError(`Could not read ${project.path}. Check your GitLab access.`);
+	}
+	const head = (await transfer(repo, {}, ['rev-parse', 'FETCH_HEAD^{commit}'])).stdout.trim();
+	const link: SourceLink = { projectId: project.id, path: project.path, host: source.host, branch };
+	return { link, head };
+}
+
+/** The message for an origin that changed after the install. */
+export const ORIGIN_CHANGED =
+	'The source project changed after this install. Install its latest version or fork it.';
 
 /** Persist the project identity before pushing so a failed push can safely reuse that project. */
 export async function backupSource(input: {

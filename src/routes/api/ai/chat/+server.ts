@@ -16,6 +16,7 @@ import { findWebApp } from '$lib/server/artifacts/webapps';
 import { openDraftAccess } from '$lib/server/artifacts/agentTools';
 import { stopExecution } from '$lib/server/brain/executions';
 import { pageLibrary } from '$lib/server/artifacts/pages';
+import { artifactEditable } from '$lib/server/artifacts/ownership';
 import {
 	AGENT_ROOT,
 	AGENT_CONTEXT_NAME,
@@ -286,21 +287,20 @@ async function sessions() {
 	);
 }
 
-/** Resolve only editable local projects. Installed copies must be forked before opening chat. */
+/** Resolve only editable projects. Installs from projects the operator does not own must be forked. */
 async function verifyEditor(value: unknown): Promise<ArtifactEditor> {
 	const editor = value as Partial<ArtifactEditor> | undefined;
 	const artifact = id(editor?.id, ARTIFACT_ID);
 	if (editor?.kind === 'page') {
 		const entry = (await pageLibrary.list()).find((item) => item.id === artifact);
 		if (!entry) error(404, 'Page not found.');
-		if (entry.origin && !entry.sourceLink) error(403, 'Fork this Page before editing.');
+		if (!(await artifactEditable(entry, 'page'))) error(403, 'Fork this Page before editing.');
 		return { id: artifact, kind: 'page' };
 	}
 	if (editor?.kind === 'webapp') {
 		const app = await findWebApp(artifact);
 		if (!app) error(404, 'Web app not found.');
-		if ((app.origin || app.source) && !app.sourceLink)
-			error(403, 'Fork this web app before editing.');
+		if (!(await artifactEditable(app, 'webapp'))) error(403, 'Fork this web app before editing.');
 		return { id: artifact, kind: 'webapp' };
 	}
 	error(400, 'Choose an artifact type.');

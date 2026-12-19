@@ -47,7 +47,12 @@ workflow. Its data is simulated. The requirements below govern production behavi
   entries. External MCP activity opens in the editor, not in a separate chat. `artifact_edit` accepts an optional
   overall goal and reported agent name. The Brain timeline shows live intent, command-level goals, output and
   access controls. It does not claim to know an external agent's identity when none is reported. An external Page edit can report its name and goal with `artifact_update`; the editor records the completed staging action.
-- Installed Marketplace copies without a linked working project are read-only. **Fork to edit** starts a
+- An installed Marketplace copy is editable when GitLab reports contributor access (Developer or
+  higher) on its origin project on the configured host. The server decides this; the UI does not
+  guess from names. **Connect to GitLab** links such a copy to its origin project before the first
+  push. A Page gets a merge commit on top of the origin branch. A web app must continue the origin
+  branch. DevHarbour refuses the link when the origin changed after the install.
+- Other installed Marketplace copies without a linked working project are read-only. **Fork to edit** starts a
   reviewed GitLab fork in the selected namespace without changing the installed copy. **Request merge
   upstream** is shown only when GitLab reports contributor access on the upstream project.
 - Review the working preview before committing or discarding. Both actions reject a stale working revision.
