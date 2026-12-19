@@ -34,6 +34,18 @@ workflow. Its data is simulated. The requirements below govern production behavi
 
 ## Behavior
 
+### Agent activity in a web app
+
+An authenticated Agent may provide an optional overall goal to `artifact_edit`. After DevHarbour
+verifies the web app runner, it associates the grant with the exact artifact ID. The library
+shows a link while that grant exists: it distinguishes a running command from idle access. The
+link opens the web app with its agent activity inside the artifact view. The same Brain timeline
+shows the reported goal, current intent, commands, output and grant controls. When no goal is
+reported the panel says so. The activity is retained only as long as the existing Brain status
+retains it, and may be lost on restart. This is not a new Agent chat or a Page working-copy
+implementation. Issue [#122](https://github.com/axelthas/devharbour/issues/122) tracks those and
+the rest of the unified workflow.
+
 ### Artifact kinds
 
 DevHarbour has exactly two artifact kinds. Each kind has a fixed contract.

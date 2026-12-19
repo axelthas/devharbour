@@ -205,6 +205,8 @@ export function grantView(grant: BrainGrant): BrainGrantView {
 		...(grant.allowScreenshot ? { allowScreenshot: true } : {}),
 		...(grant.allowScreenshot && grant.allowInput ? { allowInput: true } : {}),
 		intent: grant.intent,
+		artifactGoal: grant.artifactGoal,
+		artifactId: grant.artifactId,
 		...(grant.timeRequest?.status === 'pending'
 			? { timeRequest: { ...grant.timeRequest, at: new Date(grant.timeRequest.at).toISOString() } }
 			: {}),
