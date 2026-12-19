@@ -42,8 +42,7 @@ shows a link while that grant exists: it distinguishes a running command from id
 link opens the web app with its agent activity inside the artifact view. The same Brain timeline
 shows the reported goal, current intent, commands, output and grant controls. When no goal is
 reported the panel says so. The activity is retained only as long as the existing Brain status
-retains it, and may be lost on restart. This is not a new Agent chat or a Page working-copy
-implementation. Issue [#122](https://github.com/axelthas/devharbour/issues/122) tracks those and
+retains it, and may be lost on restart. This does not add Agent chat or Page command telemetry. Issue [#122](https://github.com/axelthas/devharbour/issues/122) tracks those and
 the rest of the unified workflow.
 
 ### Artifact kinds
@@ -87,7 +86,7 @@ DevHarbour has exactly two artifact kinds. Each kind has a fixed contract.
 - Each artifact is one Git repository under `/dashboard-ai/artifacts/<id>` in the existing
   AI volume. The library is the source of truth. An Agent session links to artifacts; it
   does not own them.
-- Every save is a commit. A published web app version is a tag (`v<N>`).
+- Working-copy edits do not create commits. Saving a version tags a committed revision. Publishing adds the matching Marketplace marker.
 - The Page compatibility bridge captures distinct HTML versions observed by the Agent while
   it refreshes the session artifact list. The library imports legacy and offline-session
   Pages on open without rewriting their source files. It cannot recover files overwritten
@@ -300,7 +299,13 @@ Screenshots from a disposable dashboard: [Library](screenshots/library.jpg),
   risk acceptance still needs an operator review.
 - The grant lasts 240 minutes and ends when the draft stops. The operator can revoke it
   from Brain access at any time.
-- `artifact_update` saves new HTML as the next version of an existing Page.
+- `artifact_update` replaces the uncommitted HTML of an editable Page. The Library links to the
+  working preview. The operator explicitly commits the reviewed revision; review again if an
+  agent replaced it. The latest committed view and existing Marketplace release do not change
+  during staging. Saving or publishing a version waits for Page changes to be committed.
+- A working copy persists across restarts. After the first staged edit, legacy scratch imports
+  no longer write to that Page. An installed Page with no linked working project must be forked
+  before staging changes.
 - Published runners never receive automatic access. Publishing, connections, secrets and
   Git actions stay with the operator.
 
@@ -412,7 +417,7 @@ it does not poll for changes on GitLab.
 
 1. Connect GitLab in **Artifacts → Marketplace**. Create a disposable Page or web app.
 2. Commit changes. Agents can supply `commit_message` (subject and optional body) to
-   `artifact_save` for web apps or `artifact_update` for Pages. The tool still uses the
+   `artifact_save` for web apps, or `artifact_update` followed by an explicit operator commit for Pages. The tool still uses the
    existing file and draft-access checks. A commit does not create a version or list it.
 3. In **Library**, select **Back up**, review the project and visibility, then push. This
    uploads the working history and sets the configured artifact topic (default

@@ -55,10 +55,12 @@ describe.skipIf(!image)('seamless artifact editing', () => {
 		await rm(root, { recursive: true, force: true });
 	});
 
-	it('updates an existing Page as a new version', async () => {
+	it('stages a Page edit without changing its committed version', async () => {
 		const page = await call('artifact_create', { kind: 'page', name: 'Tide', html: '<p>one</p>' });
 		const updated = await call('artifact_update', { id: page.id, html: '<p>two</p>' });
-		expect(updated).toMatchObject({ id: page.id, kind: 'page' });
+		expect(updated).toMatchObject({ id: page.id, kind: 'page', pending: true });
+		const { pageLibrary } = await import('./pages');
+		expect(await pageLibrary.preview(String(page.id))).toMatchObject({ html: '<p>one</p>' });
 		await expect(call('artifact_update', { id: 'a'.repeat(64), html: '<p>x</p>' })).rejects.toThrow(
 			'Page not found.'
 		);
