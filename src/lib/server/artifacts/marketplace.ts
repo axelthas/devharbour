@@ -584,6 +584,22 @@ export function createMarketplace(
 		);
 	}
 
+	/** Verify the exact installed release against GitLab, not the Marketplace cache. */
+	async function isPublishedVersion(project: ForgeProject, tag: string, commit: string) {
+		if (!/^v[1-9][0-9]{0,8}$/.test(tag) || !/^[a-f0-9]{40}$/.test(commit)) return false;
+		const [version, marker] = await Promise.all([
+			tagAt(project.id, tag),
+			tagAt(project.id, `marketplace/${tag}`)
+		]);
+		const message = marker?.message?.trim();
+		const expected = `DevHarbour project ${project.id}`;
+		return (
+			version?.commit?.id === commit &&
+			marker?.commit?.id === commit &&
+			(!(project.forkOf || message?.startsWith('DevHarbour project ')) || message === expected)
+		);
+	}
+
 	/** Create an immutable tag, or recover if a retry already created it at the same commit. */
 	async function writeTag(id: number, name: string, commit: string, message?: string) {
 		const matches = (tag?: GitLabTag) =>
@@ -1205,6 +1221,7 @@ export function createMarketplace(
 		preview,
 		ensureProject,
 		sourceProject,
+		isPublishedVersion,
 		canContribute,
 		versionFor,
 		saveVersion,

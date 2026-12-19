@@ -11,6 +11,7 @@
 		versions?: Record<string, ReleaseVersion>;
 		editable: boolean;
 		connected: boolean;
+		installed?: { tag: string; commit: string };
 		onVersions: () => void;
 	}
 	let {
@@ -22,9 +23,12 @@
 		versions,
 		editable,
 		connected,
+		installed,
 		onVersions
 	}: Props = $props();
-	let current = $derived(artifactWorkflow({ working, commit, versions, editable, connected }));
+	let current = $derived(
+		artifactWorkflow({ working, commit, versions, editable, connected, installed })
+	);
 	const stages = $derived([
 		{ id: 'changes', label: 'Changes', icon: Pencil, value: changes, hint: 'Working copy · local' },
 		{
@@ -45,8 +49,16 @@
 			id: 'marketplace',
 			label: 'Marketplace',
 			icon: Store,
-			value: published ? `marketplace/${published}` : 'No recorded listing',
-			hint: 'Latest recorded publication'
+			value: published
+				? `marketplace/${published}`
+				: installed
+					? `Installed from ${installed.tag}`
+					: 'No recorded listing',
+			hint: published
+				? 'Latest recorded publication'
+				: installed
+					? 'Marketplace origin'
+					: 'Publication history'
 		}
 	]);
 </script>

@@ -301,6 +301,7 @@
 
 	function sourceState(card: BackupCard) {
 		const link = sourceLink(card);
+		if (!link && card.app?.installedTag) return 'Installed';
 		if (ownedOrigin(card)) return 'Not connected';
 		if (!link && (card.app?.origin || card.page?.origin || card.app?.source)) return 'Installed';
 		const commit = card.app?.draft?.saved ?? card.app?.commit ?? card.page?.commit;
@@ -385,7 +386,11 @@
 {#snippet connectSource(card: BackupCard)}
 	{@const origin = ownedOrigin(card)}
 	{#if origin}
-		<form method="POST" action="?/backupSource" use:enhance={submit}>
+		<form
+			method="POST"
+			action={`?/backupSource&${new URLSearchParams({ [card.kind === 'page' ? 'page' : 'app']: card.id, ...(page.url.searchParams.get('working') === '1' ? { working: '1' } : {}) })}`}
+			use:enhance={submit}
+		>
 			<input type="hidden" name="id" value={card.id} /><input
 				type="hidden"
 				name="kind"
@@ -535,6 +540,12 @@
 					</form>
 				{/if}
 			{:else}
+				{#if !app.draft && !brimiBusy[app.id]}{@render connectSource({
+						id: app.id,
+						name: app.name,
+						kind: 'webapp',
+						app
+					})}{/if}
 				<form
 					method="POST"
 					action={`?/${app.started ? 'stop' : 'start'}&app=${app.id}`}
@@ -625,6 +636,9 @@
 			versions={app.sourceLink?.versions}
 			editable={appEditable}
 			connected={Boolean(app.sourceLink)}
+			installed={!app.sourceLink && app.installedTag
+				? { tag: app.installedTag, commit: app.commit }
+				: undefined}
 			changes={brimiBusy[app.id] || artifactGrant(app.id)?.runningExecutions
 				? 'Agent editing'
 				: app.work
@@ -1824,7 +1838,10 @@
 		<span
 			class="shrink-0 font-medium {state === 'Local only' || state === 'Unpushed changes'
 				? 'text-[#8b5b10] dark:text-[#ebcb8b]'
-				: 'opacity-80'}">{state}</span
+				: 'opacity-80'}"
+			>{state === 'Installed' && card.app?.installedTag
+				? `Installed from ${card.app.installedTag}`
+				: state}</span
 		>
 		{#if ownedOrigin(card)}{@const origin = ownedOrigin(card)!}<a
 				class="min-w-0 flex-1 truncate underline opacity-80"
@@ -1838,7 +1855,8 @@
 				href={`https://${link.host}/${link.path}`}
 				target="_blank"
 				rel="noreferrer"
-				title={link.path}>{link.path}</a
+				title={link.branch ? `${link.path} · ${link.branch}` : link.path}
+				>{link.path}{link.branch ? ` · ${link.branch}` : ''}</a
 			>{/if}
 		{#if state !== 'Installed' && state !== 'Synced' && state !== 'Not connected'}
 			<button type="button" class="{btn} ml-auto shrink-0" onclick={() => askBackup(card)}

@@ -50,8 +50,11 @@ workflow. Its data is simulated. The requirements below govern production behavi
 - An installed Marketplace copy is editable when GitLab reports contributor access (Developer or
   higher) on its origin project on the configured host. The server decides this; the UI does not
   guess from names. **Connect to GitLab** links such a copy to its origin project before the first
-  push. A Page gets a merge commit on top of the origin branch. A web app must continue the origin
-  branch. DevHarbour refuses the link when the origin changed after the install.
+  push. A Page gets a merge commit on top of the origin branch. A web app uses the default branch
+  when its local history includes the branch tip. Otherwise, it can push to a per-install working
+  branch in the same project if GitLab still confirms the installed release and the local commit
+  descends from it. DevHarbour does not move the default branch or an existing tag in this case.
+  An installed release is shown separately from a synced working branch.
 - Other installed Marketplace copies without a linked working project are read-only. **Fork to edit** starts a
   reviewed GitLab fork in the selected namespace without changing the installed copy. **Request merge
   upstream** is shown only when GitLab reports contributor access on the upstream project.
