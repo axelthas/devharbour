@@ -3,6 +3,8 @@ import { execFile } from 'node:child_process';
 import {
 	artifactVersion,
 	backupSource,
+	ORIGIN_CHANGED,
+	originSource,
 	type BackupOptions,
 	type SourceLink
 } from './sourceBackup.js';
@@ -30,6 +32,7 @@ import { planBindings, type AppBinding, type ServiceEndpoint } from './bindings.
 import { artifactRemote, newestAppTag, reviewAppCommit } from './gitCandidate.js';
 import { artifactDescription, needsUpdateReview, type AppManifest } from './manifest.js';
 import { marketplace } from './marketplace.js';
+import { requireEditable } from './ownership.js';
 import { defaultPreview, PREVIEW_LIMIT, validPreview } from './preview.js';
 import {
 	buildApp,
@@ -602,7 +605,7 @@ export async function editWebApp(id: string) {
 	monitorDrafts();
 	return exclusive(id, async () => {
 		const app = await requireWebApp(id);
-		requireEditableApp(app);
+		await requireEditableApp(app);
 		const path = pathOf(id);
 		const old = app.draft;
 		const inspected = old ? await inspectDraftApp(docker, id, old) : undefined;
@@ -687,10 +690,29 @@ async function sweepDrafts(now = Date.now()) {
 	}
 }
 
-/** Reject uncontrolled source imports and edits to Marketplace installs until forked. */
-function requireEditableApp(app: WebApp) {
-	if ((app.origin || app.source) && !app.sourceLink)
-		throw new Error('This web app is installed read-only. Fork it to edit.');
+/** Reject uncontrolled source imports and edits to installs from projects the operator does not own. */
+async function requireEditableApp(app: WebApp) {
+	await requireEditable(app, 'webapp');
+}
+
+/**
+ * Link an owned install to its origin project before the first push.
+ * The install continues the origin history, so the push must be a fast-forward.
+ */
+async function connectOrigin(app: WebApp): Promise<WebApp> {
+	if (app.sourceLink || !app.origin) return app;
+	await requireEditableApp(app);
+	const path = pathOf(app.id);
+	const { link, head } = await originSource(app.origin, join(path, 'repo.git'));
+	const commit = app.draft?.saved ?? app.commit;
+	try {
+		await git(path, '--git-dir=repo.git', 'merge-base', '--is-ancestor', head, commit);
+	} catch {
+		throw new Error(ORIGIN_CHANGED);
+	}
+	const linked = { ...app, sourceLink: link };
+	await state(path, 'webapp.json', linked);
+	return linked;
 }
 
 /** Prevent starts of new commands while a working-copy mutation holds the same app lock. */
@@ -763,7 +785,7 @@ export async function saveWebAppDraft(
 ) {
 	return exclusive(id, async () => {
 		const app = await requireWebApp(id);
-		requireEditableApp(app);
+		await requireEditableApp(app);
 		const draft = app.draft;
 		if (!draft?.active) throw new Error('Open the working copy before committing.');
 		await requireAccess?.(draft.container);
@@ -808,7 +830,7 @@ export async function saveWebAppDraft(
 export async function discardWebAppChanges(id: string, expectedTree: string) {
 	return exclusive(id, async () => {
 		const app = await requireWebApp(id);
-		requireEditableApp(app);
+		await requireEditableApp(app);
 		const previous = app.draft;
 		const reviewed = await currentAppTree(app);
 		if (!previous || !reviewed?.files.length || reviewed.tree !== expectedTree)
@@ -1063,9 +1085,10 @@ export async function shareWebApp(id: string, remoteValue: string, tag: string) 
 /** Back up the latest saved draft, or the installed revision if there is no saved draft. */
 export async function backupWebApp(id: string, options: BackupOptions) {
 	return exclusive(id, async () => {
-		const app = await requireWebApp(id);
-		if (!app.sourceLink && (app.origin || app.source))
+		const found = await requireWebApp(id);
+		if (!found.sourceLink && !found.origin && found.source)
 			throw new Error('An installed app is not an editable source project.');
+		const app = await connectOrigin(found);
 		const path = pathOf(id);
 		const commit = app.draft?.saved ?? app.commit;
 		await reviewAppCommit(join(path, 'repo.git'), commit, await template());
@@ -1241,13 +1264,14 @@ export async function publicationCommit(app: WebApp, description: string) {
 /** Tag the latest committed draft, or publish a previously tagged version. */
 export async function webAppVersion(id: string, tag?: string) {
 	return exclusive(id, async () => {
-		const app = await requireWebApp(id);
-		requireEditableApp(app);
-		const snapshot = await currentAppTree(app);
+		const found = await requireWebApp(id);
+		await requireEditableApp(found);
+		const snapshot = await currentAppTree(found);
 		if (snapshot?.files.length)
 			throw new Error('Commit the working copy before saving or publishing a version.');
-		if (app.draft && !snapshot)
+		if (found.draft && !snapshot)
 			throw new Error('Open the working preview to confirm there are no uncommitted changes.');
+		const app = await connectOrigin(found);
 		const description = artifactDescription(app.description) ?? '';
 		if (tag && description.length < 20)
 			throw new Error('Describe what the app is for in at least 20 characters.');

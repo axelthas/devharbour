@@ -37,6 +37,7 @@ import {
 } from '$lib/server/artifacts/webapps';
 import type { AppBinding } from '$lib/server/artifacts/bindings';
 import type { Actions, PageServerLoad } from './$types';
+import { artifactEditable, type EditableArtifact } from '$lib/server/artifacts/ownership';
 
 const ID = /^[a-f0-9]{64}$/;
 
@@ -44,20 +45,33 @@ const ID = /^[a-f0-9]{64}$/;
 export const load: PageServerLoad = async ({ url, setHeaders }) => {
 	setHeaders({ 'cache-control': 'no-store' });
 	const market = { ...(await marketplace.status()), callback: publicCallback(url) };
-	const none = { market, listing: null, forkCandidate: null, canContribute: false };
-	const editingSource = async (
-		origin: { projectId: number; webUrl: string } | undefined,
-		source?: { forkOf?: number; host: string }
-	) => {
-		if (!market.source || !market.hasToken) return {};
+	const none = {
+		market,
+		listing: null,
+		forkCandidate: null,
+		canContribute: false,
+		editable: false
+	};
+	// Decide editability on the server. An install from an owned GitLab project stays editable.
+	const editingSource = async (item: EditableArtifact, kind: 'page' | 'webapp') => {
+		const editable = await artifactEditable(item, kind);
+		const { origin } = item;
+		const source = item.sourceLink as { forkOf?: number; host: string } | undefined;
+		if (!market.source || !market.hasToken) return { editable };
 		if (source?.forkOf)
-			return { canContribute: await marketplace.canContribute(source.forkOf, source.host) };
-		if (!source && origin) {
+			return {
+				editable,
+				canContribute: await marketplace.canContribute(source.forkOf, source.host)
+			};
+		if (!editable && !source && origin) {
 			const host = URL.parse(origin.webUrl)?.hostname;
-			if (host !== market.source.host) return {};
-			return { forkCandidate: await marketplace.find(origin.projectId).catch(() => null) };
+			if (host !== market.source.host) return { editable };
+			return {
+				editable,
+				forkCandidate: await marketplace.find(origin.projectId).catch(() => null)
+			};
 		}
-		return {};
+		return { editable };
 	};
 	const pageId = url.searchParams.get('page');
 	const appId = url.searchParams.get('app');
@@ -80,7 +94,7 @@ export const load: PageServerLoad = async ({ url, setHeaders }) => {
 			review: null,
 			targets: [],
 			...none,
-			...(await editingSource(entry.origin, entry.sourceLink))
+			...(await editingSource(entry, 'page'))
 		};
 	}
 	if (appId) {
@@ -102,7 +116,7 @@ export const load: PageServerLoad = async ({ url, setHeaders }) => {
 			review: null,
 			targets: [],
 			...none,
-			...(await editingSource(app.origin, app.sourceLink))
+			...(await editingSource(app, 'webapp'))
 		};
 	}
 	if (reviewId) {

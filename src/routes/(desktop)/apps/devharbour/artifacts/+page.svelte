@@ -292,8 +292,16 @@
 		return card.app?.sourceLink ?? card.page?.sourceLink;
 	}
 
+	/** Return the origin of an editable install that has no source link yet. */
+	function ownedOrigin(card: BackupCard) {
+		if (sourceLink(card) || !data.editable) return undefined;
+		const open = card.kind === 'page' ? data.detail?.id : data.app?.id;
+		return open === card.id ? (card.app?.origin ?? card.page?.origin) : undefined;
+	}
+
 	function sourceState(card: BackupCard) {
 		const link = sourceLink(card);
+		if (ownedOrigin(card)) return 'Not connected';
 		if (!link && (card.app?.origin || card.page?.origin || card.app?.source)) return 'Installed';
 		const commit = card.app?.draft?.saved ?? card.app?.commit ?? card.page?.commit;
 		if (!link?.pushed) return 'Local only';
@@ -374,13 +382,34 @@
 
 <!-- eslint-disable svelte/no-navigation-without-resolve -- query links append search parameters to resolved paths -->
 
+{#snippet connectSource(card: BackupCard)}
+	{@const origin = ownedOrigin(card)}
+	{#if origin}
+		<form method="POST" action="?/backupSource" use:enhance={submit}>
+			<input type="hidden" name="id" value={card.id} /><input
+				type="hidden"
+				name="kind"
+				value={card.kind}
+			/><input type="hidden" name="slug" value={origin.path.split('/').at(-1)} />
+			<button
+				class={primary}
+				disabled={pending}
+				title={`Save versions of this artifact in ${origin.path}`}
+				><GitBranch size={14} /> Connect to GitLab</button
+			>
+		</form>
+	{/if}
+{/snippet}
+
 {#snippet nextRelease(card: BackupCard, locked: boolean)}
 	{@const status = release(card)}
 	{@const commit = card.app?.draft?.saved ?? card.app?.commit ?? card.page?.commit}
 	{@const versioned =
 		status.latest && (status.latest.workingCommit ?? status.latest.commit) === commit}
 	{@const tag = versioned && status.latest && !status.latest.published ? status.saved : undefined}
-	{#if !locked && sourceLink(card) && (tag || !versioned)}
+	{#if !locked && ownedOrigin(card)}{@render connectSource(
+			card
+		)}{:else if !locked && sourceLink(card) && (tag || !versioned)}
 		<form
 			method="POST"
 			action={`?/artifactVersion&${new URLSearchParams({ [card.kind === 'page' ? 'page' : 'app']: card.id, ...(card.kind === 'webapp' ? { working: '1' } : {}) })}`}
@@ -436,7 +465,7 @@
 {/if}
 {#if data.app}
 	{@const app = data.app}
-	{@const appEditable = !((app.origin || app.source) && !app.sourceLink)}
+	{@const appEditable = data.editable}
 	{@const appRelease = release({ id: app.id, name: app.name, kind: 'webapp', app })}
 	{@const publishable = Boolean(app.draft?.saved && app.draft.saved !== app.commit)}
 	<section class="flex h-full min-h-0 flex-col" aria-label="Web app">
@@ -911,7 +940,7 @@
 	</section>
 {:else if data.detail}
 	{@const detail = data.detail}
-	{@const pageEditable = !(detail.origin && !detail.sourceLink)}
+	{@const pageEditable = data.editable}
 	{@const pageCard = { id: detail.id, name: detail.name, kind: 'page' as const, page: detail }}
 	{@const workingPage = page.url.searchParams.get('working') === '1' && detail.work}
 	<section class="flex h-full min-h-0 flex-col" aria-label="Page preview">
@@ -1781,6 +1810,13 @@
 				? 'text-[#8b5b10] dark:text-[#ebcb8b]'
 				: 'opacity-80'}">{state}</span
 		>
+		{#if ownedOrigin(card)}{@const origin = ownedOrigin(card)!}<a
+				class="min-w-0 flex-1 truncate underline opacity-80"
+				href={`https://${data.market.source?.host}/${origin.path}`}
+				target="_blank"
+				rel="noreferrer"
+				title={origin.path}>{origin.path}</a
+			>{/if}
 		{#if link}<a
 				class="min-w-0 flex-1 truncate underline opacity-80"
 				href={`https://${link.host}/${link.path}`}
@@ -1788,7 +1824,7 @@
 				rel="noreferrer"
 				title={link.path}>{link.path}</a
 			>{/if}
-		{#if state !== 'Installed' && state !== 'Synced'}
+		{#if state !== 'Installed' && state !== 'Synced' && state !== 'Not connected'}
 			<button type="button" class="{btn} ml-auto shrink-0" onclick={() => askBackup(card)}
 				>{link ? 'Push to GitLab' : 'Back up'}</button
 			>
@@ -1916,6 +1952,10 @@
 						{form.message}
 					</p>{/if}
 			{/if}
+		{:else if ownedOrigin(card)}<p class="text-xs opacity-80">
+				This install comes from your GitLab project {ownedOrigin(card)?.path}. Connect to GitLab to
+				save and publish new versions there.
+			</p>
 		{:else if sourceState(card) === 'Installed'}<p class="text-xs opacity-80">
 				Fork this artifact in Marketplace to save and publish your own versions.
 			</p>

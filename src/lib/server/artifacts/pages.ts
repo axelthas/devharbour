@@ -23,10 +23,13 @@ import {
 	artifactVersion,
 	backupSource,
 	fetchArtifactFork,
+	ORIGIN_CHANGED,
+	originSource,
 	type BackupOptions,
 	type SourceLink
 } from './sourceBackup.js';
 import { defaultPreview, PREVIEW_LIMIT, validPreview } from './preview.js';
+import { requireEditable } from './ownership.js';
 
 const ARTIFACT_ROOT = process.env.DASHBOARD_ARTIFACT_ROOT ?? join(dirname(AGENT_ROOT), 'artifacts');
 const ID = /^[a-f0-9]{64}$/;
@@ -256,13 +259,45 @@ export function createPageLibrary(root = ARTIFACT_ROOT, sessions = AGENT_ROOT) {
 		return { id, name: label, kind: 'page' };
 	}
 
-	/** An installed source is not a writable working project until explicitly forked. */
+	/** An install is writable only from an owned origin project, or after an explicit fork. */
 	async function editable(path: string) {
 		const source = await metadata(path);
 		if (source.kind !== 'page') throw new Error('Page not found.');
-		if (source.origin && !source.sourceLink)
-			throw new Error('This Page is installed read-only. Fork it to edit.');
+		await requireEditable(source, 'page');
 		return source;
+	}
+
+	/**
+	 * Link an owned install to its origin project before the first push.
+	 * The install has local history only, so add a merge commit on top of the origin branch.
+	 * Refuse when the origin Page changed after the install, so no remote change is lost.
+	 */
+	async function connectOrigin(id: string, path: string, page: PageSource) {
+		if (page.sourceLink || !page.origin) return page;
+		await requireEditable(page, 'page');
+		const { link, head } = await originSource(page.origin, join(path, '.git'));
+		const local = (await git(path, 'rev-parse', 'HEAD')).trim();
+		const roots = (await git(path, 'rev-list', '--max-parents=0', local)).trim().split('\n');
+		const installed = roots.length === 1 ? await git(path, 'show', `${roots[0]}:index.html`) : '';
+		const remote = await git(path, 'show', `${head}:index.html`).catch(() => undefined);
+		if (!installed || remote !== installed) throw new Error(ORIGIN_CHANGED);
+		const commit = (
+			await git(
+				path,
+				'commit-tree',
+				`${local}^{tree}`,
+				'-p',
+				head,
+				'-p',
+				local,
+				'-m',
+				'Connect Page to its source project'
+			)
+		).trim();
+		// Move HEAD only if no commit was added since the read above.
+		await git(path, 'update-ref', 'HEAD', commit, local);
+		await links(id, { sourceLink: link });
+		return { ...page, sourceLink: link };
 	}
 
 	/** Record replacement HTML without touching the committed Page or published version. */
@@ -648,9 +683,7 @@ export function createPageLibrary(root = ARTIFACT_ROOT, sessions = AGENT_ROOT) {
 		try {
 			const path = await directory(id);
 			if (!path) throw new Error('Page not found.');
-			const page = await metadata(path);
-			if (page.origin && !page.sourceLink)
-				throw new Error('A Marketplace install is not an editable source project.');
+			const page = await connectOrigin(id, path, await metadata(path));
 			await backupSource({
 				name: page.name,
 				commit: (await git(path, 'rev-parse', 'HEAD')).trim(),
@@ -674,7 +707,7 @@ export function createPageLibrary(root = ARTIFACT_ROOT, sessions = AGENT_ROOT) {
 				throw new Error('Commit the working copy before saving or publishing a version.');
 			const path = await directory(id);
 			if (!path) throw new Error('Page not found.');
-			const page = await metadata(path);
+			const page = await connectOrigin(id, path, await metadata(path));
 			const description = artifactDescription(page.description) ?? '';
 			if (tag && description.length < 20)
 				throw new Error('Describe what the Page is for in at least 20 characters.');
