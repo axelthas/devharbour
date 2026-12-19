@@ -34,16 +34,27 @@ workflow. Its data is simulated. The requirements below govern production behavi
 
 ## Behavior
 
-### Agent activity in a web app
+### Working-copy editor and agent activity
 
-An authenticated Agent may provide an optional overall goal to `artifact_edit`. After DevHarbour
-verifies the web app runner, it associates the grant with the exact artifact ID. The library
-shows a link while that grant exists: it distinguishes a running command from idle access. The
-link opens the web app with its agent activity inside the artifact view. The same Brain timeline
-shows the reported goal, current intent, commands, output and grant controls. When no goal is
-reported the panel says so. The activity is retained only as long as the existing Brain status
-retains it, and may be lost on restart. This does not add Agent chat or Page command telemetry. Issue [#122](https://github.com/axelthas/devharbour/issues/122) tracks those and
-the rest of the unified workflow.
+- Pages and web apps show the same release lane: **Changes**, **Commits**, **Versions**, and **Marketplace**.
+  Working-copy changes are not tagged or published. Web apps can start an isolated preview on demand;
+  this does not create a separate user-facing draft stage. The existing runner and volume isolation still apply.
+- The editor puts Brimi chat and activity beside the preview. A conversation is bound to one artifact.
+  The private editor tool may read or stage one Page, or work in that web app's verified runner.
+  It cannot commit, publish, grant access to other artifacts, or use the local shell. A stopped or failed turn
+  leaves existing working changes intact. **Stop** interrupts Brimi and requests the end of its active commands.
+- The Library shows opened agent grants and work that needs review. **In progress** filters the list to those
+  entries. External MCP activity opens in the editor, not in a separate chat. `artifact_edit` accepts an optional
+  overall goal and reported agent name. The Brain timeline shows live intent, command-level goals, output and
+  access controls. It does not claim to know an external agent's identity when none is reported. An external Page edit can report its name and goal with `artifact_update`; the editor records the completed staging action.
+- Installed Marketplace copies without a linked working project are read-only. **Fork to edit** starts a
+  reviewed GitLab fork in the selected namespace without changing the installed copy. **Request merge
+  upstream** is shown only when GitLab reports contributor access on the upstream project.
+- Review the working preview before committing or discarding. Both actions reject a stale working revision.
+  Discarding a web app also requires ending agent access first. Saving a version and publishing a saved version
+  are separate operator actions. Managed commands cannot start during a working-copy snapshot or release action.
+- The work and tracked review marker survive restart. Chat is stored by OpenCode. Detailed command output
+  and grant events still follow Brain's bounded, in-memory retention.
 
 ### Artifact kinds
 

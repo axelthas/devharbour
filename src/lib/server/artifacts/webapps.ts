@@ -110,7 +110,7 @@ interface Review {
 interface WebApp extends Review {
 	bindings: AppBinding[];
 	versions?: string[];
-	draft?: DraftBuild & { active: boolean; saved?: string; base: string };
+	draft?: DraftBuild & { active: boolean; saved?: string; base: string; reviewNeeded?: boolean };
 	createdAt?: string;
 	/** Docker network IDs that both runners join, besides the managed internet network. */
 	networks?: string[];
@@ -602,6 +602,7 @@ export async function editWebApp(id: string) {
 	monitorDrafts();
 	return exclusive(id, async () => {
 		const app = await requireWebApp(id);
+		requireEditableApp(app);
 		const path = pathOf(id);
 		const old = app.draft;
 		const inspected = old ? await inspectDraftApp(docker, id, old) : undefined;
@@ -628,7 +629,13 @@ export async function editWebApp(id: string) {
 		try {
 			await state(path, 'webapp.json', {
 				...app,
-				draft: { ...launched, active: true, saved: old?.saved, base: old?.base ?? app.commit }
+				draft: {
+					...launched,
+					active: true,
+					saved: old?.saved,
+					base: old?.base ?? app.commit,
+					reviewNeeded: old?.reviewNeeded
+				}
 			});
 		} catch (cause) {
 			await stopDraftApp(docker, id, launched).catch(() => {});
@@ -680,49 +687,166 @@ async function sweepDrafts(now = Date.now()) {
 	}
 }
 
+/** Reject uncontrolled source imports and edits to Marketplace installs until forked. */
+function requireEditableApp(app: WebApp) {
+	if ((app.origin || app.source) && !app.sourceLink)
+		throw new Error('This web app is installed read-only. Fork it to edit.');
+}
+
+/** Prevent starts of new commands while a working-copy mutation holds the same app lock. */
+export async function withArtifactCommand<T>(id: string, action: () => Promise<T>) {
+	return exclusive(id, async () => {
+		const app = await requireWebApp(id);
+		if (app.draft?.active && !app.draft.reviewNeeded)
+			await state(pathOf(id), 'webapp.json', {
+				...app,
+				draft: { ...app.draft, reviewNeeded: true }
+			});
+		return action();
+	});
+}
+
+/** Collect a verified tree while no managed editing command is running. */
+async function currentAppTree(app: WebApp) {
+	const draft = app.draft;
+	if (!draft?.active) return;
+	const own = await inspectDraftApp(docker, app.id, draft);
+	if (!own?.running) return;
+	const active = () =>
+		[...brainState.executions.values()].some(
+			(run) =>
+				run.containerId === draft.container &&
+				['running', 'stopping', 'stop_unconfirmed'].includes(run.status)
+		);
+	if (active()) throw new Error('Wait for the agent command to finish before reviewing changes.');
+	const path = pathOf(app.id);
+	const scratch = await mkdtemp(join(path, '.snapshot-'));
+	try {
+		await saveDraftTree(own.container.id, scratch);
+		const args = ['--git-dir=repo.git', `--work-tree=${scratch}`];
+		await git(path, ...args, 'read-tree', '--empty');
+		await git(path, ...args, 'add', '--force', '--all', '--', '.');
+		const tree = (await git(path, ...args, 'write-tree')).toString('utf8').trim();
+		const parent = draft.saved ?? app.commit;
+		const files = (await git(path, ...args, 'diff', '--name-only', '-z', parent, tree, '--'))
+			.toString('utf8')
+			.split('\0')
+			.filter(Boolean);
+		if (active())
+			throw new Error('The agent began another command. Review the working copy again.');
+		return { tree, files, parent };
+	} finally {
+		await rm(scratch, { recursive: true, force: true });
+	}
+}
+
+/** Read a compare-and-commit token and the changed paths without committing. */
+export async function webAppWorking(id: string) {
+	return exclusive(id, async () => {
+		const app = await requireWebApp(id);
+		const result = await currentAppTree(app);
+		if (app.draft?.reviewNeeded && result && !result.files.length)
+			await state(pathOf(id), 'webapp.json', {
+				...app,
+				draft: { ...app.draft, reviewNeeded: false }
+			});
+		return result;
+	});
+}
+
 /** Capture verified files, then save an immutable draft commit without changing the published revision. */
 export async function saveWebAppDraft(
 	id: string,
 	requireAccess?: (containerId: string) => Promise<void>,
-	message?: unknown
+	message?: unknown,
+	expectedTree?: string
 ) {
 	return exclusive(id, async () => {
 		const app = await requireWebApp(id);
+		requireEditableApp(app);
 		const draft = app.draft;
-		const own = draft && (await inspectDraftApp(docker, id, draft));
-		if (!draft || !own?.running) throw new Error('Open the draft before saving.');
+		if (!draft?.active) throw new Error('Open the working copy before committing.');
 		await requireAccess?.(draft.container);
-		const commitMessage = artifactCommitMessage(message, 'Save app draft');
+		const snapshot = await currentAppTree(app);
+		if (!snapshot || (expectedTree && snapshot.tree !== expectedTree))
+			throw new Error('The working copy changed. Review it again before committing.');
+		if (!snapshot.files.length) {
+			if (draft.reviewNeeded)
+				await state(pathOf(id), 'webapp.json', {
+					...app,
+					draft: { ...draft, reviewNeeded: false }
+				});
+			return;
+		}
 		const path = pathOf(id);
-		const scratch = await mkdtemp(join(path, '.snapshot-'));
-		try {
-			await saveDraftTree(own.container.id, scratch);
-			const args = ['--git-dir=repo.git', `--work-tree=${scratch}`];
-			await git(path, ...args, 'read-tree', '--empty');
-			await git(path, ...args, 'add', '--force', '--all', '--', '.');
-			const tree = (await git(path, ...args, 'write-tree')).toString('utf8').trim();
-			const parent = draft.saved ?? app.commit;
-			const oldTree = (await git(path, ...args, 'rev-parse', `${parent}^{tree}`))
-				.toString('utf8')
-				.trim();
-			if (tree === oldTree) return;
-			const commit = (
-				await git(path, ...args, 'commit-tree', tree, '-p', parent, '-m', commitMessage)
-			)
-				.toString('utf8')
-				.trim();
-			await reviewAppCommit(join(path, 'repo.git'), commit, await template());
+		const args = ['--git-dir=repo.git'];
+		const commitMessage = artifactCommitMessage(message, 'Update web app');
+		const commit = (
 			await git(
 				path,
-				'--git-dir=repo.git',
-				'update-ref',
-				`refs/devharbour/versions/${commit}`,
-				commit
-			);
-			await state(path, 'webapp.json', { ...app, draft: { ...draft, saved: commit } });
-		} finally {
-			await rm(scratch, { recursive: true, force: true });
+				...args,
+				'commit-tree',
+				snapshot.tree,
+				'-p',
+				snapshot.parent,
+				'-m',
+				commitMessage
+			)
+		)
+			.toString('utf8')
+			.trim();
+		await reviewAppCommit(join(path, 'repo.git'), commit, await template());
+		await git(path, ...args, 'update-ref', `refs/devharbour/versions/${commit}`, commit);
+		await state(path, 'webapp.json', {
+			...app,
+			draft: { ...draft, saved: commit, reviewNeeded: false }
+		});
+	});
+}
+
+/** Replace the exact reviewed uncommitted tree, keeping the latest commit and live release. */
+export async function discardWebAppChanges(id: string, expectedTree: string) {
+	return exclusive(id, async () => {
+		const app = await requireWebApp(id);
+		requireEditableApp(app);
+		const previous = app.draft;
+		const reviewed = await currentAppTree(app);
+		if (!previous || !reviewed?.files.length || reviewed.tree !== expectedTree)
+			throw new Error('The working copy changed. Review it again before discarding.');
+		if ([...brainState.grants.values()].some((grant) => grant.containerId === previous.container))
+			throw new Error('End agent access before discarding the working copy.');
+		const path = pathOf(id);
+		const source = await git(
+			path,
+			'--git-dir=repo.git',
+			'archive',
+			'--format=tar',
+			reviewed.parent
+		);
+		await pauseDraft(app);
+		const draft = await startDraftApp(
+			docker,
+			id,
+			id.slice(0, 20),
+			source,
+			runnerImage,
+			undefined,
+			process.env.ORIGIN ? new URL(process.env.ORIGIN).hostname : undefined,
+			app.networks ?? []
+		);
+		try {
+			await state(path, 'webapp.json', {
+				...app,
+				draft: { ...draft, active: true, saved: previous.saved, base: previous.base }
+			});
+		} catch (cause) {
+			await stopDraftApp(docker, id, draft).catch(() => undefined);
+			await removeDraftWorkspace(docker, id, draft.workspace).catch(() => undefined);
+			throw cause;
 		}
+		await removeDraftWorkspace(docker, id, previous.workspace).catch(() => {
+			console.error('[artifacts] Could not remove a discarded working copy volume.');
+		});
 	});
 }
 
@@ -1118,6 +1242,12 @@ export async function publicationCommit(app: WebApp, description: string) {
 export async function webAppVersion(id: string, tag?: string) {
 	return exclusive(id, async () => {
 		const app = await requireWebApp(id);
+		requireEditableApp(app);
+		const snapshot = await currentAppTree(app);
+		if (snapshot?.files.length)
+			throw new Error('Commit the working copy before saving or publishing a version.');
+		if (app.draft && !snapshot)
+			throw new Error('Open the working preview to confirm there are no uncommitted changes.');
 		const description = artifactDescription(app.description) ?? '';
 		if (tag && description.length < 20)
 			throw new Error('Describe what the app is for in at least 20 characters.');
@@ -1258,6 +1388,7 @@ export function appSummary({
 					id: draft.active ? draft.container.slice(0, 12) : undefined,
 					name: `devharbour-app-${id.slice(0, 20)}-draft`,
 					saved: draft.saved,
+					reviewNeeded: draft.reviewNeeded,
 					active: draft.active
 				}
 			: undefined,
