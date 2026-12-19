@@ -56,6 +56,11 @@ describe('artifact workflow stage', () => {
 			title: 'Installed from v2',
 			next: 'Connect to GitLab before pushing changes.'
 		});
+		expect(artifactWorkflow({ ...input, connected: true })).toMatchObject({
+			stage: 'marketplace',
+			title: 'Installed from v2',
+			next: 'This commit matches the installed Marketplace release.'
+		});
 		expect(artifactWorkflow({ ...input, commit: 'two' })).toMatchObject({ stage: 'commits' });
 	});
 

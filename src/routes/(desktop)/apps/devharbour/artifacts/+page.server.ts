@@ -347,14 +347,17 @@ export const actions: Actions = {
 			const listed = await marketplace.find(project);
 			if (listed.kind === 'page') {
 				view = 'page';
-				const { html } = await marketplace.pageContent(project);
+				const { listed: installed, html } = await marketplace.pageContent(project);
 				const origin = {
 					projectId: project,
-					path: listed.path,
-					webUrl: listed.webUrl,
-					forkOf: listed.forkOf
+					path: installed.path,
+					webUrl: installed.webUrl,
+					forkOf: installed.forkOf
 				};
-				({ id } = await pageLibrary.install(listed.name, html, listed.description, origin));
+				({ id } = await pageLibrary.install(installed.name, html, installed.description, origin, {
+					tag: installed.tag,
+					sourceCommit: installed.commit
+				}));
 				const image = await marketplace.preview(project);
 				await pageLibrary.replacePreview(id, image);
 			} else {

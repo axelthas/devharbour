@@ -8,13 +8,20 @@ export interface ReleaseVersion {
 	published?: boolean;
 }
 
+/** Marketplace install provenance; commit is the local snapshot, not the Page's remote SHA. */
+export interface InstalledRelease {
+	tag: string;
+	commit: string;
+	sourceCommit?: string;
+}
+
 export interface WorkflowInput {
 	working: WorkingState;
 	commit: string;
 	versions?: Record<string, ReleaseVersion>;
 	editable: boolean;
 	connected: boolean;
-	installed?: { tag: string; commit: string };
+	installed?: InstalledRelease;
 }
 
 export interface WorkflowStatus {
@@ -51,7 +58,9 @@ export function artifactWorkflow(input: WorkflowInput): WorkflowStatus {
 			stage: 'marketplace',
 			title: `Installed from ${input.installed.tag}`,
 			next: input.editable
-				? 'Connect to GitLab before pushing changes.'
+				? input.connected
+					? 'This commit matches the installed Marketplace release.'
+					: 'Connect to GitLab before pushing changes.'
 				: 'Fork this artifact to make and release changes.'
 		};
 	if (!current)

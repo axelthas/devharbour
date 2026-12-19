@@ -55,6 +55,8 @@ workflow. Its data is simulated. The requirements below govern production behavi
   branch in the same project if GitLab still confirms the installed release and the local commit
   descends from it. DevHarbour does not move the default branch or an existing tag in this case.
   An installed release is shown separately from a synced working branch.
+  A Marketplace install records the release tag separately from the source link. A new source link
+  does not hide the installed version, and subsequent local changes are not marked as published.
 - Other installed Marketplace copies without a linked working project are read-only. **Fork to edit** starts a
   reviewed GitLab fork in the selected namespace without changing the installed copy. **Request merge
   upstream** is shown only when GitLab reports contributor access on the upstream project.

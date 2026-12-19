@@ -1,6 +1,11 @@
 <script lang="ts">
 	import { GitCommitHorizontal, Pencil, Store, Tag } from 'lucide-svelte';
-	import { artifactWorkflow, type ReleaseVersion, type WorkingState } from '$lib/artifactRelease';
+	import {
+		artifactWorkflow,
+		type InstalledRelease,
+		type ReleaseVersion,
+		type WorkingState
+	} from '$lib/artifactRelease';
 
 	interface Props {
 		changes: string;
@@ -11,7 +16,7 @@
 		versions?: Record<string, ReleaseVersion>;
 		editable: boolean;
 		connected: boolean;
-		installed?: { tag: string; commit: string };
+		installed?: InstalledRelease;
 		onVersions: () => void;
 	}
 	let {
@@ -42,8 +47,8 @@
 			id: 'versions',
 			label: 'Versions',
 			icon: Tag,
-			value: saved ?? 'No tracked version',
-			hint: 'Saved in GitLab'
+			value: saved ?? installed?.tag ?? 'No tracked version',
+			hint: !saved && installed ? 'Installed version' : 'Saved in GitLab'
 		},
 		{
 			id: 'marketplace',
