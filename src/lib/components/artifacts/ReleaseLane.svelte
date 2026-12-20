@@ -17,7 +17,7 @@
 		editable: boolean;
 		connected: boolean;
 		installed?: InstalledRelease;
-		onVersions: () => void;
+		onVersions: (tag?: string) => void;
 	}
 	let {
 		changes,
@@ -105,7 +105,10 @@
 					<button
 						class="my-1 max-w-full truncate rounded bg-[#88c0d0]/20 px-2 py-0.5 font-mono hover:bg-[#88c0d0]/40 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#5e81ac]"
 						type="button"
-						onclick={onVersions}>{stage.value}</button
+						onclick={() =>
+							onVersions(
+								stage.id === 'versions' ? (saved ?? installed?.tag) : (published ?? installed?.tag)
+							)}>{stage.value}</button
 					>
 				{:else}<p class="my-1 truncate font-mono" title={stage.value}>{stage.value}</p>{/if}
 				<p class="truncate opacity-80">{stage.hint}</p>

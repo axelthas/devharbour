@@ -1,6 +1,6 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
-	import { Bot, Check, Circle, Sparkles, X } from 'lucide-svelte';
+	import { Bot, Check, Circle, Shield, Sparkles, X } from 'lucide-svelte';
 	import BrainActivity from '$lib/components/BrainActivity.svelte';
 	import NativeChat, {
 		type AgentSpec,
@@ -16,6 +16,7 @@
 		editable: boolean;
 		initialActivity?: boolean;
 		pageAgent?: { name: string; goal?: string };
+		onAccess?: () => void;
 		onClose: () => void;
 		onSettled: () => void;
 		onBusy: (busy: boolean) => void;
@@ -27,6 +28,7 @@
 		editable,
 		initialActivity = false,
 		pageAgent,
+		onAccess,
 		onClose,
 		onSettled,
 		onBusy
@@ -91,7 +93,7 @@
 </script>
 
 <aside
-	class="flex min-h-0 w-96 max-w-full flex-col border-r border-[#d8dee9] bg-[#eceff4] dark:border-[#434c5e] dark:bg-[#2e3440]"
+	class="flex min-h-0 w-full flex-col border-r border-[#d8dee9] bg-[#eceff4] @3xl/artifact-editor:w-96 @3xl/artifact-editor:max-w-[30%] @3xl/artifact-editor:shrink-0 dark:border-[#434c5e] dark:bg-[#2e3440]"
 	aria-label="Artifact agent"
 >
 	<header class="space-y-2 border-b border-[#d8dee9] px-4 py-3 dark:border-[#434c5e]">
@@ -110,6 +112,13 @@
 						: 'Works on this artifact only'}
 				</p>
 			</div>
+			{#if onAccess}<button
+					type="button"
+					class={iconBtn}
+					aria-label="Review agent access"
+					title="Review agent access"
+					onclick={onAccess}><Shield size={16} /></button
+				>{/if}
 			<button type="button" class={iconBtn} aria-label="Hide agent panel" onclick={onClose}
 				><X size={16} /></button
 			>

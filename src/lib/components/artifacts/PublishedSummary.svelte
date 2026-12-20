@@ -5,7 +5,7 @@
 	interface Props {
 		release: PublishedRelease;
 		commit: string;
-		onVersions: () => void;
+		onVersions: (tag?: string) => void;
 	}
 	let { release, commit, onVersions }: Props = $props();
 	const MARKETPLACE = {
@@ -25,7 +25,7 @@
 		<button
 			type="button"
 			class="rounded bg-[#88c0d0]/20 px-2 py-0.5 font-mono hover:bg-[#88c0d0]/40 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#5e81ac]"
-			onclick={onVersions}>{release.tag ?? 'No version'}</button
+			onclick={() => onVersions(release.tag)}>{release.tag ?? 'No version'}</button
 		></span
 	>
 	<span class="flex items-center gap-1.5"
