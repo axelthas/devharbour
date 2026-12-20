@@ -540,6 +540,11 @@
 {#if form?.message}
 	<p role="alert" class="border-b border-[#bf616a]/35 bg-[#bf616a]/10 px-4 py-2 text-sm">
 		{form.message}
+		{#if form.versionConnectionsReview}
+			<a class="ml-2 underline" href={`${library}?review=${form.versionConnectionsReview}`}
+				>Review service connections</a
+			>
+		{/if}
 	</p>
 {/if}
 {#if page.url.searchParams.get('published')}
