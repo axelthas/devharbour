@@ -636,7 +636,14 @@ export async function prepareAppChange(
 	});
 }
 
-/** Run a saved or listed version. Only an exact previously installed commit can bypass review. */
+/** Apply the validated candidate immediately unless it needs new service bindings. */
+async function runPreparedVersion(review: Review) {
+	if (review.change?.requiresBindings) return { review: review.id };
+	await applyAppChange(review.id, []);
+	return { switched: true as const };
+}
+
+/** Run a saved or verified listed version without a second click for unchanged access. */
 export async function runWebAppVersion(id: string, tag: string) {
 	if (!/^v[1-9][0-9]{0,8}$/.test(tag)) throw new Error('Choose a valid version.');
 	const choice = await exclusive(id, async () => {
@@ -716,14 +723,14 @@ export async function runWebAppVersion(id: string, tag: string) {
 			remote,
 			project
 		});
-		return { review: review.id };
+		return runPreparedVersion(review);
 	}
 	const review = await prepareAppChange(id, choice.ref, choice.rollback ?? false, {
 		tag,
 		expected: choice.expected,
 		local: choice.local
 	});
-	return { review: review.id };
+	return runPreparedVersion(review);
 }
 
 /** Start an isolated draft preview from the approved revision or its existing draft volume. */

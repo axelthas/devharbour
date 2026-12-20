@@ -9,7 +9,7 @@ The library captures Pages and their versions. Web apps can be created from the 
 staged from Git, reviewed, started and stopped. The local origin smoke uses a disposable
 production server. The Tailscale frame uses the existing service-origin allocator and still
 needs a live tailnet test. Git sharing pushes one selected revision as an immutable tag.
-A first-time version selection uses an explicit review. A previously installed version switches directly when its access requirements match the currently approved bindings. Every switch builds the candidate before replacing the running version.
+Run starts the selected version directly when it can reuse the current approved service bindings. Every switch builds the candidate before replacing the running version.
 Edits use a temporary networkless draft runner. The operator can grant Agent access, save
 a draft commit and review it for publication. Published runners receive approved secret files through the library’s App secrets panel.
 The built-in Agent and authenticated external MCP clients can list and create artifacts,
@@ -230,11 +230,12 @@ DevHarbour has exactly two artifact kinds. Each kind has a fixed contract.
 - **Versions** lists the artifact's saved tags and verified Marketplace versions. It identifies the
   selected version and marks it **Running** only while its runner is running. A stopped selected
   version offers **Start**. Other versions offer **Run**.
-- Running a previously installed exact commit switches directly when its service requirements match
-  the current approved bindings. If requirements differ, repeat the binding review. Do not restore
-  old or revoked bindings automatically.
-- Running a version that is not installed fetches the exact verified tag and opens a review before
-  it starts. Check that the fetched commit matches the listed tag. A changed tag requires a rescan.
+- **Run** switches and starts the selected version without a second confirmation when its service
+  requirements match the current approved bindings, even if this version has never run here.
+  If the requirements differ, stay in the Inspector and offer **Review service connections** as a
+  separate action. Do not apply new bindings or restore old permissions automatically.
+- Fetch remote versions by verified tag. Check that the fetched commit matches the listed tag.
+  A changed tag requires a rescan.
 - Build the candidate separately. Preserve the previous runner if the build or start fails. Switch only the published runner. Preserve the working copy, its base revision and all edits.
   An active working copy stays running; a paused working copy can reopen on its own revision.
 - When GitLab is unavailable, show locally known versions and report that the Marketplace list could
@@ -294,8 +295,8 @@ DevHarbour has exactly two artifact kinds. Each kind has a fixed contract.
   missing package. Each check fails with its reason and installs nothing.
 - Edit the draft with an approved MCP grant. The published version stays unchanged and
   available on its original origin. Confirm a failed publish keeps that version.
-- Run an installed version with unchanged access declarations directly. Require review for a new
-  version or changed access declarations. Confirm switching keeps history and does not restore revoked permissions.
+- Run installed and first-time versions with unchanged access declarations directly. For changed
+  access declarations, stay in the Inspector and offer a separate connections review. Confirm switching keeps history and does not restore revoked permissions.
 - Stop a web app. The runner is removed; the artifact, versions and bindings remain.
 
 ## Library and app screens

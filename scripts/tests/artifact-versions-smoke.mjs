@@ -237,11 +237,16 @@ async function main() {
 		assert.match((await openRunningPage(base, app, cookie)).page, /Your app is running/);
 		assert.equal((await run('v888')).status, 400);
 		const changed = await run('v4');
-		assert.equal(changed.status, 303);
-		const changedReview = new URL(changed.headers.get('location'), base);
-		assert.ok(changedReview.searchParams.get('review'), 'changed access needs review');
+		assert.equal(changed.status, 409);
+		assert.equal(changed.headers.get('location'), null);
+		const changedHtml = await changed.text();
+		assert.match(changedHtml, /v4 needs different service connections/);
+		const reviewHref = /href="[^"]*(\?review=[a-f0-9]{64})"[^>]*>Review service connections/.exec(
+			changedHtml
+		)?.[1];
+		assert.ok(reviewHref, 'connections setup is a separate action');
 		assert.match(
-			await (await fetch(changedReview, { headers: { cookie } })).text(),
+			await (await fetch(`${base}${path}${reviewHref}`, { headers: { cookie } })).text(),
 			/service.*http.*read/s
 		);
 		assert.match((await openRunningPage(base, app, cookie)).page, /Your app is running/);
@@ -270,20 +275,10 @@ async function main() {
 		assert.match((await openRunningPage(base, app, cookie)).page, /Previous smoke revision/);
 		assert.deepEqual(JSON.parse(await readFile(recordPath, 'utf8')).draft, draft);
 		assert.match((await openRunningPage(base, app, cookie, true)).page, /Your app is running/);
-		// A saved, never-installed version always opens review, then starts after approval.
-		const proposed = await run('v3');
-		assert.equal(proposed.status, 303);
-		const reviewUrl = new URL(proposed.headers.get('location'), base);
-		const reviewId = reviewUrl.searchParams.get('review');
-		assert.ok(reviewId, 'first-time version must be reviewed');
-		assert.match(await (await fetch(reviewUrl, { headers: { cookie } })).text(), /Run v3/);
-		const accepted = await fetch(`${base}${path}?/install&review=${reviewId}`, {
-			method: 'POST',
-			headers: { accept: 'text/html', origin: base, cookie },
-			body: new URLSearchParams({ id: reviewId }),
-			redirect: 'manual'
-		});
-		assert.equal(accepted.status, 303, (await accepted.text()).slice(0, 500));
+		// A saved, never-installed version with the same access starts with one click.
+		const firstRun = await run('v3');
+		assert.equal(firstRun.status, 303, (await firstRun.text()).slice(0, 500));
+		assert.match(firstRun.headers.get('location'), /inspector=versions/);
 		assert.match((await openRunningPage(base, app, cookie)).page, /First-time version/);
 		const directAgain = await run('v2');
 		assert.equal(directAgain.status, 303, (await directAgain.text()).slice(0, 500));
@@ -315,7 +310,7 @@ async function main() {
 		assert.ok(workingHtml.includes('1 changed files'), 'working copy diff uses its original base');
 		assert.ok(workingHtml.includes('static/draft-note.txt'), 'uncommitted file is still present');
 		console.log(
-			'Version switch smoke: direct switch, first-time review, access change, stopped start, draft preservation and failure recovery passed.'
+			'Version switch smoke: direct switch, first-time start, access change, stopped start, draft preservation and failure recovery passed.'
 		);
 	} catch (cause) {
 		console.error(logs.slice(-6000));

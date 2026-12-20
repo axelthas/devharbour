@@ -563,16 +563,21 @@ export const actions: Actions = {
 		redirect(303, `${url.pathname}?review=${review}`);
 	},
 	runVersion: async ({ request, url }) => {
-		let destination: string;
+		let id: string;
 		try {
 			const form = await request.formData();
-			const id = field(form, 'id');
-			const result = await runWebAppVersion(id, field(form, 'tag'));
-			destination = 'review' in result ? `review=${result.review}` : `app=${id}&inspector=versions`;
+			id = field(form, 'id');
+			const tag = field(form, 'tag');
+			const result = await runWebAppVersion(id, tag);
+			if ('review' in result && result.review)
+				return fail(409, {
+					message: `${tag} needs different service connections. The app has not switched versions.`,
+					versionConnectionsReview: result.review
+				});
 		} catch (cause) {
 			return failure(cause, 'Could not run the version.');
 		}
-		redirect(303, `${url.pathname}?${destination}`);
+		redirect(303, `${url.pathname}?app=${id}&inspector=versions`);
 	},
 	create: async ({ request, url }) => {
 		let id: string;
