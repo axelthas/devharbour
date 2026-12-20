@@ -307,13 +307,21 @@ DevHarbour has exactly two artifact kinds. Each kind has a fixed contract.
   A stopped web app shows a placeholder. Previews load only when the card is near the viewport.
 - **New** opens one dialog with two tabs: **Web app from template** and **Install from Git**.
   **App secrets** opens a separate dialog from the key button. Neither form takes library space.
-- A web app, draft or Page uses one 48 px toolbar: back, name, status, **Published** or
-  **Draft**, and the primary action for the current state. Connections and Git actions are icon
-  buttons. Git sharing, updates and rollback open in a side panel over the app.
-
-Screenshots from a disposable dashboard: [Library](screenshots/library.jpg),
-[New dialog](screenshots/new-dialog.jpg), [Web app](screenshots/webapp.jpg),
-[Versions panel](screenshots/versions-panel.jpg) and [Draft](screenshots/draft.jpg).
+- Each Library card shows a thumbnail, a short description, the runtime state (web apps),
+  the version and listing state, the source state and the last update. The card has no Details
+  drawer. Select the image or name to open the artifact. Select the source state to open its
+  Inspector on **Details**. Select a variant on its card before opening it or starting its runner.
+- The editor toolbar keeps the current revision and its workflow actions. **Artifact Inspector**
+  opens one docked panel without covering the preview. At narrow widths it stacks below the
+  preview. **Details** contains the card image, description, source actions, timestamps and Delete.
+  **Versions** shows GitLab tags. It also contains Page commit history or the web app update and
+  rollback controls. Selecting a version tag in the Published summary or the release workflow
+  opens **Versions** and highlights the corresponding tag when present.
+- **Networks**, available only for web apps, contains Docker networks and the service connection
+  review. Agent access review is in the Brimi pane header. The Marketplace listing drawer is unchanged.
+- Select **Upload image**, **Capture preview** or **Ask Brimi** in **Details** for an editable artifact.
+  Capture uses the current preview, with browser approval to share this tab. A stopped web app offers
+  upload without capture. For a web app, capture and upload add an uncommitted image to the working copy.
 
 ## Agent access to web app drafts
 
@@ -337,8 +345,8 @@ Screenshots from a disposable dashboard: [Library](screenshots/library.jpg),
 
 ## Deletion and timestamps
 
-- Each card shows when the artifact was created and last updated. The web app versions panel
-  and the Page toolbar show the same two times. Times show in the viewer's local time zone.
+- Each Library card shows the last update date. **Details** shows creation and update times in
+  the viewer's local time zone.
 - A Page's creation time is its first library commit. Its update time is its latest commit.
 - A web app records its creation time once. Its update time changes only when the published
   revision or the saved draft changes. Start, stop and binding reviews do not change it.
@@ -357,8 +365,7 @@ Screenshots from a disposable dashboard: [Library](screenshots/library.jpg),
 - Each app keeps a local list of extra Docker networks. Both runners join them: at start, and at
   once when a runner is already running. The list stays on this install and is not pushed to Git.
 - Apps can join local `bridge`, `macvlan` and `ipvlan` networks. `host`, `none` and the default `bridge` network are refused.
-- The **Networks** panel in the web app view lists the networks and connects or disconnects
-  them. The Agent tools `artifact_networks`, `artifact_connect_network` and
+- The **Networks** section in the Inspector lists the networks and connects or disconnects them. The Agent tools `artifact_networks`, `artifact_connect_network` and
   `artifact_disconnect_network` do the same. DevHarbour logs each change.
 - gRPC and NATS reach sibling services by their container or service names. Multicast works
   between containers on one bridge network. The template helper
@@ -371,8 +378,7 @@ Screenshots from a disposable dashboard: [Library](screenshots/library.jpg),
 
 - Each web app and each Page has an optional description of up to 280 characters: what it
   is for and when to use it. Library cards show it. A card without one says so.
-- The operator edits the description from the Versions and sharing panel of a web app or
-  from the header of a Page. Search matches the description.
+- The operator edits the description from **Details** in the Inspector. Search matches the description.
 - The description is library state. It never enters the Page history. For a web app,
   publishing copies it to the forge project. `devharbour.app.json` accepts an optional
   `description`; installs use it when the operator gives no other description. It never
