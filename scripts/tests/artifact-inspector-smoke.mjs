@@ -94,7 +94,8 @@ async function checkPage(page, id) {
 	);
 	await page.getByRole('button', { name: 'v2', exact: true }).click();
 	await expect(panel.locator('[data-current-version]')).toContainText('v2');
-	await expect(panel.getByRole('region', { name: 'Commits' }).getByRole('link')).toHaveCount(2);
+	await expect(panel.getByRole('link', { name: 'v2' })).toBeVisible();
+	await expect(panel.getByRole('region', { name: 'Commits' })).toHaveCount(0);
 	if (process.env.INSPECTOR_SCREENSHOT_DIR)
 		await page.screenshot({ path: join(process.env.INSPECTOR_SCREENSHOT_DIR, 'versions.png') });
 	await panel.getByRole('button', { name: 'Details' }).click();
@@ -123,6 +124,14 @@ async function checkWebApp(page, origin, id) {
 	await page.getByRole('button', { name: 'Artifact Inspector' }).click();
 	await expect(panel.getByRole('button', { name: 'Capture preview' })).toBeDisabled();
 	await expect(panel.getByLabel('Upload image')).toBeEnabled();
+	await panel.getByRole('button', { name: 'Versions' }).click();
+	await expect(panel.getByRole('button', { name: 'Run v1' })).toHaveText('Start');
+	await expect(panel.getByRole('button', { name: 'Run v2' })).toHaveText('Run');
+	await expect(panel.getByText('Running', { exact: true })).toHaveCount(0);
+	await expect(panel.getByText('Updates', { exact: true })).toHaveCount(0);
+	await expect(panel.getByText('Earlier revisions', { exact: true })).toHaveCount(0);
+	if (process.env.INSPECTOR_SCREENSHOT_DIR)
+		await page.screenshot({ path: join(process.env.INSPECTOR_SCREENSHOT_DIR, 'app-versions.png') });
 	await panel.getByRole('button', { name: 'Networks' }).click();
 	await expect(panel.getByRole('heading', { name: 'Service connections' })).toBeVisible();
 	await expect(page.getByRole('button', { name: 'Start', exact: true }).first()).toBeEnabled();
@@ -174,6 +183,18 @@ async function main() {
 		page.on('pageerror', (error) => errors.push(error.message));
 		const app = await enter(page, origin, password);
 		assert.ok(app);
+		const metadata = join(artifacts, app, 'webapp.json');
+		const appRecord = JSON.parse(await readFile(metadata, 'utf8'));
+		appRecord.sourceLink = {
+			projectId: 1,
+			path: 'fixture/app',
+			host: 'gitlab.com',
+			versions: {
+				v1: { commit: appRecord.commit, published: true },
+				v2: { commit: 'a'.repeat(40), published: true }
+			}
+		};
+		await writeFile(metadata, JSON.stringify(appRecord));
 		await page.goto(new URL(route, origin).href);
 		await expect(page.getByRole('button', { name: /details for/i })).toHaveCount(0);
 		if (process.env.INSPECTOR_SCREENSHOT_DIR)

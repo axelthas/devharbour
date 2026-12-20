@@ -780,60 +780,6 @@
 						{/snippet}
 						{#snippet versions()}
 							{@render versionControls({ id: app.id, kind: 'webapp', name: app.name, app })}
-							<div class="space-y-4 p-4">
-								<p class="text-xs opacity-75">
-									{app.started ? 'Running revision' : 'Published revision'}
-									<code title={app.commit}>{app.commit.slice(0, 12)}</code>
-								</p>
-								{#if app.source}
-									<form
-										method="POST"
-										action={`?/update&app=${app.id}`}
-										use:enhance={submit}
-										class="space-y-2"
-									>
-										<h4 class="text-xs font-semibold tracking-wide uppercase opacity-60">
-											Updates
-										</h4>
-										<input type="hidden" name="id" value={app.id} />
-										<label class={label}
-											>Source ref<input
-												name="ref"
-												class={input}
-												value={app.source.ref}
-												required
-											/></label
-										>
-										<button class="{btn} w-full justify-center" disabled={pending}
-											>Check for updates</button
-										>
-									</form>
-								{/if}
-								{#if app.versions.length}
-									<form
-										method="POST"
-										action={`?/update&app=${app.id}`}
-										use:enhance={submit}
-										class="space-y-2"
-									>
-										<h4 class="text-xs font-semibold tracking-wide uppercase opacity-60">
-											Earlier revisions
-										</h4>
-										<input type="hidden" name="id" value={app.id} />
-										<input type="hidden" name="rollback" value="1" />
-										<label class={label}
-											>Earlier revision<select name="ref" class="{input} font-mono"
-												>{#each app.versions as commit (commit)}<option value={commit}
-														>{commit.slice(0, 12)}</option
-													>{/each}</select
-											></label
-										>
-										<button class="{btn} w-full justify-center" disabled={pending}
-											>Review rollback</button
-										>
-									</form>
-								{/if}
-							</div>
 						{/snippet}
 						{#snippet networks()}
 							{#if 'networks' in data && data.networks}
@@ -868,13 +814,15 @@
 			>
 			<h2 class="text-2xl font-semibold">
 				{item.change
-					? item.change.rebind
-						? 'Change connections for'
-						: item.change.publish
-							? 'Publish'
-							: item.change.rollback
-								? 'Roll back'
-								: 'Update'
+					? item.change.runVersion
+						? `Run ${item.change.versionTag} for`
+						: item.change.rebind
+							? 'Change connections for'
+							: item.change.publish
+								? 'Publish'
+								: item.change.rollback
+									? 'Roll back'
+									: 'Update'
 					: 'Install'}
 				{item.name}
 			</h2>
@@ -944,13 +892,15 @@
 					>{pending
 						? 'Working…'
 						: item.change
-							? item.change.rebind
-								? 'Apply bindings and restart if running'
-								: item.change.publish
-									? 'Publish saved draft'
-									: item.change.rollback
-										? 'Apply rollback'
-										: 'Apply update'
+							? item.change.runVersion
+								? `Run ${item.change.versionTag}`
+								: item.change.rebind
+									? 'Apply bindings and restart if running'
+									: item.change.publish
+										? 'Publish saved draft'
+										: item.change.rollback
+											? 'Apply rollback'
+											: 'Apply update'
 							: 'Install stopped'}</button
 				>
 			</form>
@@ -1082,25 +1032,6 @@
 						{/snippet}
 						{#snippet versions()}
 							{@render versionControls(pageCard)}
-							<section class="space-y-2 p-4" aria-label="Commits">
-								<h4 class="text-xs font-semibold uppercase opacity-70">Commits</h4>
-								<ul class="divide-y divide-[#d8dee9] dark:divide-[#434c5e]">
-									{#each detail.versions as version (version.commit)}
-										<li>
-											<a
-												aria-current={!workingPage && version.commit === detail.selected
-													? 'page'
-													: undefined}
-												class="flex justify-between gap-2 rounded-md px-2 py-2 text-sm hover:bg-[#e5e9f0] aria-[current=page]:font-semibold dark:hover:bg-[#434c5e]"
-												href={`${library}${queryFor(detail.id, version.commit)}`}
-												><code>{version.commit.slice(0, 8)}</code><span class="opacity-70"
-													>{version.date.slice(0, 10)}</span
-												></a
-											>
-										</li>
-									{/each}
-								</ul>
-							</section>
 						{/snippet}
 					</ArtifactInspector>
 				{/if}
@@ -1899,7 +1830,17 @@
 		class="space-y-2 border-b border-[#d8dee9] p-4 dark:border-[#434c5e]"
 		aria-label="Versions"
 	>
-		<h4 class="text-xs font-semibold tracking-wide uppercase opacity-60">Versions</h4>
+		<div class="flex items-center justify-between gap-2">
+			<h4 class="text-xs font-semibold tracking-wide uppercase opacity-60">Versions</h4>
+			{#if card.app && data.app && data.market.source && data.market.hasToken}
+				<a
+					class="text-xs underline opacity-80 hover:opacity-100"
+					data-sveltekit-preload-data="off"
+					href={`${library}?${new URLSearchParams({ app: card.id, inspector: 'versions', refreshVersions: '1', ...(draft ? { working: '1' } : {}) })}`}
+					>Refresh versions</a
+				>
+			{/if}
+		</div>
 		{#if installed}<p class="text-xs opacity-80">
 				Installed from <code
 					data-current-version={inspector?.tag === installed.tag && !link?.versions?.[installed.tag]
@@ -1937,37 +1878,6 @@
 					/>
 					<button class={btn} disabled={pending}>Save version</button>
 				</form>{/if}
-			<ul
-				class="divide-y divide-[#d8dee9] rounded-md border border-[#d8dee9] empty:hidden dark:divide-[#434c5e] dark:border-[#434c5e]"
-			>
-				{#each Object.entries(link.versions ?? {}).sort(([a], [b]) => Number(b.slice(1)) - Number(a.slice(1))) as [tag, version] (tag)}
-					<li
-						data-current-version={inspector?.tag === tag ? '' : undefined}
-						aria-current={inspector?.tag === tag ? 'true' : undefined}
-						class="flex items-center gap-2 px-2 py-1.5 text-xs aria-[current=true]:bg-[#88c0d0]/20"
-					>
-						<code class="font-semibold">{tag}</code><code title={version.commit}
-							>{version.commit.slice(0, 8)}</code
-						>
-						{#if version.published}<span class="ml-auto text-[#4c7a3d] dark:text-[#a3be8c]"
-								>Listed</span
-							>{:else if data.editable && releaseActionsReady(card)}
-							<form
-								method="POST"
-								action={`?/artifactVersion${card.app && data.app ? `&app=${card.id}${draft ? '&working=1' : ''}` : card.page && data.detail ? `&page=${card.id}${page.url.searchParams.get('working') === '1' ? '&working=1' : ''}` : ''}`}
-								use:enhance={submit}
-							>
-								<input type="hidden" name="id" value={card.id} /><input
-									type="hidden"
-									name="kind"
-									value={card.kind}
-								/><input type="hidden" name="tag" value={tag} />
-								<button class={btn} disabled={pending}><Store size={13} /> Publish {tag}</button>
-							</form>
-						{/if}
-					</li>
-				{/each}
-			</ul>
 			{#if form?.versionArtifactId === card.id}
 				{#if form.versionNotice}<p role="status" class="text-xs">
 						{form.versionNotice}
@@ -1983,5 +1893,97 @@
 				Fork this artifact in Marketplace to save and publish your own versions.
 			</p>
 		{:else}<p class="text-xs opacity-80">Back up to GitLab before saving a version.</p>{/if}
+		{#if card.app && data.app}
+			{#if data.app.versionLookupFailed}<p class="text-xs opacity-75">
+					Marketplace versions could not be loaded. Local versions are still available.
+				</p>{/if}
+			{#if data.app.availableVersions.length}
+				<ul
+					class="divide-y divide-[#d8dee9] rounded-md border border-[#d8dee9] dark:divide-[#434c5e] dark:border-[#434c5e]"
+				>
+					{#each data.app.availableVersions as version (version.tag)}
+						{@const selected = version.commit === data.app.commit}
+						<li
+							data-current-version={inspector?.tag === version.tag ? '' : undefined}
+							class="flex flex-wrap items-center gap-2 p-2 text-xs"
+						>
+							<code class="font-semibold">{version.tag}</code>
+							<code title={version.commit}>{version.commit.slice(0, 8)}</code>
+							{#if version.updated}<span class="opacity-70">{version.updated.slice(0, 10)}</span
+								>{/if}
+							{#if version.listed}<span class="text-[#4c7a3d] dark:text-[#a3be8c]">Listed</span>
+							{:else if version.installed}<span class="opacity-75">Installed</span>{/if}
+							{#if selected && data.app.started}<span class="ml-auto font-semibold">Running</span>
+							{:else}
+								<form
+									method="POST"
+									action={`?/runVersion&app=${card.id}`}
+									use:enhance={submit}
+									class="ml-auto"
+								>
+									<input type="hidden" name="id" value={card.id} /><input
+										type="hidden"
+										name="tag"
+										value={version.tag}
+									/>
+									<button class={btn} disabled={pending} aria-label={`Run ${version.tag}`}
+										><Play size={13} /> {selected ? 'Start' : 'Run'}</button
+									>
+								</form>
+							{/if}
+							{#if !version.listed && card.app.sourceLink?.versions?.[version.tag] && data.editable && releaseActionsReady(card)}
+								<form
+									method="POST"
+									action={`?/artifactVersion&app=${card.id}${draft ? '&working=1' : ''}`}
+									use:enhance={submit}
+								>
+									<input type="hidden" name="id" value={card.id} /><input
+										type="hidden"
+										name="kind"
+										value="webapp"
+									/><input type="hidden" name="tag" value={version.tag} />
+									<button class={btn} disabled={pending}>Publish {version.tag}</button>
+								</form>
+							{/if}
+						</li>
+					{/each}
+				</ul>
+			{:else}<p class="text-xs opacity-75">No saved versions available.</p>{/if}
+		{:else if card.page && data.detail && link}
+			<ul
+				class="divide-y divide-[#d8dee9] rounded-md border border-[#d8dee9] dark:divide-[#434c5e] dark:border-[#434c5e]"
+			>
+				{#each Object.entries(link.versions ?? {}).sort(([a], [b]) => Number(b.slice(1)) - Number(a.slice(1))) as [tag, version] (tag)}
+					<li
+						data-current-version={inspector?.tag === tag ? '' : undefined}
+						class="flex items-center gap-2 p-2 text-xs"
+					>
+						<a
+							class="font-semibold underline"
+							href={`${library}${queryFor(card.id, version.workingCommit ?? version.commit)}`}
+							>{tag}</a
+						>
+						<code>{version.commit.slice(0, 8)}</code>
+						{#if version.published}<span class="ml-auto text-[#4c7a3d] dark:text-[#a3be8c]"
+								>Listed</span
+							>
+						{:else if data.editable && releaseActionsReady(card)}
+							<form
+								method="POST"
+								action={`?/artifactVersion&page=${card.id}${page.url.searchParams.get('working') === '1' ? '&working=1' : ''}`}
+								use:enhance={submit}
+								class="ml-auto"
+							>
+								<input type="hidden" name="id" value={card.id} /><input
+									type="hidden"
+									name="kind"
+									value="page"
+								/><input type="hidden" name="tag" value={tag} />
+								<button class={btn} disabled={pending}>Publish {tag}</button>
+							</form>{/if}
+					</li>
+				{/each}
+			</ul>
+		{/if}
 	</section>
 {/snippet}

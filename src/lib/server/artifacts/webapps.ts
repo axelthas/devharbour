@@ -111,11 +111,15 @@ interface Review {
 		rollback: boolean;
 		publish?: boolean;
 		rebind?: boolean;
+		versionTag?: string;
+		runVersion?: boolean;
 	};
 }
 interface WebApp extends Review {
 	bindings: AppBinding[];
 	versions?: string[];
+	/** Previously installed tags and exact commits, not arbitrary fetched revisions. */
+	installedVersions?: Record<string, string>;
 	draft?: DraftBuild & { active: boolean; saved?: string; base: string; reviewNeeded?: boolean };
 	createdAt?: string;
 	/** Docker network IDs that both runners join, besides the managed internet network. */
@@ -395,7 +399,13 @@ export async function installWebApp(id: string, bindings: AppBinding[]) {
 		const review = await appReview(id);
 		if (!review || review.change) throw new Error('Review expired. Check the repository again.');
 		planBindings(review.manifest, bindings, await endpoints(review.manifest, bindings));
-		const app: WebApp = { ...review, bindings };
+		const app: WebApp = {
+			...review,
+			bindings,
+			installedVersions: review.installedRelease
+				? { [review.installedRelease.tag]: review.commit }
+				: {}
+		};
 		const source = pathOf(id, true);
 		await state(source, 'webapp.json', app);
 		await rename(source, pathOf(id));
@@ -486,9 +496,11 @@ async function buildSelected(app: WebApp) {
 }
 
 /** Start the exact approved commit and record its container and build for later stop and reopen. */
-export async function startWebApp(id: string) {
+export async function startWebApp(id: string, expectedCommit?: string) {
 	return exclusive(id, async () => {
 		const app = await requireWebApp(id);
+		if (expectedCommit && app.commit !== expectedCommit)
+			throw new Error('The selected version changed. Refresh versions.');
 		const current = await ownedRunner(app);
 		if (current?.running) return app;
 		if (app.running) await stop(app);
@@ -525,15 +537,30 @@ async function requireWebApp(id: string) {
 }
 
 /** Fetch or select a candidate without changing the running app or its current commit. */
-export async function prepareAppChange(id: string, ref: string, rollback = false) {
+export async function prepareAppChange(
+	id: string,
+	ref: string,
+	rollback = false,
+	version?: { tag: string; expected: string; local?: boolean; remote?: string; project?: number }
+) {
 	return exclusive(id, async () => {
 		const app = await requireWebApp(id);
 		const path = pathOf(id);
 		let source = app.source;
+		if (version?.remote) {
+			const project = app.sourceLink?.projectId ?? app.origin?.projectId;
+			if (project !== version.project || (!app.sourceLink && source?.remote !== version.remote))
+				throw new Error('The artifact source changed. Reopen the artifact.');
+			source = { remote: version.remote, ref: source?.ref ?? ref };
+		}
 		let commit = ref;
 		if (app.draft && (app.draft.active || app.draft.saved !== app.commit))
 			throw new Error('Finish the local draft before changing Git revisions.');
-		if (rollback) {
+		if (version?.local) {
+			const saved = app.sourceLink?.versions?.[version.tag];
+			if (!saved || (saved.workingCommit ?? saved.commit) !== ref || ref !== version.expected)
+				throw new Error('The selected version changed. Refresh versions.');
+		} else if (rollback) {
 			if (!app.versions?.includes(ref)) throw new Error('Choose a previous app version.');
 		} else {
 			if (!source) throw new Error('This app has no Git update source.');
@@ -576,6 +603,8 @@ export async function prepareAppChange(id: string, ref: string, rollback = false
 				.trim();
 			source = { ...source, ref: next };
 		}
+		if (version && commit !== version.expected)
+			throw new Error('The selected version changed. Rescan Marketplace.');
 		if (commit === app.commit) throw new Error('This revision is already installed.');
 		const checked = await reviewAppCommit(join(path, 'repo.git'), commit, await template());
 		const reviewId = randomBytes(32).toString('hex');
@@ -596,13 +625,107 @@ export async function prepareAppChange(id: string, ref: string, rollback = false
 				appId: id,
 				from: app.commit,
 				requiresBindings: needsUpdateReview(app.manifest, checked.manifest),
-				rollback
+				rollback,
+				versionTag: version?.tag,
+				runVersion: Boolean(version)
 			}
 		};
 		await mkdir(pathOf(reviewId, true), { recursive: true, mode: 0o700 });
 		await state(pathOf(reviewId, true), 'review.json', review);
 		return review;
 	});
+}
+
+/** Run a saved or listed version. Only an exact previously installed commit can bypass review. */
+export async function runWebAppVersion(id: string, tag: string) {
+	if (!/^v[1-9][0-9]{0,8}$/.test(tag)) throw new Error('Choose a valid version.');
+	const choice = await exclusive(id, async () => {
+		const app = await requireWebApp(id);
+		if (app.draft && (app.draft.active || app.draft.saved !== app.commit))
+			throw new Error('Finish the local draft before changing versions.');
+		const saved = app.sourceLink?.versions?.[tag];
+		const original = marketplaceInstallRelease(app);
+		const savedCommit = saved?.workingCommit ?? saved?.commit;
+		const installed =
+			app.installedVersions?.[tag] ??
+			(original?.tag === tag ? original.commit : undefined) ??
+			(savedCommit && (savedCommit === app.commit || app.versions?.includes(savedCommit))
+				? savedCommit
+				: undefined);
+		const localCommit = installed ?? savedCommit;
+		if (installed && (installed === app.commit || app.versions?.includes(installed))) {
+			if (installed === app.commit) return { current: true as const, commit: app.commit };
+			const checked = await reviewAppCommit(
+				join(pathOf(id), 'repo.git'),
+				installed,
+				await template()
+			);
+			// Historical bindings are not stored. Reuse only the current, still-approved bindings.
+			if (!needsUpdateReview(app.manifest, checked.manifest)) {
+				const next: WebApp = {
+					...app,
+					...checked,
+					installedRelease: !app.sourceLink ? { tag, commit: installed } : app.installedRelease,
+					installedVersions: {
+						...app.installedVersions,
+						...(original ? { [original.tag]: original.commit } : {}),
+						[tag]: installed
+					},
+					versions: [...new Set([app.commit, ...(app.versions ?? [])])].filter(
+						(value) => value !== installed
+					)
+				};
+				await git(
+					pathOf(id),
+					'--git-dir=repo.git',
+					'update-ref',
+					`refs/devharbour/versions/${app.commit}`,
+					app.commit
+				);
+				await switchRevision(app, next, true);
+				return { switched: true as const };
+			}
+			// Different access requirements need a fresh binding review, even for old installs.
+			return { ref: installed, expected: installed, tag, rollback: true };
+		}
+		if (localCommit && saved) return { ref: localCommit, expected: localCommit, tag, local: true };
+		return { tag, remote: true as const };
+	});
+	if ('switched' in choice) return { switched: true as const };
+	if ('current' in choice) {
+		await startWebApp(id, choice.commit);
+		return { switched: true as const };
+	}
+	if ('remote' in choice) {
+		const app = await requireWebApp(id);
+		const project = app.sourceLink?.projectId ?? app.origin?.projectId;
+		const host =
+			app.sourceLink?.host ?? (app.origin ? URL.parse(app.origin.webUrl)?.hostname : undefined);
+		const configured = (await marketplace.status()).source;
+		if (!project || !configured || configured.host !== host)
+			throw new Error('Connect to the artifact source in Marketplace to load versions.');
+		const listed = await marketplace.find(project, tag);
+		const remote = await marketplace.checkedRemote(listed.httpUrl, listed.path);
+		if (!app.sourceLink && remote !== app.source?.remote)
+			throw new Error('The artifact source changed. Reopen the artifact.');
+		if (listed.commit === app.commit) {
+			await startWebApp(id, listed.commit);
+			return { switched: true as const };
+		}
+		const review = await prepareAppChange(id, `refs/tags/${tag}`, false, {
+			tag,
+			expected: listed.commit,
+			remote,
+			project
+		});
+		return { review: review.id };
+	}
+	const review = await prepareAppChange(id, choice.ref, choice.rollback ?? false, {
+		tag,
+		expected: choice.expected,
+		local: choice.local
+	});
+	return { review: review.id };
 }
 
 /** Start an isolated draft preview from the approved revision or its existing draft volume. */
@@ -952,7 +1075,7 @@ export async function reviewAppConnections(id: string) {
 }
 
 /** Build a reviewed replacement before switching. Keep the previous runner until the switch succeeds. */
-async function switchRevision(current: WebApp, next: WebApp) {
+async function switchRevision(current: WebApp, next: WebApp, start = false) {
 	const { build, plan, secrets } = await buildSelected(next);
 	const path = pathOf(current.id);
 	const slug = current.id.slice(0, 20);
@@ -966,7 +1089,7 @@ async function switchRevision(current: WebApp, next: WebApp) {
 			await previous.container.rename({ name: `${stableName}-previous-${randomUUID()}` });
 			renamed = true;
 		}
-		if (previous?.running) {
+		if (previous?.running || start) {
 			replacement = await startPublishedApp(
 				docker,
 				build,
@@ -1027,9 +1150,10 @@ export async function applyAppChange(reviewId: string, bindings: AppBinding[]) {
 			Boolean(review.change.rebind) || needsUpdateReview(current.manifest, checked.manifest);
 		if (mustRebind !== review.change.requiresBindings)
 			throw new Error('The binding review changed. Review the revision again.');
+		const priorInstalled = marketplaceInstallRelease(current);
 		const next: WebApp = {
 			...current,
-			installedRelease: marketplaceInstallRelease(current),
+			installedRelease: priorInstalled,
 			...checked,
 			description:
 				!current.description || current.description === current.manifest.description
@@ -1037,6 +1161,14 @@ export async function applyAppChange(reviewId: string, bindings: AppBinding[]) {
 					: current.description,
 			source: review.source,
 			bindings: mustRebind ? bindings : current.bindings,
+			installedVersions: {
+				...current.installedVersions,
+				...(priorInstalled ? { [priorInstalled.tag]: priorInstalled.commit } : {}),
+				...(review.change.versionTag ? { [review.change.versionTag]: review.commit } : {})
+			},
+			...(review.change.versionTag && !current.sourceLink
+				? { installedRelease: { tag: review.change.versionTag, commit: review.commit } }
+				: {}),
 			versions: [...new Set([current.commit, ...(current.versions ?? [])])].filter(
 				(value) => value !== review.commit
 			)
@@ -1048,7 +1180,7 @@ export async function applyAppChange(reviewId: string, bindings: AppBinding[]) {
 			`refs/devharbour/versions/${current.commit}`,
 			current.commit
 		);
-		await switchRevision(current, next);
+		await switchRevision(current, next, review.change.runVersion);
 		if (review.change.publish && next.draft) {
 			const draft = next.draft;
 			const published = await requireWebApp(appId);
@@ -1427,6 +1559,7 @@ export function appSummary({
 	manifest,
 	source,
 	versions,
+	installedVersions,
 	share,
 	draft,
 	createdAt,
@@ -1458,6 +1591,7 @@ export function appSummary({
 		manifest,
 		source,
 		versions: versions ?? [],
+		installedVersions: installedVersions ?? {},
 		share,
 		draft: draft
 			? {
