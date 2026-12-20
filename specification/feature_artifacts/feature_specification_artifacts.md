@@ -9,7 +9,7 @@ The library captures Pages and their versions. Web apps can be created from the 
 staged from Git, reviewed, started and stopped. The local origin smoke uses a disposable
 production server. The Tailscale frame uses the existing service-origin allocator and still
 needs a live tailnet test. Git sharing pushes one selected revision as an immutable tag.
-Updates and rollback use an explicit review and build the candidate before switching.
+A first-time version selection uses an explicit review. A previously installed version switches directly when its access requirements match the currently approved bindings. Every switch builds the candidate before replacing the running version.
 Edits use a temporary networkless draft runner. The operator can grant Agent access, save
 a draft commit and review it for publication. Published runners receive approved secret files through the library’s App secrets panel.
 The built-in Agent and authenticated external MCP clients can list and create artifacts,
@@ -225,19 +225,20 @@ DevHarbour has exactly two artifact kinds. Each kind has a fixed contract.
 5. **Install** adds the artifact to the library in the Stopped state. It does not start
    the runner.
 
-### Update an installed web app
+### Run a web app version
 
-- Store the original remote and ref, and the exact installed commit. **Check for updates**
-  fetches newer release tags or the tip of the tracked branch. A commit-pinned app stays
-  pinned until the operator selects a new ref. A check never runs the fetched code.
-- Show the candidate Git revision before the operator applies it. If the manifest has
-  changed, repeat the binding and access review. An unchanged manifest needs no new
-  binding review. Build the exact revision that the operator reviewed.
-- Build the candidate separately and retain the previous version for rollback. A failed
-  build keeps the current version. Rollback reuses approved bindings only if they still
-  satisfy the selected version and have not been revoked.
-- If local changes exist, stop before updating. The operator can replace the local version
-  after review or keep it as a fork. Merging local changes is out of scope.
+- **Versions** lists the artifact's saved tags and verified Marketplace versions. It identifies the
+  selected version and marks it **Running** only while its runner is running. A stopped selected
+  version offers **Start**. Other versions offer **Run**.
+- Running a previously installed exact commit switches directly when its service requirements match
+  the current approved bindings. If requirements differ, repeat the binding review. Do not restore
+  old or revoked bindings automatically.
+- Running a version that is not installed fetches the exact verified tag and opens a review before
+  it starts. Check that the fetched commit matches the listed tag. A changed tag requires a rescan.
+- Build the candidate separately. Preserve the previous runner if the build or start fails. Do not
+  switch while a working copy is active or has unpublished changes.
+- When GitLab is unavailable, show locally known versions and report that the Marketplace list could
+  not be loaded. **Refresh versions** rescans the Marketplace without changing the runner.
 
 ## Interfaces and constraints
 
@@ -293,9 +294,8 @@ DevHarbour has exactly two artifact kinds. Each kind has a fixed contract.
   missing package. Each check fails with its reason and installs nothing.
 - Edit the draft with an approved MCP grant. The published version stays unchanged and
   available on its original origin. Confirm a failed publish keeps that version.
-- Check for an update that changes an access declaration. Applying it requires a new review.
-  Check an update with the same manifest. It still requires an explicit apply. Confirm
-  rollback keeps version history and does not restore revoked permissions.
+- Run an installed version with unchanged access declarations directly. Require review for a new
+  version or changed access declarations. Confirm switching keeps history and does not restore revoked permissions.
 - Stop a web app. The runner is removed; the artifact, versions and bindings remain.
 
 ## Library and app screens
@@ -314,8 +314,8 @@ DevHarbour has exactly two artifact kinds. Each kind has a fixed contract.
 - The editor toolbar keeps the current revision and its workflow actions. **Artifact Inspector**
   opens one docked panel without covering the preview. At narrow widths it stacks below the
   preview. **Details** contains the card image, description, source actions, timestamps and Delete.
-  **Versions** shows GitLab tags. It also contains Page commit history or the web app update and
-  rollback controls. Selecting a version tag in the Published summary or the release workflow
+  **Versions** shows saved and available version tags and run actions for web apps. It has no
+  raw source-ref update or commit rollback controls. Selecting a version tag in the Published summary or the release workflow
   opens **Versions** and highlights the corresponding tag when present.
 - **Networks**, available only for web apps, contains Docker networks and the service connection
   review. Agent access review is in the Brimi pane header. The Marketplace listing drawer is unchanged.

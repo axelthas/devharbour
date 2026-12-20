@@ -23,6 +23,7 @@ import {
 	prepareAppImport,
 	prepareAppChange,
 	startWebApp,
+	runWebAppVersion,
 	stopWebApp,
 	connectWebAppNetwork,
 	describeWebApp,
@@ -101,6 +102,55 @@ export const load: PageServerLoad = async ({ url, setHeaders }) => {
 	if (appId) {
 		const app = ID.test(appId) ? await findWebApp(appId) : undefined;
 		if (!app) error(404, 'Web app not found.');
+		// Merge local tags with the verified Marketplace listing, without hiding local versions
+		// when GitLab is unreachable. An install records its exact historical tag/commit pairs.
+		const versionRows = new Map<
+			string,
+			{ tag: string; commit: string; updated?: string; listed: boolean; installed?: boolean }
+		>();
+		for (const [tag, commit] of Object.entries(app.installedVersions ?? {}))
+			versionRows.set(tag, { tag, commit, listed: false, installed: true });
+		const initialRelease = appSummary(app).installedRelease;
+		if (initialRelease)
+			versionRows.set(initialRelease.tag, {
+				tag: initialRelease.tag,
+				commit: initialRelease.commit,
+				listed: false,
+				installed: true
+			});
+		for (const [tag, value] of Object.entries(app.sourceLink?.versions ?? {}))
+			versionRows.set(tag, {
+				tag,
+				commit: value.workingCommit ?? value.commit,
+				listed: Boolean(value.published),
+				installed: Boolean(
+					versionRows.get(tag)?.installed ||
+					(value.workingCommit ?? value.commit) === app.commit ||
+					app.versions?.includes(value.workingCommit ?? value.commit)
+				)
+			});
+		const project = app.sourceLink?.projectId ?? app.origin?.projectId;
+		const host =
+			app.sourceLink?.host ?? (app.origin ? URL.parse(app.origin.webUrl)?.hostname : undefined);
+		let versionLookupFailed = false;
+		if (project && host && host === market.source?.host && market.hasToken) {
+			try {
+				if (url.searchParams.get('refreshVersions') === '1') await marketplace.list(true);
+				const listing = await marketplace.find(project);
+				for (const item of listing.versions ?? []) {
+					const existing = versionRows.get(item.tag);
+					versionRows.set(item.tag, {
+						tag: item.tag,
+						commit: existing?.commit ?? item.commit,
+						updated: item.updated,
+						listed: true,
+						installed: existing?.installed
+					});
+				}
+			} catch {
+				versionLookupFailed = true;
+			}
+		} else if (project) versionLookupFailed = true;
 		return {
 			detail: null,
 			pages: [],
@@ -108,6 +158,10 @@ export const load: PageServerLoad = async ({ url, setHeaders }) => {
 			networks: await webAppNetworks(appId).catch(() => null),
 			app: {
 				...appSummary(app),
+				availableVersions: [...versionRows.values()].sort(
+					(a, b) => Number(b.tag.slice(1)) - Number(a.tag.slice(1))
+				),
+				versionLookupFailed,
 				publishedTag: await webAppPublishedTag(app),
 				work:
 					url.searchParams.get('working') === '1' || url.searchParams.get('draft') === '1'
@@ -460,6 +514,7 @@ export const actions: Actions = {
 	},
 	install: async ({ request, url }) => {
 		let id: string;
+		let versionRun: boolean;
 		try {
 			const form = await request.formData();
 			id = field(form, 'id');
@@ -476,12 +531,13 @@ export const actions: Actions = {
 				const port = Number(field(form, `${need.key}_port`));
 				bindings.push({ need: need.key, containerId, networkId, port });
 			}
+			versionRun = Boolean(review.change?.runVersion);
 			if (review.change) id = await applyAppChange(id, bindings);
 			else await installWebApp(id, bindings);
 		} catch (cause) {
 			return failure(cause, 'Could not install the app.');
 		}
-		redirect(303, `${url.pathname}?app=${id}`);
+		redirect(303, `${url.pathname}?app=${id}${versionRun ? '&inspector=versions' : ''}`);
 	},
 	connections: async ({ request, url }) => {
 		let review: string;
@@ -505,6 +561,18 @@ export const actions: Actions = {
 			return failure(cause, 'Could not review the change.');
 		}
 		redirect(303, `${url.pathname}?review=${review}`);
+	},
+	runVersion: async ({ request, url }) => {
+		let destination: string;
+		try {
+			const form = await request.formData();
+			const id = field(form, 'id');
+			const result = await runWebAppVersion(id, field(form, 'tag'));
+			destination = 'review' in result ? `review=${result.review}` : `app=${id}&inspector=versions`;
+		} catch (cause) {
+			return failure(cause, 'Could not run the version.');
+		}
+		redirect(303, `${url.pathname}?${destination}`);
 	},
 	create: async ({ request, url }) => {
 		let id: string;
