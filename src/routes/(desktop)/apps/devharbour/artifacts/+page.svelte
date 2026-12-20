@@ -349,7 +349,8 @@
 		if (!link && (card.app?.installedRelease || card.page?.installedRelease)) return 'Installed';
 		if (ownedOrigin(card)) return 'Not connected';
 		if (!link && (card.app?.origin || card.page?.origin || card.app?.source)) return 'Installed';
-		const commit = card.app?.draft?.saved ?? card.app?.commit ?? card.page?.commit;
+		const commit =
+			card.app?.draft?.saved ?? card.app?.draft?.base ?? card.app?.commit ?? card.page?.commit;
 		if (!link?.pushed) return 'Local only';
 		return commit === link.pushed ? 'Synced' : 'Unpushed changes';
 	}
@@ -385,7 +386,8 @@
 	/** Offer a tag only for a committed revision not already saved as a version. */
 	function nextVersionAllowed(card: BackupCard) {
 		if (!releaseActionsReady(card)) return false;
-		const commit = data.app?.draft?.saved ?? data.app?.commit ?? data.detail?.commit;
+		const commit =
+			data.app?.draft?.saved ?? data.app?.draft?.base ?? data.app?.commit ?? data.detail?.commit;
 		return !Object.values(sourceLink(card)?.versions ?? {}).some(
 			(version) => (version.workingCommit ?? version.commit) === commit
 		);
@@ -466,7 +468,8 @@
 
 {#snippet nextRelease(card: BackupCard, locked: boolean)}
 	{@const status = release(card)}
-	{@const commit = card.app?.draft?.saved ?? card.app?.commit ?? card.page?.commit}
+	{@const commit =
+		card.app?.draft?.saved ?? card.app?.draft?.base ?? card.app?.commit ?? card.page?.commit}
 	{@const linked = sourceLink(card)}
 	{@const installed = card.app?.installedRelease ?? card.page?.installedRelease}
 	{@const origin = card.app?.origin ?? card.page?.origin}
@@ -662,7 +665,7 @@
 						: app.draft
 							? 'Check working copy'
 							: 'No changes'}
-				commit={app.draft?.saved ?? app.commit}
+				commit={app.draft?.saved ?? app.draft?.base ?? app.commit}
 				{...appRelease}
 				onVersions={(tag) => void openInspector(app.id, 'versions', tag)}
 			/>

@@ -246,16 +246,30 @@ async function main() {
 		);
 		assert.match((await openRunningPage(base, app, cookie)).page, /Your app is running/);
 		const recordPath = join(temp, 'artifacts', app, 'webapp.json');
-		const currentRecord = JSON.parse(await readFile(recordPath, 'utf8'));
-		await writeFile(
-			recordPath,
-			JSON.stringify({ ...currentRecord, draft: { active: true, container: 'a'.repeat(64) } })
-		);
-		try {
-			assert.equal((await run('v1')).status, 400, 'active draft blocks switch');
-		} finally {
-			await writeFile(recordPath, JSON.stringify(currentRecord));
-		}
+		const edit = await fetch(`${base}${path}?/edit&app=${app}`, {
+			method: 'POST',
+			headers: { accept: 'text/html', origin: base, cookie },
+			body: new URLSearchParams({ id: app }),
+			redirect: 'manual'
+		});
+		assert.equal(edit.status, 303);
+		const { draft } = JSON.parse(await readFile(recordPath, 'utf8'));
+		assert.match(draft.container, /^[a-f0-9]{64}$/);
+		execFileSync('docker', [
+			'exec',
+			'--user',
+			'node',
+			draft.container,
+			'node',
+			'-e',
+			`require('node:fs').mkdirSync('/app/static', { recursive: true }); require('node:fs').writeFileSync('/app/static/draft-note.txt', 'Uncommitted draft edit')`
+		]);
+		const switchedWithDraft = await run('v1');
+		assert.equal(switchedWithDraft.status, 303);
+		assert.match(switchedWithDraft.headers.get('location'), /inspector=versions/);
+		assert.match((await openRunningPage(base, app, cookie)).page, /Previous smoke revision/);
+		assert.deepEqual(JSON.parse(await readFile(recordPath, 'utf8')).draft, draft);
+		assert.match((await openRunningPage(base, app, cookie, true)).page, /Your app is running/);
 		// A saved, never-installed version always opens review, then starts after approval.
 		const proposed = await run('v3');
 		assert.equal(proposed.status, 303);
@@ -288,8 +302,20 @@ async function main() {
 		const startedOther = await run('v1');
 		assert.equal(startedOther.status, 303, (await startedOther.text()).slice(0, 500));
 		assert.match((await openRunningPage(base, app, cookie)).page, /Previous smoke revision/);
+		const reopened = await fetch(`${base}${path}?/edit&app=${app}`, {
+			method: 'POST',
+			headers: { accept: 'text/html', origin: base, cookie },
+			body: new URLSearchParams({ id: app }),
+			redirect: 'manual'
+		});
+		assert.equal(reopened.status, 303);
+		assert.match((await openRunningPage(base, app, cookie, true)).page, /Your app is running/);
+		const work = await fetch(`${base}${path}?app=${app}&working=1`, { headers: { cookie } });
+		const workingHtml = await work.text();
+		assert.ok(workingHtml.includes('1 changed files'), 'working copy diff uses its original base');
+		assert.ok(workingHtml.includes('static/draft-note.txt'), 'uncommitted file is still present');
 		console.log(
-			'Version switch smoke: direct switch, first-time review, access change, stopped start and failure recovery passed.'
+			'Version switch smoke: direct switch, first-time review, access change, stopped start, draft preservation and failure recovery passed.'
 		);
 	} catch (cause) {
 		console.error(logs.slice(-6000));

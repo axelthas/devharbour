@@ -235,8 +235,8 @@ DevHarbour has exactly two artifact kinds. Each kind has a fixed contract.
   old or revoked bindings automatically.
 - Running a version that is not installed fetches the exact verified tag and opens a review before
   it starts. Check that the fetched commit matches the listed tag. A changed tag requires a rescan.
-- Build the candidate separately. Preserve the previous runner if the build or start fails. Do not
-  switch while a working copy is active or has unpublished changes.
+- Build the candidate separately. Preserve the previous runner if the build or start fails. Switch only the published runner. Preserve the working copy, its base revision and all edits.
+  An active working copy stays running; a paused working copy can reopen on its own revision.
 - When GitLab is unavailable, show locally known versions and report that the Marketplace list could
   not be loaded. **Refresh versions** rescans the Marketplace without changing the runner.
 

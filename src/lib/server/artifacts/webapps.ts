@@ -554,7 +554,7 @@ export async function prepareAppChange(
 			source = { remote: version.remote, ref: source?.ref ?? ref };
 		}
 		let commit = ref;
-		if (app.draft && (app.draft.active || app.draft.saved !== app.commit))
+		if (!version && app.draft && (app.draft.active || app.draft.saved !== app.commit))
 			throw new Error('Finish the local draft before changing Git revisions.');
 		if (version?.local) {
 			const saved = app.sourceLink?.versions?.[version.tag];
@@ -641,8 +641,6 @@ export async function runWebAppVersion(id: string, tag: string) {
 	if (!/^v[1-9][0-9]{0,8}$/.test(tag)) throw new Error('Choose a valid version.');
 	const choice = await exclusive(id, async () => {
 		const app = await requireWebApp(id);
-		if (app.draft && (app.draft.active || app.draft.saved !== app.commit))
-			throw new Error('Finish the local draft before changing versions.');
 		const saved = app.sourceLink?.versions?.[tag];
 		const original = marketplaceInstallRelease(app);
 		const savedCommit = saved?.workingCommit ?? saved?.commit;
@@ -743,10 +741,6 @@ async function openDraft(app: WebApp) {
 	const inspected = old ? await inspectDraftApp(docker, id, old) : undefined;
 	if (old && inspected?.running) return;
 	if (old) await stopDraftApp(docker, id, old);
-	if (old && old.base !== app.commit && old.saved !== app.commit)
-		throw new Error(
-			'This draft is based on another version. Publish or restore the original version before editing.'
-		);
 	const source = old
 		? undefined
 		: await git(path, '--git-dir=repo.git', 'archive', '--format=tar', app.commit);
@@ -846,7 +840,7 @@ async function connectOrigin(app: WebApp): Promise<WebApp> {
 		origin: app.origin,
 		repo: join(pathOf(app.id), 'repo.git'),
 		id: app.id,
-		commit: app.draft?.saved ?? app.commit,
+		commit: app.draft?.saved ?? app.draft?.base ?? app.commit,
 		installed
 	});
 	const linked = { ...app, sourceLink };
@@ -888,7 +882,7 @@ async function currentAppTree(app: WebApp) {
 		await git(path, ...args, 'read-tree', '--empty');
 		await git(path, ...args, 'add', '--force', '--all', '--', '.');
 		const tree = (await git(path, ...args, 'write-tree')).toString('utf8').trim();
-		const parent = draft.saved ?? app.commit;
+		const parent = draft.saved ?? draft.base;
 		const files = (await git(path, ...args, 'diff', '--name-only', '-z', parent, tree, '--'))
 			.toString('utf8')
 			.split('\0')
@@ -1142,6 +1136,7 @@ export async function applyAppChange(reviewId: string, bindings: AppBinding[]) {
 		if (
 			!review.change.publish &&
 			!review.change.rebind &&
+			!review.change.runVersion &&
 			current.draft &&
 			(current.draft.active || current.draft.saved !== current.commit)
 		)
@@ -1239,7 +1234,7 @@ export async function backupWebApp(id: string, options: BackupOptions) {
 			throw new Error('An installed app is not an editable source project.');
 		const app = await connectOrigin(found);
 		const path = pathOf(id);
-		const commit = app.draft?.saved ?? app.commit;
+		const commit = app.draft?.saved ?? app.draft?.base ?? app.commit;
 		await reviewAppCommit(join(path, 'repo.git'), commit, await template());
 		await backupSource({
 			name: app.name,
@@ -1448,7 +1443,7 @@ export async function webAppVersion(id: string, tag?: string) {
 		if (tag && description.length < 20)
 			throw new Error('Describe what the app is for in at least 20 characters.');
 		const path = pathOf(id);
-		const commit = app.draft?.saved ?? app.commit;
+		const commit = app.draft?.saved ?? app.draft?.base ?? app.commit;
 		let versionCommit: string | undefined;
 		if (!tag && app.sourceLink) {
 			const reviewed = await reviewAppCommit(join(path, 'repo.git'), commit, await template());
@@ -1598,6 +1593,7 @@ export function appSummary({
 					id: draft.active ? draft.container.slice(0, 12) : undefined,
 					name: `devharbour-app-${id.slice(0, 20)}-draft`,
 					saved: draft.saved,
+					base: draft.base,
 					reviewNeeded: draft.reviewNeeded,
 					active: draft.active
 				}
