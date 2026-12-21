@@ -1722,6 +1722,7 @@
 		commit: app?.commit ?? item?.commit ?? '',
 		versions: sourceLink(card)?.versions,
 		installed: app?.installedRelease ?? item?.installedRelease,
+		installedVersions: app?.installedVersions,
 		listedTag: sourceLink(card) ? undefined : app?.publishedTag
 	})}
 	{@const state = sourceState(card)}
@@ -1732,7 +1733,11 @@
 				class="inline-flex items-center gap-1 text-[#4c7a3d] dark:text-[#a3be8c]"
 				title="Listed in Marketplace"><Store size={12} /> Listed</span
 			>
-		{:else if current.marketplace !== 'installed'}
+		{:else if current.marketplace === 'installed'}
+			<span class="inline-flex items-center gap-1 opacity-75" title="Installed from Marketplace"
+				><Store size={12} /> Marketplace</span
+			>
+		{:else}
 			<span class="opacity-75">Not listed</span>
 		{/if}
 		<a
