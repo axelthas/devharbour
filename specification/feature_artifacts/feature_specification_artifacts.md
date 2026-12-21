@@ -230,6 +230,9 @@ DevHarbour has exactly two artifact kinds. Each kind has a fixed contract.
 - **Versions** lists the artifact's saved tags and verified Marketplace versions. It identifies the
   selected version and marks it **Running** only while its runner is running. A stopped selected
   version offers **Start**. Other versions offer **Run**.
+- After a successful switch, reload the Published preview for the selected commit. Keep the working
+  copy and other editor panes open. The Published badge and Versions tab identify the same running
+  release. Align the row actions on the right, even when version details wrap.
 - **Run** switches and starts the selected version without a second confirmation when its service
   requirements match the current approved bindings, even if this version has never run here.
   If the requirements differ, stay in the Inspector and offer **Review service connections** as a

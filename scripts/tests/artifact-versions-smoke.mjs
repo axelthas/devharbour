@@ -9,6 +9,7 @@ import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
+import { chromium, expect } from '@playwright/test';
 
 /** Reserve a candidate loopback port without using another dashboard's port. */
 async function portForTest() {
@@ -146,6 +147,70 @@ async function openRunningPage(base, app, cookie, draft = false) {
 	return { page: running.body, origin: handoff.origin };
 }
 
+/** Switch both ways in the same browser document and inspect the actual runner preview. */
+async function checkBrowserSwitch(base, path, app, cookie) {
+	const browser = await chromium.launch();
+	try {
+		const page = await browser.newPage({ viewport: { width: 1400, height: 900 } });
+		const separator = cookie.indexOf('=');
+		await page
+			.context()
+			.addCookies([
+				{ name: cookie.slice(0, separator), value: cookie.slice(separator + 1), url: base }
+			]);
+		await page.goto(`${base}${path}?app=${app}&inspector=versions`);
+		const header = page.getByRole('region', { name: 'Published version' });
+		const panel = page.getByRole('complementary', { name: 'Artifact Inspector' });
+		const preview = page
+			.frameLocator('iframe[title="Smoke app"]')
+			.frameLocator('iframe[title="Container service"]');
+		await expect(preview.getByText('Your app is running', { exact: false }).first()).toBeVisible();
+		await expect(header.getByRole('button', { name: 'v2', exact: true })).toBeVisible();
+		const documentTime = await page.evaluate(() => performance.timeOrigin);
+		for (const [tag, text] of [
+			['v1', 'Previous smoke revision'],
+			['v2', 'Your app is running']
+		]) {
+			const button = panel.getByRole('button', { name: `Run ${tag}` });
+			const row = panel.locator('li').filter({ has: page.getByText(tag, { exact: true }) });
+			await expect(button).toBeVisible();
+			const [tagBox, buttonBox] = await Promise.all([
+				row.getByText(tag, { exact: true }).boundingBox(),
+				button.boundingBox()
+			]);
+			assert.ok(
+				tagBox && buttonBox && buttonBox.y < tagBox.y + tagBox.height,
+				'Run shares the metadata row'
+			);
+			const response = page.waitForResponse(
+				(item) => item.request().method() === 'POST' && item.url().includes('?/runVersion'),
+				{ timeout: 45000 }
+			);
+			await button.click();
+			await response;
+			await expect(preview.getByText(text, { exact: false }).first()).toBeVisible({
+				timeout: 30000
+			});
+			await expect(header.getByRole('button', { name: tag, exact: true })).toBeVisible();
+			await expect(
+				panel
+					.locator('li')
+					.filter({ has: page.getByText(tag, { exact: true }) })
+					.getByText('Running', { exact: true })
+			).toBeVisible();
+			assert.equal(
+				await page.evaluate(() => performance.timeOrigin),
+				documentTime,
+				'no dashboard reload'
+			);
+		}
+		if (process.env.ARTIFACT_VERSIONS_SCREENSHOT)
+			await panel.screenshot({ path: process.env.ARTIFACT_VERSIONS_SCREENSHOT });
+	} finally {
+		await browser.close();
+	}
+}
+
 /** Exercise real form actions, the one-use handoff, and Page rendering. */
 async function main() {
 	const temp = await mkdtemp(join(tmpdir(), 'devharbour-artifact-webapp-'));
@@ -217,6 +282,7 @@ async function main() {
 		const initial = await openRunningPage(base, app, cookie);
 		assert.match(initial.page, /Your app is running/);
 		await seedVersions(join(temp, 'artifacts', app));
+		await checkBrowserSwitch(base, path, app, cookie);
 		// Switching to an installed version builds first and does not open a review.
 		const run = (tag) =>
 			fetch(`${base}${path}?/runVersion&app=${app}`, {
