@@ -20,6 +20,7 @@ import {
 	reviewWebAppDraft,
 	saveWebAppDraft,
 	withArtifactCommand,
+	webAppBranchOf,
 	webAppNetworks
 } from './webapps.js';
 
@@ -248,10 +249,11 @@ export async function openDraftAccess(
 	id: string,
 	goal?: string,
 	brimi = false,
-	agentName?: string
+	agentName?: string,
+	branch?: string
 ) {
-	await editWebApp(id);
-	const draft = (await findWebApp(id))?.draft;
+	await editWebApp(id, branch);
+	const draft = (await findWebApp(id, branch))?.draft;
 	if (!draft?.active || !draft.container) throw new Error('The draft did not start.');
 	// Inspect the runner here: the custom server cannot load the SvelteKit target module.
 	const info = await brainDocker().getContainer(draft.container).inspect();
@@ -285,6 +287,7 @@ export async function openDraftAccess(
 	if (brimi) grant.artifactAgent = 'Brimi';
 	if (agentName) grant.artifactAgentName = agentName;
 	grant.artifactId = id;
+	grant.artifactBranch = await webAppBranchOf(id, info.Id);
 	if (goal !== undefined) grant.artifactGoal = goal;
 	return {
 		target_id: grant.id,
@@ -428,8 +431,9 @@ async function artifactCall(name: string, input: unknown): Promise<Record<string
 			throw new Error('The target is not the reviewed draft for this app.');
 	};
 	if (name === 'artifact_save') {
-		await saveWebAppDraft(id, requireAccess, args.commit_message);
-		return { id, commit: (await findWebApp(id))?.draft?.saved ?? null };
+		const branch = (await liveGrant(target)).artifactBranch;
+		await saveWebAppDraft(id, requireAccess, args.commit_message, undefined, branch);
+		return { id, commit: (await findWebApp(id, branch))?.draft?.saved ?? null };
 	}
 	const review = await reviewWebAppDraft(id, requireAccess);
 	return {
@@ -504,14 +508,17 @@ async function editorWork(input: unknown): Promise<ToolResult> {
 			const access = await liveGrant(grant);
 			if (access.artifactId !== editor.id || access.artifactAgent !== 'Brimi')
 				throw new Error('Brimi no longer has access to this working copy.');
-			const result = await withArtifactCommand(editor.id, () =>
-				callTool('execute', {
-					target_id: grant,
-					command: args.command,
-					goal: args.goal,
-					...(args.intent === undefined ? {} : { intent: args.intent }),
-					wait_seconds: 0
-				})
+			const result = await withArtifactCommand(
+				editor.id,
+				() =>
+					callTool('execute', {
+						target_id: grant,
+						command: args.command,
+						goal: args.goal,
+						...(args.intent === undefined ? {} : { intent: args.intent }),
+						wait_seconds: 0
+					}),
+				access.artifactBranch
 			);
 			const execution = result.structuredContent?.execution_id;
 			if (typeof execution === 'string') turn.executions.add(execution);
@@ -565,7 +572,11 @@ async function dispatch(name: string, input: unknown): Promise<ToolResult> {
 			};
 		if (grant?.artifactId && (name === 'execute' || name === 'open_shell')) {
 			try {
-				return await withArtifactCommand(grant.artifactId, () => callTool(name, input));
+				return await withArtifactCommand(
+					grant.artifactId,
+					() => callTool(name, input),
+					grant.artifactBranch
+				);
 			} catch {
 				return {
 					content: [{ type: 'text', text: 'Another action is running for this artifact.' }],

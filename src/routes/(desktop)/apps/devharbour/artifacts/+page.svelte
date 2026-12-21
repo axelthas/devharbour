@@ -44,7 +44,10 @@
 		Square,
 		Store,
 		Trash2,
-		X
+		X,
+		GitMerge,
+		Pause,
+		Tag
 	} from 'lucide-svelte';
 	import Timestamp from '$lib/components/artifacts/Timestamp.svelte';
 	import NetworksPanel from '$lib/components/artifacts/NetworksPanel.svelte';
@@ -170,7 +173,12 @@
 	let filter = $state<'all' | 'webapp' | 'page' | 'progress'>('all');
 	let forkDialog = $state<HTMLDialogElement>();
 	let discardDialog = $state<HTMLDialogElement>();
-	let discard = $state<{ id: string; kind: 'page' | 'webapp'; revision: string }>();
+	let discard = $state<{
+		id: string;
+		kind: 'page' | 'webapp';
+		revision: string;
+		branch?: string;
+	}>();
 	let query = $state('');
 	let createMode = $state<'template' | 'git'>('template');
 	let createDialog = $state<HTMLDialogElement>();
@@ -203,6 +211,38 @@
 		page.url.searchParams.get('working') === '1' || page.url.searchParams.get('draft') === '1'
 	);
 	const library = resolve('/apps/devharbour/artifacts');
+	const stripTab =
+		'inline-flex h-8 shrink-0 items-center gap-1.5 rounded-t-md border-t-2 border-transparent px-3 opacity-75 hover:bg-[#d8dee9]/70 hover:opacity-100 dark:hover:bg-[#434c5e]/60';
+	const stripTabOn = 'border-t-[#5e81ac]! bg-[#eceff4] opacity-100! dark:bg-[#2e3440]';
+	/** The branch that the working view shows. The server selects the only branch when none is named. */
+	const branchName = $derived(page.url.searchParams.get('branch') ?? data.app?.branch);
+	/** The version that a new branch starts from, while its form is open. */
+	let newBranch = $state<string>();
+	/** The branch that waits for a second click before it is deleted. */
+	let deletingBranch = $state<string>();
+
+	type AppBranch = NonNullable<typeof data.app>['branches'][number];
+
+	/** The release card of the open web app. */
+	function appCard(app: NonNullable<typeof data.app>): BackupCard {
+		return { id: app.id, name: app.name, kind: 'webapp', app };
+	}
+
+	/** The link to the working view of one branch. */
+	function branchHref(id: string, branch: string) {
+		return `${library}?${new URLSearchParams({ app: id, working: '1', branch })}`;
+	}
+
+	/** The commit that the release lane tracks for the viewed branch: its head, or the version that merged it. */
+	function laneCommit(app: NonNullable<typeof data.app>) {
+		const entry = app.branches.find((item) => item.name === branchName);
+		const merged =
+			entry?.merged && entry.saved === entry.merged.commit
+				? app.sourceLink?.versions?.[entry.merged.tag]
+				: undefined;
+		if (merged) return merged.workingCommit ?? merged.commit;
+		return app.draft?.saved ?? app.draft?.base ?? app.commit;
+	}
 
 	type Status = 'running' | 'draft' | 'stopped';
 	type Card = {
@@ -249,7 +289,11 @@
 				updated: app.updatedAt,
 				search: `${app.name} ${app.description ?? ''} ${app.source?.remote ?? ''}`,
 				description: app.description,
-				status: app.started ? 'running' : app.draft?.active ? 'draft' : 'stopped',
+				status: app.started
+					? 'running'
+					: app.branches.some((entry) => entry.active)
+						? 'draft'
+						: 'stopped',
 				live: Boolean(app.started),
 				app
 			})
@@ -392,8 +436,8 @@
 		return commit === link.pushed ? 'Synced' : 'Unpushed changes';
 	}
 
-	function askDiscard(id: string, kind: 'page' | 'webapp', revision: string) {
-		discard = { id, kind, revision };
+	function askDiscard(id: string, kind: 'page' | 'webapp', revision: string, branch?: string) {
+		discard = { id, kind, revision, branch };
 		discardDialog?.showModal();
 	}
 
@@ -453,13 +497,14 @@
 
 	/** One loaded preview per running version, so a switch shows its page at once, with its state. */
 	let versionFrames = $state<Record<string, HTMLIFrameElement | null>>({});
-	let draftFrame = $state<HTMLIFrameElement>();
+	/** One loaded preview per running branch, so a switch between branches shows its page at once. */
+	let branchFrames = $state<Record<string, HTMLIFrameElement | null>>({});
 	/** The version that a pending View shows before the server confirms it. */
 	let pendingView = $state<string>();
 	const shownCommit = $derived(pendingView ?? data.app?.commit ?? '');
 	const appFrame = $derived(
 		page.url.searchParams.get('working') === '1'
-			? draftFrame
+			? (branchFrames[branchName ?? ''] ?? undefined)
 			: (versionFrames[shownCommit] ?? undefined)
 	);
 
@@ -478,6 +523,19 @@
 			};
 		};
 	}
+
+	/** Submit the new-branch form and close it when the branch opens. */
+	const creating: Parameters<typeof enhance>[1] = () => {
+		pending = true;
+		return async ({ result, update }) => {
+			try {
+				if (result.type === 'redirect') newBranch = undefined;
+				await update({ reset: false });
+			} finally {
+				pending = false;
+			}
+		};
+	};
 
 	/** Submit a dialog form and close the dialog once the action succeeds. */
 	function closing(dialog: () => HTMLDialogElement | undefined): Parameters<typeof enhance>[1] {
@@ -566,13 +624,59 @@
 	{/if}
 {/snippet}
 
+{#snippet branchSave(app: NonNullable<typeof data.app>, locked: boolean)}
+	{@const entry = app.branches.find((item) => item.name === branchName)}
+	{@const card = appCard(app)}
+	{@const head = entry?.saved ?? entry?.base}
+	{@const target = app.sourceLink?.branch ?? 'main'}
+	{#if entry && !locked}
+		{#if ownedOrigin(card)}{@render connectSource(card)}{:else if sourceLink(card)}
+			{#if head !== entry.base && head !== entry.merged?.commit}
+				<form
+					method="POST"
+					action={`?/saveBranch&${new URLSearchParams({ app: app.id, working: '1', branch: entry.name })}`}
+					use:enhance={submit}
+				>
+					<input type="hidden" name="id" value={app.id} /><input
+						type="hidden"
+						name="branch"
+						value={entry.name}
+					/>
+					<button
+						class={primary}
+						disabled={pending}
+						title={`Merge ${entry.name} into ${target} and tag the next version`}
+						><GitMerge size={14} /> Save version</button
+					>
+				</form>
+			{:else if entry.merged && head === entry.merged.commit}
+				{@const tag = entry.merged.tag}
+				{#if app.availableVersions.some((version) => version.tag === tag && !version.listed) && releaseActionsReady(card)}
+					<form
+						method="POST"
+						action={`?/artifactVersion&${new URLSearchParams({ app: app.id, working: '1', branch: entry.name })}`}
+						use:enhance={submit}
+					>
+						<input type="hidden" name="id" value={app.id} /><input
+							type="hidden"
+							name="kind"
+							value="webapp"
+						/><input type="hidden" name="tag" value={tag} />
+						<button class={primary} disabled={pending}><Store size={14} /> Publish {tag}</button>
+					</form>
+				{/if}
+			{/if}
+		{/if}
+	{/if}
+{/snippet}
+
 {#snippet stopRunners(id: string, back: 'app' | 'working' | 'library', button = btn)}
 	<form method="POST" action={`?/stop&app=${id}`} use:enhance={submit}>
 		<input type="hidden" name="id" value={id} /><input type="hidden" name="return" value={back} />
 		<button
 			class={button}
 			disabled={pending}
-			title="Stop the published app and the working copy. Working-copy files stay."
+			title="Stop the runner of this version. Branches keep running."
 			><Square size={14} /> Stop</button
 		>
 	</form>
@@ -631,26 +735,14 @@
 			<Globe size={16} class="shrink-0 opacity-60" />
 			<h2 class="min-w-0 truncate text-sm font-semibold">{app.name}</h2>
 			{#if !appEditable}{@render readOnly()}{/if}
-			{@render status(app.started ? 'running' : app.draft?.active ? 'draft' : 'stopped')}
-			<nav class="{segments} ml-2" aria-label="Version">
-				<a
-					class={segment}
-					aria-current={!draft ? 'page' : undefined}
-					href={`${library}?app=${app.id}`}>Published</a
-				>
-				{#if appEditable}
-					<a
-						class={segment}
-						aria-current={draft ? 'page' : undefined}
-						href={`${library}?app=${app.id}&working=1`}>Working copy</a
-					>
-				{/if}
-			</nav>
+			{@render status(
+				app.started ? 'running' : app.branches.some((entry) => entry.active) ? 'draft' : 'stopped'
+			)}
 			<div class="flex-1"></div>
 			{#if draft}
 				{#if app.draft?.active}
 					<span class="hidden truncate text-xs opacity-60 xl:inline"
-						>Working copy · edit in <code>/app</code>{app.draft.saved
+						>Branch <code>{branchName}</code> · edit in <code>/app</code>{app.draft.saved
 							? ` · saved ${app.draft.saved.slice(0, 8)}`
 							: ''}</span
 					>
@@ -660,10 +752,11 @@
 						type="button"
 						class={btn}
 						disabled={pending || brimiBusy[app.id] || Boolean(artifactGrant(app.id))}
-						onclick={() => app.work && askDiscard(app.id, 'webapp', app.work.tree)}>Discard</button
+						onclick={() => app.work && askDiscard(app.id, 'webapp', app.work.tree, branchName)}
+						>Discard</button
 					>{/if}
-				{@render nextRelease(
-					{ id: app.id, name: app.name, kind: 'webapp', app },
+				{@render branchSave(
+					app,
 					!appEditable ||
 						Boolean(brimiBusy[app.id]) ||
 						Boolean(app.draft && (!app.work || app.work.files.length))
@@ -671,7 +764,11 @@
 				{#if app.work?.files.length && appEditable}
 					<form method="POST" action={`?/save&app=${app.id}&working=1`} use:enhance={submit}>
 						<input type="hidden" name="id" value={app.id} />
-						<input type="hidden" name="tree" value={app.work.tree} />
+						<input type="hidden" name="tree" value={app.work.tree} /><input
+							type="hidden"
+							name="branch"
+							value={branchName ?? ''}
+						/>
 						<button
 							class={publishable ? btn : primary}
 							disabled={pending ||
@@ -680,10 +777,21 @@
 						>
 					</form>
 				{/if}
-				{#if (app.started || app.draft?.active) && !brimiBusy[app.id]}{@render stopRunners(
-						app.id,
-						'working'
-					)}{/if}
+				{#if app.draft?.active && !brimiBusy[app.id]}
+					<form method="POST" action={`?/pause&app=${app.id}`} use:enhance={submit}>
+						<input type="hidden" name="id" value={app.id} /><input
+							type="hidden"
+							name="branch"
+							value={branchName ?? ''}
+						/>
+						<button
+							class={btn}
+							disabled={pending}
+							title="Stop the container of this branch. Its files and commits stay."
+							><Pause size={14} /> Pause</button
+						>
+					</form>
+				{/if}
 			{:else}
 				{#if !app.draft && !brimiBusy[app.id]}{@render connectSource({
 						id: app.id,
@@ -691,7 +799,7 @@
 						kind: 'webapp',
 						app
 					})}{/if}
-				{#if app.started || app.draft?.active}{@render stopRunners(app.id, 'app')}{/if}
+				{#if app.started}{@render stopRunners(app.id, 'app')}{/if}
 				{#if !app.started}
 					<form method="POST" action={`?/start&app=${app.id}`} use:enhance={submit}>
 						<input type="hidden" name="id" value={app.id} />
@@ -713,6 +821,158 @@
 			{/if}
 			{@render inspectorToggle(app.id)}
 		</header>
+		<nav
+			class="flex min-h-10 shrink-0 items-end gap-1 overflow-x-auto border-b border-[#d8dee9] bg-[#e5e9f0] px-2 pt-1.5 text-xs dark:border-[#434c5e] dark:bg-[#2b303b]"
+			aria-label="Versions and branches"
+		>
+			{#each app.availableVersions.filter((version) => version.running || version.commit === app.commit) as version (version.tag)}
+				{@const shown = !draft && version.commit === shownCommit}
+				<form
+					method="POST"
+					action={`?/selectVersion&app=${app.id}`}
+					use:enhance={viewing(version.commit)}
+					class="flex"
+				>
+					<input type="hidden" name="id" value={app.id} /><input
+						type="hidden"
+						name="tag"
+						value={version.tag}
+					/><input type="hidden" name="from" value="switcher" />
+					<button class={[stripTab, shown && stripTabOn]} aria-pressed={shown} disabled={pending}>
+						<Tag size={12} class="opacity-60" /><code class="font-semibold">{version.tag}</code>
+						<span
+							class="size-1.5 rounded-full {version.running
+								? 'bg-[#4c7a3d] dark:bg-[#a3be8c]'
+								: 'bg-current opacity-40'}"
+						></span>
+					</button>
+				</form>
+			{/each}
+			{#if !app.availableVersions.some((version) => version.commit === app.commit)}
+				<a
+					class={[stripTab, !draft && stripTabOn]}
+					aria-current={!draft ? 'page' : undefined}
+					href={`${library}?app=${app.id}`}
+					><Tag size={12} class="opacity-60" /><code>{app.commit.slice(0, 8)}</code></a
+				>
+			{/if}
+			{#each app.branches as entry (entry.name)}
+				{@const shown = draft && entry.name === branchName}
+				<a
+					class={[stripTab, shown && stripTabOn]}
+					aria-current={shown ? 'page' : undefined}
+					data-branch-tab={entry.name}
+					href={branchHref(app.id, entry.name)}
+				>
+					<GitBranch size={12} class="text-[#9a6b12] dark:text-[#ebcb8b]" /><code
+						class="font-semibold">{entry.name}</code
+					>
+					{#if entry.baseTag}<span class="opacity-65">from {entry.baseTag}</span>{/if}
+					<span
+						class="size-1.5 rounded-full {entry.active
+							? 'bg-[#4c7a3d] dark:bg-[#a3be8c]'
+							: 'bg-current opacity-40'}"
+					></span>
+				</a>
+			{/each}
+			{#if appEditable}
+				<button
+					type="button"
+					class="mb-1 ml-1 inline-flex shrink-0 items-center gap-1.5 self-center rounded-md px-2.5 py-1 opacity-80 hover:bg-[#d8dee9] hover:opacity-100 dark:hover:bg-[#434c5e]"
+					onclick={() => (newBranch = app.release.tag ?? app.availableVersions[0]?.tag ?? '')}
+					><Plus size={13} /> New branch</button
+				>
+			{/if}
+		</nav>
+		{#if newBranch !== undefined && appEditable}
+			<form
+				method="POST"
+				action={`?/edit&app=${app.id}`}
+				use:enhance={creating}
+				class="flex shrink-0 flex-wrap items-end gap-3 border-b border-[#d8dee9] bg-[#eceff4] px-3 py-3 text-xs dark:border-[#434c5e] dark:bg-[#353d4b]"
+				aria-label="New branch"
+			>
+				<input type="hidden" name="id" value={app.id} />
+				{#if app.availableVersions.length}
+					<label class="grid gap-1"
+						><span class="font-semibold tracking-wide uppercase opacity-70">From version</span>
+						<select
+							name="from"
+							bind:value={newBranch}
+							class="h-8 rounded-md border border-[#d8dee9] bg-transparent px-2 font-mono text-sm dark:border-[#4c566a]"
+						>
+							{#each app.availableVersions as version (version.tag)}<option value={version.tag}
+									>{version.tag}</option
+								>{/each}
+						</select></label
+					>
+				{/if}
+				<label class="grid min-w-40 flex-1 gap-1"
+					><span class="font-semibold tracking-wide uppercase opacity-70">Branch name</span>
+					<input
+						name="branch"
+						required
+						maxlength="40"
+						pattern={'[a-z0-9][a-z0-9\\-]{0,39}'}
+						placeholder="for example dark-mode"
+						class="h-8 rounded-md border border-[#d8dee9] bg-transparent px-2.5 font-mono text-sm dark:border-[#4c566a]"
+					/></label
+				>
+				<button class={primary} disabled={pending}><GitBranch size={14} /> Create branch</button>
+				<button type="button" class={btn} onclick={() => (newBranch = undefined)}>Cancel</button>
+				<p class="basis-full opacity-75">
+					{app.availableVersions.length
+						? 'The branch is a working copy of that version in its own container. The version does not change.'
+						: 'This app has no version. The branch starts from its current revision.'}
+				</p>
+			</form>
+		{/if}
+		{#if form?.branchNotice}
+			<p role="status" class="border-b border-[#a3be8c]/35 bg-[#a3be8c]/10 px-4 py-2 text-sm">
+				{form.branchNotice}
+				{#if form.mergeRequest}<a
+						class="ml-2 underline"
+						href={form.mergeRequest}
+						target="_blank"
+						rel="external noreferrer">Open the merge request</a
+					>{/if}
+			</p>
+		{/if}
+		{#if draft && form?.branchConflict && form.branchConflict.branch === branchName}
+			{@const conflict = form.branchConflict}
+			{@const target = app.sourceLink?.branch ?? 'main'}
+			<div
+				role="alert"
+				class="flex shrink-0 flex-wrap items-center gap-x-3 gap-y-2 border-b border-[#ebcb8b]/60 bg-[#ebcb8b]/15 px-3 py-3 text-xs"
+			>
+				<div class="min-w-64 flex-1">
+					<p class="text-sm font-medium">
+						<code>{target}</code> changed {conflict.files.length}
+						{conflict.files.length === 1 ? 'file' : 'files'} that <code>{conflict.branch}</code> also
+						changed
+					</p>
+					<p class="mt-0.5 font-mono opacity-80">{conflict.files.join(' · ')}</p>
+					<p class="mt-1 opacity-75">
+						The version is not saved. The branch and {target} do not change until you select an option.
+					</p>
+				</div>
+				{#each [{ mode: 'overwrite', label: `Overwrite ${target}`, hint: `Keep the files of the branch. The history of ${target} stays.` }, { mode: 'gitlab', label: 'Resolve on GitLab', hint: 'Push the branch and open a merge request.' }] as choice (choice.mode)}
+					<form
+						method="POST"
+						action={`?/saveBranch&${new URLSearchParams({ app: app.id, working: '1', branch: conflict.branch })}`}
+						use:enhance={submit}
+					>
+						<input type="hidden" name="id" value={app.id} /><input
+							type="hidden"
+							name="branch"
+							value={conflict.branch}
+						/><input type="hidden" name="mode" value={choice.mode} />
+						<button class={btn} disabled={pending} title={choice.hint}>{choice.label}</button>
+					</form>
+				{/each}
+				<a class={btn} href={branchHref(app.id, conflict.branch)}>Cancel</a>
+			</div>
+		{/if}
 		{#if draft}
 			<ReleaseLane
 				working={brimiBusy[app.id] || artifactGrant(app.id)?.runningExecutions
@@ -735,7 +995,7 @@
 						: app.draft
 							? 'Check working copy'
 							: 'No changes'}
-				commit={app.draft?.saved ?? app.draft?.base ?? app.commit}
+				commit={laneCommit(app)}
 				{...appRelease}
 				onVersions={(tag) => void openInspector(app.id, 'versions', tag)}
 			/>
@@ -745,30 +1005,14 @@
 				commit={app.commit}
 				onVersions={(tag) => void openInspector(app.id, 'versions', tag)}
 			>
-				{@const live = app.availableVersions.filter((version) => version.running)}
-				{#if live.length > 1}
-					<div class="{segments} ml-auto" role="group" aria-label="Running versions">
-						{#each live as version (version.tag)}
-							<form
-								method="POST"
-								action={`?/selectVersion&app=${app.id}`}
-								use:enhance={viewing(version.commit)}
-							>
-								<input type="hidden" name="id" value={app.id} /><input
-									type="hidden"
-									name="tag"
-									value={version.tag}
-								/><input type="hidden" name="from" value="switcher" />
-								<button
-									type={version.commit === shownCommit ? 'button' : 'submit'}
-									class={segment}
-									aria-pressed={version.commit === shownCommit}
-									aria-label={`View ${version.tag}`}
-									disabled={pending && version.commit !== shownCommit}>{version.tag}</button
-								>
-							</form>
-						{/each}
-					</div>
+				{#if appEditable}
+					<button
+						type="button"
+						class="{btn} ml-auto"
+						title="Create a working copy of this version in its own container"
+						onclick={() => (newBranch = app.release.tag ?? '')}
+						><GitBranch size={14} /> Branch from {app.release.tag ?? 'this revision'}</button
+					>
 				{/if}
 			</PublishedSummary>
 		{/if}
@@ -789,7 +1033,7 @@
 						</ul>
 					</details>{:else}<p class="flex-1">
 						{app.work
-							? 'Working copy matches the commit.'
+							? 'The branch matches its last commit.'
 							: 'Changes not checked. Refresh when the agent is idle.'}
 					</p>{/if}
 				<button type="button" class={btn} onclick={() => void invalidateAll()}
@@ -808,9 +1052,28 @@
 			<div
 				class="flex min-h-full flex-col @3xl/artifact-editor:h-full @3xl/artifact-editor:flex-row"
 			>
-				{#if activityOpen && (appEditable || artifactGrant(app.id))}
-					{#key app.id}<ArtifactAgent
+				{#if activityOpen && appEditable && !(draft && app.draft)}
+					<aside
+						class="flex w-full shrink-0 flex-col items-start gap-3 border-b border-[#d8dee9] p-4 text-sm @3xl/artifact-editor:w-80 @3xl/artifact-editor:border-r @3xl/artifact-editor:border-b-0 dark:border-[#434c5e]"
+						aria-label="Brimi"
+					>
+						<p class="font-medium">Brimi works on a branch</p>
+						<p class="opacity-75">
+							A version does not change. Create a branch from a version, or select a branch in the
+							strip. Each branch has its own conversation.
+						</p>
+						<button
+							type="button"
+							class={primary}
+							onclick={() => (newBranch = app.release.tag ?? app.availableVersions[0]?.tag ?? '')}
+							><GitBranch size={14} /> New branch</button
+						>
+					</aside>
+				{:else if activityOpen && draft && (appEditable || artifactGrant(app.id))}
+					{#key `${app.id}:${branchName ?? ''}`}<ArtifactAgent
 							id={app.id}
+							branch={branchName}
+							runner={app.branches.find((entry) => entry.name === branchName)?.runner}
 							kind="webapp"
 							name={app.name}
 							editable={appEditable}
@@ -838,16 +1101,20 @@
 							src={`${resolve('/api/artifacts/[id]/frame', { id: app.id })}?commit=${commit}`}
 						></iframe>
 					{/each}
-					{#if draft ? app.draft?.active : shownCommit === app.commit ? app.started : app.runningCommits.includes(shownCommit)}
-						{#if draft}
-							<iframe
-								bind:this={draftFrame}
-								class="min-h-0 w-full flex-1 border-0 bg-white"
-								title={`Working copy: ${app.name}`}
-								src={`${resolve('/api/artifacts/[id]/frame', { id: app.id })}?draft=1`}
-							></iframe>
-						{/if}
-					{:else}
+					{#each app.branches
+						.filter((entry) => entry.active)
+						.sort((a, b) => a.name.localeCompare(b.name)) as entry (entry.name)}
+						{@const shown = draft && entry.name === branchName}
+						<iframe
+							bind:this={branchFrames[entry.name]}
+							data-branch-frame={entry.name}
+							class="min-h-0 w-full flex-1 border-0 bg-white"
+							class:hidden={!shown}
+							title={`Branch ${entry.name}: ${app.name}`}
+							src={`${resolve('/api/artifacts/[id]/frame', { id: app.id })}?${new URLSearchParams({ draft: '1', branch: entry.name })}`}
+						></iframe>
+					{/each}
+					{#if draft ? app.draft?.active : shownCommit === app.commit ? app.started : app.runningCommits.includes(shownCommit)}{:else}
 						<div
 							class="grid flex-1 place-content-center justify-items-center gap-3 p-8 text-center"
 						>
@@ -855,23 +1122,34 @@
 								class="grid size-12 place-items-center rounded-xl bg-[#e5e9f0] dark:bg-[#3b4252]"
 								aria-hidden="true"><Globe size={22} /></span
 							>
-							<p class="font-medium">{draft ? 'Working preview stopped' : 'Web app stopped'}</p>
+							<p class="font-medium">
+								{draft ? (app.draft ? 'Branch paused' : 'No branch selected') : 'Web app stopped'}
+							</p>
 							<p class="max-w-sm text-sm opacity-70">
 								{draft
-									? 'Ask Brimi to make a change, or open the working preview. The selected release does not change.'
+									? app.draft
+										? 'Start the container of this branch to see its preview. Its files and commits are kept.'
+										: 'Select a branch in the strip, or create a branch from a version.'
 									: 'Start builds the selected revision offline and opens it on its own origin.'}
 							</p>
-							<form
-								method="POST"
-								action={draft ? `?/edit&app=${app.id}&draft=1` : `?/start&app=${app.id}`}
-								use:enhance={submit}
-							>
-								<input type="hidden" name="id" value={app.id} />
-								<button class={primary} disabled={pending}
-									><Play size={14} />
-									{pending ? 'Working…' : draft ? 'Open working preview' : 'Start'}</button
+							{#if !draft || app.draft}
+								<form
+									method="POST"
+									action={draft ? `?/edit&app=${app.id}&draft=1` : `?/start&app=${app.id}`}
+									use:enhance={submit}
 								>
-							</form>
+									<input type="hidden" name="id" value={app.id} />
+									{#if draft && branchName}<input
+											type="hidden"
+											name="branch"
+											value={branchName}
+										/>{/if}
+									<button class={primary} disabled={pending}
+										><Play size={14} />
+										{pending ? 'Working…' : draft ? 'Start branch' : 'Start'}</button
+									>
+								</form>
+							{/if}
 						</div>
 					{/if}
 				</div>
@@ -1426,7 +1704,7 @@
 	{#if discard}
 		<form
 			method="POST"
-			action={`?/discardWorking&${new URLSearchParams({ [discard.kind === 'page' ? 'page' : 'app']: discard.id, working: '1' })}`}
+			action={`?/discardWorking&${new URLSearchParams({ [discard.kind === 'page' ? 'page' : 'app']: discard.id, working: '1', ...(discard.branch ? { branch: discard.branch } : {}) })}`}
 			use:enhance={closing(() => discardDialog)}
 			class="grid gap-3 pt-3"
 		>
@@ -1438,6 +1716,7 @@
 				name="kind"
 				value={discard.kind}
 			/><input type="hidden" name="revision" value={discard.revision} />
+			{#if discard.branch}<input type="hidden" name="branch" value={discard.branch} />{/if}
 			{#if form?.message}<p role="alert" class="text-sm text-[#bf616a]">{form.message}</p>{/if}
 			<div class="flex gap-2">
 				<button class={btn} type="button" onclick={() => discardDialog?.close()}>Cancel</button
@@ -1950,6 +2229,69 @@
 	{/if}
 </dialog>
 
+{#snippet branchRow(id: string, entry: AppBranch)}
+	{@const viewed = draft && entry.name === branchName}
+	<div
+		data-branch-row={entry.name}
+		class="mt-2 flex min-h-8 items-center gap-2 rounded border-l-2 py-1 pr-1 pl-2.5 {viewed
+			? 'border-[#d08770] bg-[#ebcb8b]/25'
+			: 'border-[#ebcb8b] bg-[#ebcb8b]/10'}"
+	>
+		<a
+			class="flex min-w-0 flex-1 items-center gap-1.5 hover:underline"
+			href={branchHref(id, entry.name)}
+			aria-current={viewed ? 'page' : undefined}
+		>
+			<GitBranch size={12} class="shrink-0 text-[#9a6b12] dark:text-[#ebcb8b]" /><code
+				class="truncate font-semibold">{entry.name}</code
+			>
+		</a>
+		<span class="whitespace-nowrap opacity-70"
+			>{entry.active ? 'Running' : 'Paused'}{entry.merged
+				? ` · saved as ${entry.merged.tag}`
+				: ''}</span
+		>
+		{#if entry.mergeRequest}<a
+				class="whitespace-nowrap underline"
+				href={entry.mergeRequest}
+				target="_blank"
+				rel="external noreferrer">Merge request</a
+			>{/if}
+		{#if data.editable}
+			{#if deletingBranch === entry.name}
+				<form
+					method="POST"
+					action={`?/deleteBranch&app=${id}`}
+					use:enhance={submit}
+					class="flex gap-1"
+				>
+					<input type="hidden" name="id" value={id} /><input
+						type="hidden"
+						name="branch"
+						value={entry.name}
+					/>
+					<button
+						class="{btn} text-[#bf616a]"
+						disabled={pending}
+						title="Remove the branch, its container and its commits that are not in a version"
+						>Delete</button
+					><button type="button" class={btn} onclick={() => (deletingBranch = undefined)}
+						>Keep</button
+					>
+				</form>
+			{:else}
+				<button
+					type="button"
+					class={iconBtn}
+					aria-label={`Delete branch ${entry.name}`}
+					title={`Delete branch ${entry.name}`}
+					onclick={() => (deletingBranch = entry.name)}><Trash2 size={13} /></button
+				>
+			{/if}
+		{/if}
+	</div>
+{/snippet}
+
 {#snippet versionControls(card: BackupCard)}
 	{@const link = sourceLink(card)}
 	<section
@@ -1957,7 +2299,9 @@
 		aria-label="Versions"
 	>
 		<div class="flex items-center justify-between gap-2">
-			<h4 class="text-xs font-semibold tracking-wide uppercase opacity-60">Versions</h4>
+			<h4 class="text-xs font-semibold tracking-wide uppercase opacity-60">
+				{card.app ? 'Versions and branches' : 'Versions'}
+			</h4>
 			{#if card.app && data.app && data.market.source && data.market.hasToken}
 				<a
 					class="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-xs opacity-80 hover:bg-[#e5e9f0] hover:opacity-100 dark:hover:bg-[#434c5e]"
@@ -1998,6 +2342,13 @@
 										>Viewing</span
 									>{/if}
 								<div class="ml-auto flex items-center gap-1 whitespace-nowrap">
+									{#if data.editable}<button
+											type="button"
+											class={iconBtn}
+											aria-label={`Branch from ${version.tag}`}
+											title={`Branch from ${version.tag}`}
+											onclick={() => (newBranch = version.tag)}><GitBranch size={13} /></button
+										>{/if}
 									{#if !version.running || !viewed}
 										<form
 											method="POST"
@@ -2068,10 +2419,23 @@
 									>
 								</form>
 							{/if}
+							{#each data.app.branches.filter((entry) => entry.baseTag === version.tag) as entry (entry.name)}
+								{@render branchRow(card.id, entry)}
+							{/each}
 						</li>
 					{/each}
 				</ul>
 			{:else}<p class="text-xs opacity-75">No saved versions available.</p>{/if}
+			{@const tags = data.app.availableVersions.map((version) => version.tag)}
+			{@const loose = data.app.branches.filter(
+				(entry) => !entry.baseTag || !tags.includes(entry.baseTag)
+			)}
+			{#if loose.length}
+				<div class="text-xs">
+					<p class="opacity-65">Branches without a listed version</p>
+					{#each loose as entry (entry.name)}{@render branchRow(card.id, entry)}{/each}
+				</div>
+			{/if}
 		{:else if card.page && data.detail && link}
 			<ul
 				class="divide-y divide-[#d8dee9] rounded-md border border-[#d8dee9] dark:divide-[#434c5e] dark:border-[#434c5e]"

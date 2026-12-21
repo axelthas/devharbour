@@ -127,10 +127,13 @@ async function seedVersions(path) {
 }
 
 /** Use the current app frame's one-time ticket below the actual dashboard origin. */
-async function openRunningPage(base, app, cookie, draft = false) {
-	const frame = await fetch(`${base}/api/artifacts/${app}/frame${draft ? '?draft=1' : ''}`, {
-		headers: { cookie }
-	});
+async function openRunningPage(base, app, cookie, branch) {
+	const frame = await fetch(
+		`${base}/api/artifacts/${app}/frame${branch ? `?draft=1&branch=${branch}` : ''}`,
+		{
+			headers: { cookie }
+		}
+	);
 	assert.equal(frame.status, 200);
 	const handoff = new URL(/<iframe src="([^"]+)"/.exec(await frame.text())[1]);
 	assert.notEqual(handoff.origin, base);
@@ -213,7 +216,7 @@ async function checkBrowserSwitch(base, path, app, cookie) {
 		await loaded.evaluate(() => {
 			globalThis.keptByTest = true;
 		});
-		const switcher = header.getByRole('group', { name: 'Running versions' });
+		const switcher = page.getByRole('navigation', { name: 'Versions and branches' });
 		for (const [tag, text] of [
 			['v1', 'Previous smoke revision'],
 			['v2', 'Your app is running']
@@ -222,7 +225,7 @@ async function checkBrowserSwitch(base, path, app, cookie) {
 				(item) => item.request().method() === 'POST' && item.url().includes('?/selectVersion'),
 				{ timeout: 45000 }
 			);
-			await switcher.getByRole('button', { name: `View ${tag}` }).click();
+			await switcher.getByRole('button', { name: tag, exact: true }).click();
 			await expect(preview.getByText(text, { exact: false }).first()).toBeVisible();
 			await response;
 			await expect(header.getByRole('button', { name: tag, exact: true })).toBeVisible();
@@ -235,7 +238,7 @@ async function checkBrowserSwitch(base, path, app, cookie) {
 		await expect(frames).toHaveCount(2);
 		assert.equal(runnerIds(app).length, 2, 'the switcher starts and stops no runner');
 		if (process.env.ARTIFACT_VERSIONS_SCREENSHOT)
-			await header.screenshot({
+			await page.screenshot({
 				path: process.env.ARTIFACT_VERSIONS_SCREENSHOT.replace(/\.png$/, '-header.png')
 			});
 		if (process.env.ARTIFACT_VERSIONS_SCREENSHOT)
@@ -380,14 +383,21 @@ async function main() {
 		);
 		assert.match((await openRunningPage(base, app, cookie)).page, /Your app is running/);
 		const recordPath = join(temp, 'artifacts', app, 'webapp.json');
-		const edit = await fetch(`${base}${path}?/edit&app=${app}`, {
-			method: 'POST',
-			headers: { accept: 'text/html', origin: base, cookie },
-			body: new URLSearchParams({ id: app }),
-			redirect: 'manual'
-		});
-		assert.equal(edit.status, 303);
-		const { draft } = JSON.parse(await readFile(recordPath, 'utf8'));
+		/** Open a branch, or create it from a version. */
+		const openBranch = (branch, from) =>
+			fetch(`${base}${path}?/edit&app=${app}`, {
+				method: 'POST',
+				headers: { accept: 'text/html', origin: base, cookie },
+				body: new URLSearchParams({ id: app, branch, ...(from ? { from } : {}) }),
+				redirect: 'manual'
+			});
+		const branchesOf = async () => JSON.parse(await readFile(recordPath, 'utf8')).branches;
+		const baseless = await openBranch('no-base');
+		assert.notEqual(baseless.status, 303, 'a new branch needs a version to start from');
+		const edit = await openBranch('smoke-edit', 'v2');
+		assert.equal(edit.status, 303, (await edit.text()).slice(0, 500));
+		assert.match(edit.headers.get('location'), /working=1&branch=smoke-edit/);
+		const draft = (await branchesOf())['smoke-edit'];
 		assert.match(draft.container, /^[a-f0-9]{64}$/);
 		execFileSync('docker', [
 			'exec',
@@ -402,8 +412,64 @@ async function main() {
 		assert.equal(switchedWithDraft.status, 303);
 		assert.match(switchedWithDraft.headers.get('location'), /inspector=versions/);
 		assert.match((await openRunningPage(base, app, cookie)).page, /Previous smoke revision/);
-		assert.deepEqual(JSON.parse(await readFile(recordPath, 'utf8')).draft, draft);
-		assert.match((await openRunningPage(base, app, cookie, true)).page, /Your app is running/);
+		assert.deepEqual((await branchesOf())['smoke-edit'], draft);
+		assert.match(
+			(await openRunningPage(base, app, cookie, 'smoke-edit')).page,
+			/Your app is running/
+		);
+		// A second branch starts from another version and runs at the same time in its own container.
+		const second = await openBranch('smoke-two', 'v1');
+		assert.equal(second.status, 303, (await second.text()).slice(0, 500));
+		const pair = await branchesOf();
+		assert.deepEqual(Object.keys(pair).sort(), ['smoke-edit', 'smoke-two']);
+		assert.notEqual(pair['smoke-two'].container, draft.container);
+		assert.equal(pair['smoke-two'].baseTag, 'v1');
+		assert.match(
+			(await openRunningPage(base, app, cookie, 'smoke-two')).page,
+			/Previous smoke revision/
+		);
+		assert.match(
+			(await openRunningPage(base, app, cookie, 'smoke-edit')).page,
+			/Your app is running/
+		);
+		const stripHtml = await (
+			await fetch(`${base}${path}?app=${app}&working=1&branch=smoke-two`, { headers: { cookie } })
+		).text();
+		assert.match(stripHtml, /data-branch-tab="smoke-edit"/);
+		assert.match(stripHtml, /data-branch-tab="smoke-two"/);
+		assert.equal(
+			(stripHtml.match(/data-branch-frame=/g) ?? []).length,
+			2,
+			'both previews are loaded'
+		);
+		if (process.env.ARTIFACT_VERSIONS_SCREENSHOT) {
+			const shots = await chromium.launch();
+			try {
+				const context = await shots.newContext({ viewport: { width: 1440, height: 900 } });
+				const [name, ...value] = cookie.split('=');
+				await context.addCookies([{ name, value: value.join('='), url: base }]);
+				const shot = await context.newPage();
+				await shot.goto(`${base}${path}?app=${app}&working=1&branch=smoke-two&inspector=versions`);
+				await shot.waitForTimeout(2500);
+				await shot.screenshot({
+					path: process.env.ARTIFACT_VERSIONS_SCREENSHOT.replace(/\.png$/, '-branches.png')
+				});
+			} finally {
+				await shots.close();
+			}
+		}
+		const removed = await fetch(`${base}${path}?/deleteBranch&app=${app}`, {
+			method: 'POST',
+			headers: { accept: 'text/html', origin: base, cookie },
+			body: new URLSearchParams({ id: app, branch: 'smoke-two' }),
+			redirect: 'manual'
+		});
+		assert.equal(removed.status, 303, (await removed.text()).slice(0, 500));
+		assert.deepEqual(Object.keys(await branchesOf()), ['smoke-edit']);
+		assert.throws(
+			() => execFileSync('docker', ['inspect', pair['smoke-two'].container], { stdio: 'ignore' }),
+			'the container of the deleted branch is removed'
+		);
 		// A saved, never-installed version with the same access starts with one click.
 		const firstRun = await run('v3');
 		assert.equal(firstRun.status, 303, (await firstRun.text()).slice(0, 500));
@@ -426,20 +492,20 @@ async function main() {
 		const startedOther = await run('v1');
 		assert.equal(startedOther.status, 303, (await startedOther.text()).slice(0, 500));
 		assert.match((await openRunningPage(base, app, cookie)).page, /Previous smoke revision/);
-		const reopened = await fetch(`${base}${path}?/edit&app=${app}`, {
-			method: 'POST',
-			headers: { accept: 'text/html', origin: base, cookie },
-			body: new URLSearchParams({ id: app }),
-			redirect: 'manual'
-		});
+		const reopened = await openBranch('smoke-edit');
 		assert.equal(reopened.status, 303);
-		assert.match((await openRunningPage(base, app, cookie, true)).page, /Your app is running/);
-		const work = await fetch(`${base}${path}?app=${app}&working=1`, { headers: { cookie } });
+		assert.match(
+			(await openRunningPage(base, app, cookie, 'smoke-edit')).page,
+			/Your app is running/
+		);
+		const work = await fetch(`${base}${path}?app=${app}&working=1&branch=smoke-edit`, {
+			headers: { cookie }
+		});
 		const workingHtml = await work.text();
 		assert.ok(workingHtml.includes('1 changed files'), 'working copy diff uses its original base');
 		assert.ok(workingHtml.includes('static/draft-note.txt'), 'uncommitted file is still present');
 		console.log(
-			'Version switch smoke: side-by-side runners, loaded previews, runner reuse, per-version stop, direct switch, first-time start, access change, stopped start, draft preservation and failure recovery passed.'
+			'Version switch smoke: side-by-side runners, loaded previews, runner reuse, per-version stop, direct switch, first-time start, access change, stopped start, branch preservation, two branches, branch deletion and failure recovery passed.'
 		);
 	} catch (cause) {
 		console.error(logs.slice(-6000));
@@ -450,15 +516,15 @@ async function main() {
 				const metadata = await readFile(join(temp, 'artifacts', app, 'webapp.json'), 'utf8')
 					.then(JSON.parse)
 					.catch(() => undefined);
-				if (metadata?.draft) {
+				for (const [branch, value] of Object.entries(metadata?.branches ?? {})) {
 					await fetch(`${base}${path}?/pause&app=${app}&draft=1`, {
 						method: 'POST',
 						headers: { accept: 'text/html', origin: base, cookie },
-						body: new URLSearchParams({ id: app }),
+						body: new URLSearchParams({ id: app, branch }),
 						redirect: 'manual'
 					});
-					assert.match(metadata.draft.workspace, /^devharbour-artifact-draft-[a-f0-9-]+$/);
-					execFileSync('docker', ['volume', 'rm', metadata.draft.workspace]);
+					assert.match(value.workspace, /^devharbour-artifact-draft-[a-f0-9-]+$/);
+					execFileSync('docker', ['volume', 'rm', value.workspace]);
 				}
 				const stopped = await fetch(`${base}${path}?/stop&app=${app}`, {
 					method: 'POST',

@@ -209,6 +209,7 @@ export function grantView(grant: BrainGrant): BrainGrantView {
 		artifactId: grant.artifactId,
 		artifactAgent: grant.artifactAgent,
 		artifactAgentName: grant.artifactAgentName,
+		artifactBranch: grant.artifactBranch,
 		...(grant.timeRequest?.status === 'pending'
 			? { timeRequest: { ...grant.timeRequest, at: new Date(grant.timeRequest.at).toISOString() } }
 			: {}),

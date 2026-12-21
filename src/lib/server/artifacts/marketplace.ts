@@ -633,6 +633,27 @@ export function createMarketplace(
 	}
 
 	/** Tag a backed-up commit without listing it. */
+	/** Return the open merge request of a branch into the default branch. Open one if none exists. */
+	async function mergeRequest(id: number, source: string, target: string, title: string) {
+		const query = new URLSearchParams({
+			state: 'opened',
+			source_branch: source,
+			target_branch: target
+		});
+		const open = await api<{ web_url?: string }[]>(`/projects/${id}/merge_requests?${query}`);
+		const found =
+			(Array.isArray(open) ? open[0] : undefined) ??
+			(await api<{ web_url?: string }>(`/projects/${id}/merge_requests`, {
+				method: 'POST',
+				body: { source_branch: source, target_branch: target, title }
+			}));
+		const { configured } = await requireSource();
+		const link = URL.parse(found?.web_url ?? '');
+		if (link?.protocol !== 'https:' || link.hostname !== configured.host)
+			throw new MarketplaceError('GitLab returned an invalid merge request link.');
+		return link.href;
+	}
+
 	async function saveVersion(id: number, commit: string, fork = false) {
 		const { tag } = await versionFor(id, commit, fork);
 		if (!TAG.test(tag)) throw new MarketplaceError('No more version numbers are available.');
@@ -1259,6 +1280,7 @@ export function createMarketplace(
 		canContribute,
 		versionFor,
 		saveVersion,
+		mergeRequest,
 		publishVersion,
 		listProject,
 		fork,

@@ -301,7 +301,11 @@ async function verifyEditor(value: unknown): Promise<ArtifactEditor> {
 		const app = await findWebApp(artifact);
 		if (!app) error(404, 'Web app not found.');
 		if (!(await artifactEditable(app, 'webapp'))) error(403, 'Fork this web app before editing.');
-		return { id: artifact, kind: 'webapp' };
+		const branch =
+			typeof editor.branch === 'string' && /^[a-z0-9][a-z0-9-]{0,39}$/.test(editor.branch)
+				? editor.branch
+				: undefined;
+		return { id: artifact, kind: 'webapp', ...(branch ? { branch } : {}) };
 	}
 	error(400, 'Choose an artifact type.');
 }
@@ -311,7 +315,12 @@ async function editorSession(editor: ArtifactEditor) {
 	const list = await read('/api/session?parentID=null&archived=false&limit=200&order=desc');
 	return (Array.isArray(list.data) ? list.data : []).find((item) => {
 		const target = artifactEditorOf(item);
-		return isAgentSession(item) && target?.id === editor.id && target.kind === editor.kind;
+		return (
+			isAgentSession(item) &&
+			target?.id === editor.id &&
+			target.kind === editor.kind &&
+			target.branch === editor.branch
+		);
 	}) as SessionInfo | undefined;
 }
 
@@ -377,7 +386,8 @@ export const GET: RequestHandler = async ({ url, request }) => {
 	if (action === 'artifactSession') {
 		const editor = await verifyEditor({
 			id: url.searchParams.get('artifact'),
-			kind: url.searchParams.get('kind')
+			kind: url.searchParams.get('kind'),
+			branch: url.searchParams.get('branch') ?? undefined
 		});
 		return json({ session: (await editorSession(editor))?.id ?? null }, NO_STORE);
 	}
@@ -530,14 +540,19 @@ export const POST: RequestHandler = async ({ request }) => {
 			const grant =
 				editor.kind === 'webapp'
 					? (
-							await openDraftAccess(editor.id, body.text.trim().slice(0, 200), true).catch(
-								(cause: unknown) =>
-									error(
-										409,
-										cause instanceof Error && cause.constructor === Error
-											? cause.message
-											: 'Could not open the working copy.'
-									)
+							await openDraftAccess(
+								editor.id,
+								body.text.trim().slice(0, 200),
+								true,
+								undefined,
+								editor.branch
+							).catch((cause: unknown) =>
+								error(
+									409,
+									cause instanceof Error && cause.constructor === Error
+										? cause.message
+										: 'Could not open the working copy.'
+								)
 							)
 						).target_id
 					: undefined;

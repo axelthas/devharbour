@@ -217,6 +217,48 @@ export async function backupSource(input: {
 	return pushed;
 }
 
+/** Fetch and return the tip of the default branch of the source project. An empty project has none. */
+export async function defaultBranchTip(repo: string, link: SourceLink) {
+	const project = await marketplace.sourceProject(link);
+	const remote = await marketplace.checkedRemote(project.httpUrl, link.path);
+	const auth = await marketplace.gitEnv(remote);
+	const ref = `refs/heads/${artifactBranch(link.branch)}`;
+	try {
+		const listed = (await transfer(repo, auth, ['ls-remote', '--', remote, ref])).stdout;
+		const tip = listed.split(/\s/)[0];
+		if (!tip) return;
+		if (!/^[a-f0-9]{40}$/.test(tip)) throw new Error('Invalid tip.');
+		await transfer(repo, auth, ['fetch', '--no-tags', '--', remote, ref]);
+		return tip;
+	} catch {
+		throw new MarketplaceError(`Could not read ${link.path}. Check your GitLab access.`);
+	}
+}
+
+/** Push a conflicting branch to its own GitLab branch and return its merge request. Never force. */
+export async function branchMergeRequest(
+	repo: string,
+	link: SourceLink,
+	branch: string,
+	head: string
+) {
+	if (!/^[a-f0-9]{40}$/.test(head) || !/^[a-z0-9][a-z0-9-]{0,39}$/.test(branch))
+		throw new MarketplaceError('Could not verify the branch.');
+	const project = await marketplace.sourceProject(link);
+	const remote = await marketplace.checkedRemote(project.httpUrl, link.path);
+	const auth = await marketplace.gitEnv(remote);
+	const source = `devharbour/${branch}`;
+	const target = artifactBranch(link.branch);
+	try {
+		await transfer(repo, auth, ['push', '--', remote, `${head}:refs/heads/${source}`]);
+	} catch {
+		throw new MarketplaceError(
+			`Could not push ${source} to ${link.path}. Check write access and whether that branch changed on GitLab.`
+		);
+	}
+	return marketplace.mergeRequest(project.id, source, target, `Merge ${branch} into ${target}`);
+}
+
 /** Work on the recorded project only. Saving uploads a version; publishing only adds a marker. */
 export async function artifactVersion(
 	input: Parameters<typeof backupSource>[0],

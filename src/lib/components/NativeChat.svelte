@@ -67,7 +67,7 @@
 		/** Shown instead of the transcript before the first send; gets a draft setter */
 		start?: Snippet<[(text: string) => void]>;
 		draftWorksIn?: Snippet;
-		artifactEditor?: { id: string; kind: 'page' | 'webapp' };
+		artifactEditor?: { id: string; kind: 'page' | 'webapp'; branch?: string };
 		onEditorProgress?: (progress: EditorChatProgress) => void;
 	}
 	let {
