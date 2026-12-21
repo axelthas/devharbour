@@ -31,6 +31,7 @@
 		Camera,
 		Sparkles,
 		ExternalLink,
+		Eye,
 		Globe,
 		KeyRound,
 		Layers,
@@ -38,6 +39,7 @@
 		Pencil,
 		Play,
 		Plus,
+		RefreshCw,
 		Search,
 		Square,
 		Store,
@@ -306,6 +308,54 @@
 	}
 
 	/** Describe a variant by its recorded project and runtime state. */
+	/** Local versions of one web app install, newest first, with the state of each runner. */
+	function cardVersions(card: Card) {
+		const app = card.app;
+		if (!app) return [];
+		const rows: Record<string, string> = { ...app.installedVersions };
+		if (app.installedRelease) rows[app.installedRelease.tag] = app.installedRelease.commit;
+		for (const [tag, value] of Object.entries(app.sourceLink?.versions ?? {}))
+			rows[tag] = value.workingCommit ?? value.commit;
+		return Object.entries(rows)
+			.map(([tag, commit]) => ({
+				tag,
+				commit,
+				viewed: commit === app.commit,
+				running: app.runningCommits.includes(commit)
+			}))
+			.sort((a, b) => Number(b.tag.slice(1)) - Number(a.tag.slice(1)));
+	}
+
+	/** One card menu row per install and version. An install without versions keeps one row. */
+	function versionMenu(card: Card, selected: Card) {
+		const many = (card.variants?.length ?? 1) > 1;
+		return (card.variants ?? [card]).flatMap((entry) => {
+			const parts = variantLabel(entry).split(' · ');
+			const name = many ? `${parts[0].replace(/ v\d+$/, '')} ` : '';
+			const owner = many && parts.length > 2 ? ` · ${parts[1]}` : '';
+			const versions = cardVersions(entry);
+			if (!versions.length)
+				return [
+					{
+						key: entry.id,
+						entry,
+						tag: '',
+						label: variantLabel(entry),
+						current: entry.id === selected.id,
+						post: false
+					}
+				];
+			return versions.map((version) => ({
+				key: `${entry.id}:${version.tag}`,
+				entry,
+				tag: version.tag,
+				label: `${name}${version.tag}${owner} · ${version.running ? 'Running' : 'Stopped'}`,
+				current: entry.id === selected.id && version.viewed,
+				post: !version.viewed
+			}));
+		});
+	}
+
 	function variantLabel(card: Card) {
 		const link =
 			card.app?.marketplace ?? card.app?.origin ?? card.page?.marketplace ?? card.page?.origin;
@@ -1198,40 +1248,51 @@
 								{/if}
 								<div class="flex flex-wrap items-center justify-between gap-2 px-3 py-2">
 									{@render cardMetadata(variant)}
-									{#if card.variants && card.variants.length > 1}
+									{#if versionMenu(card, variant).length > 1}
+										{@const menu = versionMenu(card, variant)}
+										{@const shown = menu.find((row) => row.current)?.label ?? variantLabel(variant)}
+										{@const others = (variant.app?.runningCommits ?? []).filter(
+											(commit) => commit !== variant.app?.commit
+										).length}
 										<details class="relative shrink-0">
 											<summary
 												class="flex cursor-pointer list-none items-center gap-1 rounded border border-[#d8dee9] px-1.5 py-0.5 text-xs hover:bg-[#e5e9f0] dark:border-[#4c566a] dark:hover:bg-[#434c5e] [&::-webkit-details-marker]:hidden"
-												title={variantLabel(variant)}
+												title={shown}
 											>
-												<span class="max-w-36 truncate"
-													>{variantLabel(variant).split(' · ')[0]}</span
-												><ChevronDown size={12} />
-												<span class="sr-only"
-													>. {card.variants.length} variants. Selected: {variantLabel(
-														variant
-													)}</span
-												>
+												<span class="max-w-36 truncate">{shown.split(' · ')[0]}</span>
+												{#if others}<span
+														class="size-1.5 shrink-0 rounded-full bg-[#a3be8c]"
+														title={`${others} other ${others === 1 ? 'version runs' : 'versions run'}`}
+													></span>{/if}
+												<ChevronDown size={12} />
+												<span class="sr-only">. {menu.length} versions. Selected: {shown}</span>
 											</summary>
 											<ul
 												class="absolute right-0 bottom-full z-10 mb-1 grid w-64 gap-1 rounded-md border border-[#d8dee9] bg-white p-1 shadow-lg dark:border-[#4c566a] dark:bg-[#3b4252]"
 											>
-												{#each card.variants as entry (entry.id)}
+												{#each menu as row (row.key)}
 													<li>
-														<button
-															type="button"
-															class="w-full rounded px-2 py-1.5 text-left text-xs hover:bg-[#e5e9f0] aria-pressed:font-semibold dark:hover:bg-[#434c5e]"
-															aria-pressed={entry.id === variant.id}
-															onclick={(event) => {
-																selectedVariants = {
-																	...selectedVariants,
-																	[card.family!]: entry.id
-																};
-																const menu = event.currentTarget.closest('details');
-																if (menu) menu.open = false;
-																menu?.querySelector('summary')?.focus();
-															}}>{entry.id === variant.id ? '✓ ' : ''}{variantLabel(entry)}</button
-														>
+														<form method="POST" action="?/selectVersion" use:enhance={submit}>
+															<input type="hidden" name="id" value={row.entry.id} />
+															<input type="hidden" name="tag" value={row.tag} />
+															<input type="hidden" name="from" value="library" />
+															<button
+																type={row.post ? 'submit' : 'button'}
+																class="w-full rounded px-2 py-1.5 text-left text-xs hover:bg-[#e5e9f0] aria-pressed:font-semibold dark:hover:bg-[#434c5e]"
+																aria-pressed={row.current}
+																disabled={row.post && pending}
+																onclick={(event) => {
+																	if (card.family)
+																		selectedVariants = {
+																			...selectedVariants,
+																			[card.family]: row.entry.id
+																		};
+																	const list = event.currentTarget.closest('details');
+																	if (list) list.open = false;
+																	list?.querySelector('summary')?.focus();
+																}}>{row.current ? '✓ ' : ''}{row.label}</button
+															>
+														</form>
 													</li>
 												{/each}
 											</ul>
@@ -1832,127 +1893,127 @@
 	{@const installed = card.app?.installedRelease ?? card.page?.installedRelease}
 	{@const link = sourceLink(card)}
 	<section
-		class="space-y-2 border-b border-[#d8dee9] p-4 dark:border-[#434c5e]"
+		class="space-y-3 border-b border-[#d8dee9] p-4 dark:border-[#434c5e]"
 		aria-label="Versions"
 	>
 		<div class="flex items-center justify-between gap-2">
 			<h4 class="text-xs font-semibold tracking-wide uppercase opacity-60">Versions</h4>
 			{#if card.app && data.app && data.market.source && data.market.hasToken}
 				<a
-					class="text-xs underline opacity-80 hover:opacity-100"
+					class="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-xs opacity-80 hover:bg-[#e5e9f0] hover:opacity-100 dark:hover:bg-[#434c5e]"
+					aria-label="Refresh versions"
 					data-sveltekit-preload-data="off"
 					href={`${library}?${new URLSearchParams({ app: card.id, inspector: 'versions', refreshVersions: '1', ...(draft ? { working: '1' } : {}) })}`}
-					>Refresh versions</a
+					><RefreshCw size={12} /> Refresh</a
 				>
 			{/if}
 		</div>
-		{#if installed}<p class="text-xs opacity-80">
-				Installed from <code
-					data-current-version={inspector?.tag === installed.tag && !link?.versions?.[installed.tag]
-						? ''
-						: undefined}
-					class:font-semibold={inspector?.tag === installed.tag}>{installed.tag}</code
-				> in Marketplace.
-			</p>{/if}
-		{#if link}
-			{#if link.forkOf}
-				{@const upstream = card.app?.origin ?? card.page?.origin}
-				{#if upstream}<p class="text-xs break-all opacity-80">Fork of {upstream.path}</p>{/if}
-				{#if data.canContribute}
-					<a
-						class={btn}
-						href={`https://${link.host}/${link.path}/-/merge_requests/new?${new URLSearchParams({ 'merge_request[source_branch]': link.branch ?? 'main', 'merge_request[target_project_id]': String(link.forkOf) })}`}
-						target="_blank"
-						rel="noreferrer">Request merge upstream</a
-					>
-				{/if}
-			{/if}
-			<p class="text-xs opacity-80">
-				Save version captures the latest committed revision and its card image. Only versions you
-				publish appear in Marketplace.
-			</p>
-			{#if data.editable && nextVersionAllowed(card)}<form
-					method="POST"
-					action={`?/artifactVersion${card.app && data.app ? `&app=${card.id}${draft ? '&working=1' : ''}` : card.page && data.detail ? `&page=${card.id}${page.url.searchParams.get('working') === '1' ? '&working=1' : ''}` : ''}`}
-					use:enhance={submit}
-				>
-					<input type="hidden" name="id" value={card.id} /><input
-						type="hidden"
-						name="kind"
-						value={card.kind}
-					/>
-					<button class={btn} disabled={pending}>Save version</button>
-				</form>{/if}
-			{#if form?.versionArtifactId === card.id}
-				{#if form.versionNotice}<p role="status" class="text-xs">
-						{form.versionNotice}
-					</p>{:else if form.message}<p role="alert" class="text-xs text-[#bf616a]">
-						{form.message}
-					</p>{/if}
-			{/if}
-		{:else if ownedOrigin(card)}<p class="text-xs opacity-80">
-				This install comes from your GitLab project {ownedOrigin(card)?.path}. Connect to GitLab to
-				save and publish new versions there.
-			</p>
-		{:else if sourceState(card) === 'Installed'}<p class="text-xs opacity-80">
-				Fork this artifact in Marketplace to save and publish your own versions.
-			</p>
-		{:else}<p class="text-xs opacity-80">Back up to GitLab before saving a version.</p>{/if}
 		{#if card.app && data.app}
 			{#if data.app.versionLookupFailed}<p class="text-xs opacity-75">
 					Marketplace versions could not be loaded. Local versions are still available.
 				</p>{/if}
 			{#if data.app.availableVersions.length}
-				<ul
-					class="divide-y divide-[#d8dee9] rounded-md border border-[#d8dee9] dark:divide-[#434c5e] dark:border-[#434c5e]"
-				>
+				<ul class="grid gap-1.5">
 					{#each data.app.availableVersions as version (version.tag)}
-						{@const selected =
-							version.tag === data.app.release.tag && version.commit === data.app.commit}
+						{@const viewed = version.commit === data.app.commit}
 						<li
 							data-current-version={inspector?.tag === version.tag ? '' : undefined}
-							class="grid min-h-10 grid-cols-[minmax(0,1fr)_auto] items-center gap-2 p-2 text-xs"
+							aria-current={viewed ? 'true' : undefined}
+							class="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3 rounded-md border px-3 py-2 text-xs {viewed
+								? 'border-[#5e81ac] bg-[#5e81ac]/10 dark:border-[#88c0d0]/70 dark:bg-[#88c0d0]/10'
+								: 'border-[#d8dee9] dark:border-[#434c5e]'}"
 						>
-							<div class="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5">
-								<code class="font-semibold">{version.tag}</code>
-								<code title={version.commit}>{version.commit.slice(0, 8)}</code>
-								{#if version.updated}<span class="opacity-70">{version.updated.slice(0, 10)}</span
-									>{/if}
-								{#if version.listed}<span class="text-[#4c7a3d] dark:text-[#a3be8c]">Listed</span>
-								{:else if version.installed}<span class="opacity-75">Installed</span>{/if}
+							<div class="min-w-0">
+								<div class="flex flex-wrap items-center gap-x-2 gap-y-0.5">
+									<code class="text-sm font-semibold">{version.tag}</code>
+									<span
+										class="inline-flex items-center gap-1 {version.running
+											? 'text-[#4c7a3d] dark:text-[#a3be8c]'
+											: 'opacity-60'}"
+										><span class="size-1.5 rounded-full bg-current"></span><span
+											>{version.running ? 'Running' : 'Stopped'}</span
+										></span
+									>
+									{#if viewed}<span
+											class="rounded bg-[#5e81ac]/20 px-1.5 py-0.5 text-[11px] font-medium dark:bg-[#88c0d0]/20"
+											>Viewing</span
+										>{/if}
+								</div>
+								<p class="mt-0.5 flex min-w-0 items-center gap-1.5 opacity-70">
+									<code title={version.commit}>{version.commit.slice(0, 8)}</code>
+									{#if version.updated}<span aria-hidden="true">·</span><span
+											>{version.updated.slice(0, 10)}</span
+										>{/if}
+									<span aria-hidden="true">·</span>
+									<span class="truncate"
+										>{version.listed ? 'Listed' : version.installed ? 'Installed' : 'Saved'}</span
+									>
+								</p>
 							</div>
-							<div class="flex flex-col items-end gap-1 whitespace-nowrap">
-								{#if selected && data.app.started}<span class="font-semibold">Running</span>
-								{:else}
-									<form method="POST" action={`?/runVersion&app=${card.id}`} use:enhance={submit}>
+							<div class="flex items-center gap-1 whitespace-nowrap">
+								{#if !version.running || !viewed}
+									<form
+										method="POST"
+										action={`?/${version.running ? 'selectVersion' : 'runVersion'}&app=${card.id}`}
+										use:enhance={submit}
+									>
 										<input type="hidden" name="id" value={card.id} /><input
 											type="hidden"
 											name="tag"
 											value={version.tag}
 										/>
-										<button class={btn} disabled={pending} aria-label={`Run ${version.tag}`}
-											><Play size={13} /> {selected ? 'Start' : 'Run'}</button
+										{#if version.running}<button
+												class={btn}
+												disabled={pending}
+												aria-label={`View ${version.tag}`}><Eye size={13} /> View</button
+											>{:else}<button
+												class={btn}
+												disabled={pending}
+												aria-label={`Run ${version.tag}`}><Play size={13} /> Run</button
+											>{/if}
+									</form>
+								{/if}
+								{#if version.running}
+									<form method="POST" action={`?/stopVersion&app=${card.id}`} use:enhance={submit}>
+										<input type="hidden" name="id" value={card.id} /><input
+											type="hidden"
+											name="commit"
+											value={version.commit}
+										/>
+										<button
+											class={viewed ? btn : iconBtn}
+											disabled={pending}
+											aria-label={`Stop ${version.tag}`}
+											title={`Stop ${version.tag}`}
+											><Square size={13} />{#if viewed}<span>Stop</span>{/if}</button
 										>
 									</form>
 								{/if}
-								{#if !version.listed && card.app.sourceLink?.versions?.[version.tag] && data.editable && releaseActionsReady(card)}
-									<form
-										method="POST"
-										action={`?/artifactVersion&app=${card.id}${draft ? '&working=1' : ''}`}
-										use:enhance={submit}
-									>
-										<input type="hidden" name="id" value={card.id} /><input
-											type="hidden"
-											name="kind"
-											value="webapp"
-										/><input type="hidden" name="tag" value={version.tag} />
-										<button class={btn} disabled={pending}>Publish {version.tag}</button>
-									</form>
-								{/if}
 							</div>
+							{#if !version.listed && card.app.sourceLink?.versions?.[version.tag] && data.editable && releaseActionsReady(card)}
+								<form
+									method="POST"
+									action={`?/artifactVersion&app=${card.id}${draft ? '&working=1' : ''}`}
+									use:enhance={submit}
+									class="col-span-2 mt-2"
+								>
+									<input type="hidden" name="id" value={card.id} /><input
+										type="hidden"
+										name="kind"
+										value="webapp"
+									/><input type="hidden" name="tag" value={version.tag} />
+									<button class={btn} disabled={pending}
+										><Store size={13} /> Publish {version.tag}</button
+									>
+								</form>
+							{/if}
 						</li>
 					{/each}
 				</ul>
+				<p class="text-xs opacity-70">
+					Versions run side by side. View shows a running version in the preview. Stop clears its
+					state.
+				</p>
 			{:else}<p class="text-xs opacity-75">No saved versions available.</p>{/if}
 		{:else if card.page && data.detail && link}
 			<ul
@@ -1990,5 +2051,61 @@
 				{/each}
 			</ul>
 		{/if}
+		<div class="space-y-2 border-t border-[#d8dee9] pt-3 dark:border-[#434c5e]">
+			<h4 class="text-xs font-semibold tracking-wide uppercase opacity-60">Save and publish</h4>
+			{#if installed}<p class="text-xs opacity-80">
+					Installed from <code
+						data-current-version={inspector?.tag === installed.tag &&
+						!link?.versions?.[installed.tag]
+							? ''
+							: undefined}
+						class:font-semibold={inspector?.tag === installed.tag}>{installed.tag}</code
+					> in Marketplace.
+				</p>{/if}
+			{#if link}
+				{#if link.forkOf}
+					{@const upstream = card.app?.origin ?? card.page?.origin}
+					{#if upstream}<p class="text-xs break-all opacity-80">Fork of {upstream.path}</p>{/if}
+					{#if data.canContribute}
+						<a
+							class={btn}
+							href={`https://${link.host}/${link.path}/-/merge_requests/new?${new URLSearchParams({ 'merge_request[source_branch]': link.branch ?? 'main', 'merge_request[target_project_id]': String(link.forkOf) })}`}
+							target="_blank"
+							rel="noreferrer">Request merge upstream</a
+						>
+					{/if}
+				{/if}
+				<p class="text-xs opacity-80">
+					Save version captures the latest committed revision and its card image. Only versions you
+					publish appear in Marketplace.
+				</p>
+				{#if data.editable && nextVersionAllowed(card)}<form
+						method="POST"
+						action={`?/artifactVersion${card.app && data.app ? `&app=${card.id}${draft ? '&working=1' : ''}` : card.page && data.detail ? `&page=${card.id}${page.url.searchParams.get('working') === '1' ? '&working=1' : ''}` : ''}`}
+						use:enhance={submit}
+					>
+						<input type="hidden" name="id" value={card.id} /><input
+							type="hidden"
+							name="kind"
+							value={card.kind}
+						/>
+						<button class={btn} disabled={pending}>Save version</button>
+					</form>{/if}
+				{#if form?.versionArtifactId === card.id}
+					{#if form.versionNotice}<p role="status" class="text-xs">
+							{form.versionNotice}
+						</p>{:else if form.message}<p role="alert" class="text-xs text-[#bf616a]">
+							{form.message}
+						</p>{/if}
+				{/if}
+			{:else if ownedOrigin(card)}<p class="text-xs opacity-80">
+					This install comes from your GitLab project {ownedOrigin(card)?.path}. Connect to GitLab
+					to save and publish new versions there.
+				</p>
+			{:else if sourceState(card) === 'Installed'}<p class="text-xs opacity-80">
+					Fork this artifact in Marketplace to save and publish your own versions.
+				</p>
+			{:else}<p class="text-xs opacity-80">Back up to GitLab before saving a version.</p>{/if}
+		</div>
 	</section>
 {/snippet}

@@ -125,7 +125,9 @@ async function checkWebApp(page, origin, id) {
 	await expect(panel.getByRole('button', { name: 'Capture preview' })).toBeDisabled();
 	await expect(panel.getByLabel('Upload image')).toBeEnabled();
 	await panel.getByRole('button', { name: 'Versions' }).click();
-	await expect(panel.getByRole('button', { name: 'Run v1' })).toHaveText('Start');
+	await expect(panel.getByRole('button', { name: 'Run v1' })).toHaveText('Run');
+	await expect(panel.getByText('Viewing', { exact: true })).toHaveCount(1);
+	await expect(panel.getByText('Stopped', { exact: true })).toHaveCount(2);
 	await expect(panel.getByRole('button', { name: 'Run v2' })).toHaveText('Run');
 	await expect(panel.getByText('Running', { exact: true })).toHaveCount(0);
 	await expect(panel.getByText('Updates', { exact: true })).toHaveCount(0);

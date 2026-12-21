@@ -9,7 +9,7 @@ The library captures Pages and their versions. Web apps can be created from the 
 staged from Git, reviewed, started and stopped. The local origin smoke uses a disposable
 production server. The Tailscale frame uses the existing service-origin allocator and still
 needs a live tailnet test. Git sharing pushes one selected revision as an immutable tag.
-Run starts the selected version directly when it can reuse the current approved service bindings. Every switch builds the candidate before replacing the running version.
+Run starts the selected version directly when it can reuse the current approved service bindings. Each version has its own runner. Versions of one artifact can run at the same time, and a running version keeps its state while the operator views another version.
 Edits use a temporary networkless draft runner. The operator can grant Agent access, save
 a draft commit and review it for publication. Published runners receive approved secret files through the library’s App secrets panel.
 The built-in Agent and authenticated external MCP clients can list and create artifacts,
@@ -127,8 +127,8 @@ DevHarbour has exactly two artifact kinds. Each kind has a fixed contract.
 | -------- | -------------------------------------------------------------------------------- |
 | Draft    | A separate draft runner serves the working tree with Vite while the Agent works. |
 | Starting | DevHarbour creates the runner, connects networks, installs, builds and waits.    |
-| Running  | The runner serves the build of one tagged version.                               |
-| Stopped  | No runner exists. The artifact, its versions and its bindings remain.            |
+| Running  | A runner serves the build of this version. Other versions can run too.           |
+| Stopped  | This version has no runner. The artifact, its versions and its bindings remain.  |
 | Failed   | A start step failed. DevHarbour shows the step, its output and **Try again**.    |
 
 - **Start** shows the real start steps: create the runner, connect networks, install from
@@ -142,8 +142,8 @@ DevHarbour has exactly two artifact kinds. Each kind has a fixed contract.
 
 ### Runner containers
 
-- DevHarbour must run each running web app in its own container, named
-  `devharbour-app-<slug>` and labeled with the artifact ID.
+- DevHarbour must run each running version of a web app in its own container, named
+  `devharbour-app-<slug>-<commit>` and labeled with the artifact ID.
 - An app being edited can also have one temporary runner, `devharbour-app-<slug>-draft`.
   It uses the same runner image and serves Vite on a distinct origin. It never replaces
   or rewrites the published build while the Agent edits files. The draft stops after
@@ -227,19 +227,28 @@ DevHarbour has exactly two artifact kinds. Each kind has a fixed contract.
 
 ### Run a web app version
 
-- **Versions** lists the artifact's saved tags and verified Marketplace versions. It identifies the
-  selected version and marks it **Running** only while its runner is running. A stopped selected
-  version offers **Start**. Other versions offer **Run**.
-- After a successful switch, reload the Published preview for the selected commit. Keep the working
-  copy and other editor panes open. The Published badge and Versions tab identify the same running
+- **Versions** lists the artifact's saved tags and verified Marketplace versions. Each row shows the
+  tag, the state of its runner (**Running** or **Stopped**), the commit, the date and the listing
+  state. The row of the version in the preview is highlighted and marked **Viewing**.
+- Each version has its own runner. **Run** starts the runner of a stopped version and views it.
+  The runners of the other versions keep running.
+- **View** shows a running version in the preview. It does not build or restart: the runner and
+  its state are the ones the operator left.
+- **Stop** on a row removes the runner of that version only. The toolbar **Stop** applies to the
+  viewed version. Stop clears the state of that runner. Deleting the artifact stops every runner.
+- After the viewed version changes, reload the Published preview for that commit. Keep the working
+  copy and other editor panes open. The Published badge and Versions tab identify the same viewed
   release. Align the row actions on the right, even when version details wrap.
-- **Run** switches and starts the selected version without a second confirmation when its service
-  requirements match the current approved bindings, even if this version has never run here.
-  If the requirements differ, stay in the Inspector and offer **Review service connections** as a
-  separate action. Do not apply new bindings or restore old permissions automatically.
+- **Run** starts a version without a second confirmation when its service requirements match the
+  current approved bindings, even if this version has never run here. If the requirements differ,
+  stay in the Inspector and offer **Review service connections** as a separate action. Do not apply
+  new bindings or restore old permissions automatically.
+- Service connections and networks belong to the artifact. When a review applies new bindings,
+  remove the runners of the other versions, so that no runner keeps the earlier service access.
+- Publish, update and rollback replace the runner of the viewed version, as before.
 - Fetch remote versions by verified tag. Check that the fetched commit matches the listed tag.
   A changed tag requires a rescan.
-- Build the candidate separately. Preserve the previous runner if the build or start fails. Switch only the published runner. Preserve the working copy, its base revision and all edits.
+- Build the candidate separately. Keep every running version if the build or start fails. Preserve the working copy, its base revision and all edits.
   An active working copy stays running; a paused working copy can reopen on its own revision.
 - When GitLab is unavailable, show locally known versions and report that the Marketplace list could
   not be loaded. **Refresh versions** rescans the Marketplace without changing the runner.
@@ -300,7 +309,8 @@ DevHarbour has exactly two artifact kinds. Each kind has a fixed contract.
   available on its original origin. Confirm a failed publish keeps that version.
 - Run installed and first-time versions with unchanged access declarations directly. For changed
   access declarations, stay in the Inspector and offer a separate connections review. Confirm switching keeps history and does not restore revoked permissions.
-- Stop a web app. The runner is removed; the artifact, versions and bindings remain.
+- Stop a web app version. Its runner is removed; the other running versions, the artifact, its versions and bindings remain.
+- Run two versions of one web app. Both runners serve at the same time. View the first version again and confirm that its runner was not restarted.
 
 ## Library and app screens
 
@@ -314,11 +324,11 @@ DevHarbour has exactly two artifact kinds. Each kind has a fixed contract.
 - Each Library card shows a thumbnail, a short description, the runtime state (web apps),
   the version and listing state, the source state and the last update. The card has no Details
   drawer. Select the image or name to open the artifact. Select the source state to open its
-  Inspector on **Details**. Select a variant on its card before opening it or starting its runner.
+  Inspector on **Details**. The card menu lists the versions of the artifact with the state of each runner, and marks the viewed version. Select a version there before opening it or starting its runner. A fork is a separate install and shows its fork name in the menu.
 - The editor toolbar keeps the current revision and its workflow actions. **Artifact Inspector**
   opens one docked panel without covering the preview. At narrow widths it stacks below the
   preview. **Details** contains the card image, description, source actions, timestamps and Delete.
-  **Versions** shows saved and available version tags and run actions for web apps. It has no
+  **Versions** shows saved and available version tags with View, Run and Stop actions for web apps. Save and publish controls follow the list. It has no
   raw source-ref update or commit rollback controls. Selecting a version tag in the Published summary or the release workflow
   opens **Versions** and highlights the corresponding tag when present.
 - **Networks**, available only for web apps, contains Docker networks and the service connection

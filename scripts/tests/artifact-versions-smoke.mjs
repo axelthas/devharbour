@@ -167,11 +167,14 @@ async function checkBrowserSwitch(base, path, app, cookie) {
 		await expect(preview.getByText('Your app is running', { exact: false }).first()).toBeVisible();
 		await expect(header.getByRole('button', { name: 'v2', exact: true })).toBeVisible();
 		const documentTime = await page.evaluate(() => performance.timeOrigin);
-		for (const [tag, text] of [
-			['v1', 'Previous smoke revision'],
-			['v2', 'Your app is running']
+		const original = runnerIds(app);
+		assert.equal(original.length, 1, 'one runner before the first switch');
+		// v1 starts beside v2. View then returns to the v2 runner that kept running.
+		for (const [tag, verb, action, text] of [
+			['v1', 'Run', 'runVersion', 'Previous smoke revision'],
+			['v2', 'View', 'selectVersion', 'Your app is running']
 		]) {
-			const button = panel.getByRole('button', { name: `Run ${tag}` });
+			const button = panel.getByRole('button', { name: `${verb} ${tag}` });
 			const row = panel.locator('li').filter({ has: page.getByText(tag, { exact: true }) });
 			await expect(button).toBeVisible();
 			const [tagBox, buttonBox] = await Promise.all([
@@ -180,10 +183,10 @@ async function checkBrowserSwitch(base, path, app, cookie) {
 			]);
 			assert.ok(
 				tagBox && buttonBox && buttonBox.y < tagBox.y + tagBox.height,
-				'Run shares the metadata row'
+				`${verb} shares the version row`
 			);
 			const response = page.waitForResponse(
-				(item) => item.request().method() === 'POST' && item.url().includes('?/runVersion'),
+				(item) => item.request().method() === 'POST' && item.url().includes(`?/${action}`),
 				{ timeout: 45000 }
 			);
 			await button.click();
@@ -192,23 +195,51 @@ async function checkBrowserSwitch(base, path, app, cookie) {
 				timeout: 30000
 			});
 			await expect(header.getByRole('button', { name: tag, exact: true })).toBeVisible();
-			await expect(
-				panel
-					.locator('li')
-					.filter({ has: page.getByText(tag, { exact: true }) })
-					.getByText('Running', { exact: true })
-			).toBeVisible();
+			await expect(row.getByText('Viewing', { exact: true })).toBeVisible();
+			await expect(panel.getByText('Running', { exact: true })).toHaveCount(2);
 			assert.equal(
 				await page.evaluate(() => performance.timeOrigin),
 				documentTime,
 				'no dashboard reload'
 			);
 		}
+		const both = runnerIds(app);
+		assert.equal(both.length, 2, 'both versions run at the same time');
+		assert.ok(both.includes(original[0]), 'the first runner kept running, with its state');
 		if (process.env.ARTIFACT_VERSIONS_SCREENSHOT)
 			await panel.screenshot({ path: process.env.ARTIFACT_VERSIONS_SCREENSHOT });
+		const stopped = page.waitForResponse(
+			(item) => item.request().method() === 'POST' && item.url().includes('?/stopVersion'),
+			{ timeout: 45000 }
+		);
+		await panel.getByRole('button', { name: 'Stop v1' }).click();
+		await stopped;
+		await expect(panel.getByText('Running', { exact: true })).toHaveCount(1);
+		await expect(preview.getByText('Your app is running', { exact: false }).first()).toBeVisible();
+		assert.deepEqual(runnerIds(app), original, 'Stop removes only the runner of that version');
 	} finally {
 		await browser.close();
 	}
+}
+
+/** Return the IDs of the published runners that Docker reports for this app. */
+function runnerIds(app) {
+	return execFileSync(
+		'docker',
+		[
+			'ps',
+			'-q',
+			'--no-trunc',
+			'--filter',
+			`label=devharbour.artifact.id=${app}`,
+			'--filter',
+			'label=devharbour.artifact.role=published'
+		],
+		{ encoding: 'utf8' }
+	)
+		.split('\n')
+		.filter(Boolean)
+		.sort();
 }
 
 /** Exercise real form actions, the one-use handoff, and Page rendering. */
@@ -376,7 +407,7 @@ async function main() {
 		assert.ok(workingHtml.includes('1 changed files'), 'working copy diff uses its original base');
 		assert.ok(workingHtml.includes('static/draft-note.txt'), 'uncommitted file is still present');
 		console.log(
-			'Version switch smoke: direct switch, first-time start, access change, stopped start, draft preservation and failure recovery passed.'
+			'Version switch smoke: side-by-side runners, runner reuse, per-version stop, direct switch, first-time start, access change, stopped start, draft preservation and failure recovery passed.'
 		);
 	} catch (cause) {
 		console.error(logs.slice(-6000));
@@ -406,6 +437,18 @@ async function main() {
 				assert.equal(stopped.status, 303);
 			}
 		} finally {
+			// Stop affects one version. Remove every remaining runner and volume of this fixture app.
+			if (app) {
+				for (const id of runnerIds(app)) execFileSync('docker', ['rm', '-f', id]);
+				const volumes = execFileSync(
+					'docker',
+					['volume', 'ls', '-q', '--filter', `label=devharbour.artifact.id=${app}`],
+					{ encoding: 'utf8' }
+				)
+					.split('\n')
+					.filter(Boolean);
+				if (volumes.length) execFileSync('docker', ['volume', 'rm', ...volumes]);
+			}
 			if (child.exitCode === null && !child.signalCode) {
 				const exited = once(child, 'exit');
 				child.kill();
