@@ -127,6 +127,8 @@ interface WebApp extends Review {
 	updatedAt?: string;
 	share?: { remote: string; tag: string };
 	running?: { id: string; build: AppBuild };
+	/** Runners of other versions that keep running, by exact commit. `running` is the viewed version. */
+	runners?: Record<string, { id: string; build: AppBuild }>;
 }
 
 /** Validate the opaque identifier before resolving a stored path. */
@@ -447,6 +449,7 @@ export async function deleteWebApp(id: string) {
 	return exclusive(id, async () => {
 		const app = await requireWebApp(id);
 		await stop(app);
+		for (const recorded of Object.values(app.runners ?? {})) await removeRunner(app, recorded);
 		const current = await requireWebApp(id);
 		if (current.draft) {
 			if (current.draft.active) await pauseDraft(current);
@@ -463,8 +466,7 @@ export async function deleteWebApp(id: string) {
 }
 
 /** Return the current runner only if it still belongs to this app and this build. */
-async function ownedRunner(app: WebApp) {
-	const recorded = app.running;
+async function ownedRunner(app: WebApp, recorded = app.running) {
 	if (!recorded || !ID.test(recorded.id)) return;
 	const container = docker.getContainer(recorded.id);
 	const info = await container.inspect().catch((cause) => {
@@ -479,6 +481,26 @@ async function ownedRunner(app: WebApp) {
 		throw new Error('The runner does not belong to this app.');
 	}
 	return { container, running: info.State.Running };
+}
+
+/** Name one runner per app and version, so versions of one app can run at the same time. */
+function runnerSlug(id: string, commit: string) {
+	return `${id.slice(0, 20)}-${commit.slice(0, 8)}`;
+}
+
+/** Remove one version runner and its build volumes, only while Docker reports this app as owner. */
+async function removeRunner(app: WebApp, recorded: { id: string; build: AppBuild }) {
+	await closeArtifactBridge(recorded.id);
+	const owned = await ownedRunner(app, recorded).catch(() => undefined);
+	await owned?.container.remove({ force: true }).catch(() => {
+		console.error('[artifacts] Could not remove a version runner.');
+	});
+	await removeAppBuild(docker, recorded.build).catch(() => {});
+}
+
+/** Return the stored runner map, or nothing when it is empty. */
+function runnerMap(runners: Record<string, { id: string; build: AppBuild }>) {
+	return Object.keys(runners).length ? runners : undefined;
 }
 
 /** Verify and build the exact approved revision, without touching its running version. */
@@ -509,7 +531,7 @@ export async function startWebApp(id: string, expectedCommit?: string) {
 			const runner = await startPublishedApp(
 				docker,
 				build,
-				id.slice(0, 20),
+				runnerSlug(id, app.commit),
 				plan,
 				secrets,
 				app.networks ?? []
@@ -644,7 +666,7 @@ async function runPreparedVersion(review: Review) {
 }
 
 /** Run a saved or verified listed version without a second click for unchanged access. */
-export async function runWebAppVersion(id: string, tag: string) {
+export async function runWebAppVersion(id: string, tag: string, start = true) {
 	if (!/^v[1-9][0-9]{0,8}$/.test(tag)) throw new Error('Choose a valid version.');
 	const choice = await exclusive(id, async () => {
 		const app = await requireWebApp(id);
@@ -687,7 +709,7 @@ export async function runWebAppVersion(id: string, tag: string) {
 					`refs/devharbour/versions/${app.commit}`,
 					app.commit
 				);
-				await switchRevision(app, next, true);
+				await switchRevision(app, next, start, true);
 				return { switched: true as const };
 			}
 			// Different access requirements need a fresh binding review, even for old installs.
@@ -698,7 +720,7 @@ export async function runWebAppVersion(id: string, tag: string) {
 	});
 	if ('switched' in choice) return { switched: true as const };
 	if ('current' in choice) {
-		await startWebApp(id, choice.commit);
+		if (start) await startWebApp(id, choice.commit);
 		return { switched: true as const };
 	}
 	if ('remote' in choice) {
@@ -1075,16 +1097,70 @@ export async function reviewAppConnections(id: string) {
 	});
 }
 
-/** Build a reviewed replacement before switching. Keep the previous runner until the switch succeeds. */
-async function switchRevision(current: WebApp, next: WebApp, start = false) {
-	const { build, plan, secrets } = await buildSelected(next);
+/**
+ * Switch the viewed revision. A version run keeps the other version runners: it parks the viewed
+ * runner under its commit and reuses a live runner of the target version, with its state.
+ * Every other change builds a replacement and removes the viewed runner after the switch succeeds.
+ */
+async function switchRevision(current: WebApp, next: WebApp, start = false, keep = false) {
 	const path = pathOf(current.id);
-	const slug = current.id.slice(0, 20);
-	const stableName = `devharbour-app-${slug}`;
+	const parked = { ...current.runners };
+	const waiting = parked[next.commit];
+	delete parked[next.commit];
+	// New bindings apply to every runner. A runner with the old service access must not survive.
+	const rebound = next.bindings !== current.bindings;
+	if (keep && next.commit !== current.commit) {
+		const viewed =
+			current.running && (await ownedRunner(current))?.running ? current.running : undefined;
+		const reuse =
+			!rebound && waiting && (await ownedRunner(current, waiting).catch(() => undefined))?.running
+				? waiting
+				: undefined;
+		if (waiting && !reuse) await removeRunner(current, waiting);
+		let started = reuse;
+		if (!started && start) {
+			const { build, plan, secrets } = await buildSelected(next);
+			try {
+				const runner = await startPublishedApp(
+					docker,
+					build,
+					runnerSlug(next.id, next.commit),
+					plan,
+					secrets,
+					current.networks ?? []
+				);
+				started = { id: runner.id, build };
+			} catch (cause) {
+				await removeAppBuild(docker, build).catch(() => {});
+				throw cause;
+			}
+		}
+		try {
+			await state(path, 'webapp.json', {
+				...next,
+				running: started,
+				runners: rebound
+					? undefined
+					: runnerMap({ ...parked, ...(viewed ? { [current.commit]: viewed } : {}) })
+			});
+		} catch (cause) {
+			if (started && started !== reuse) await removeRunner(next, started);
+			throw cause;
+		}
+		if (current.running) await closeArtifactBridge(current.running.id);
+		if (current.running && !viewed) await removeRunner(current, current.running);
+		if (rebound)
+			for (const old of [...Object.values(parked), ...(viewed ? [viewed] : [])])
+				await removeRunner(current, old);
+		return;
+	}
+	const { build, plan, secrets } = await buildSelected(next);
+	const stableName = `devharbour-app-${runnerSlug(current.id, current.commit)}`;
 	let previous: Awaited<ReturnType<typeof ownedRunner>>;
 	let replacement: Awaited<ReturnType<typeof startPublishedApp>> | undefined;
 	let renamed = false;
 	try {
+		if (waiting) await removeRunner(current, waiting);
 		previous = await ownedRunner(current);
 		if (previous) {
 			await previous.container.rename({ name: `${stableName}-previous-${randomUUID()}` });
@@ -1094,7 +1170,7 @@ async function switchRevision(current: WebApp, next: WebApp, start = false) {
 			replacement = await startPublishedApp(
 				docker,
 				build,
-				slug,
+				runnerSlug(next.id, next.commit),
 				plan,
 				secrets,
 				current.networks ?? []
@@ -1102,7 +1178,8 @@ async function switchRevision(current: WebApp, next: WebApp, start = false) {
 		}
 		await state(path, 'webapp.json', {
 			...next,
-			running: replacement ? { id: replacement.id, build } : undefined
+			running: replacement ? { id: replacement.id, build } : undefined,
+			runners: rebound ? undefined : runnerMap(parked)
 		});
 	} catch (cause) {
 		await replacement?.remove({ force: true }).catch(() => {});
@@ -1121,6 +1198,7 @@ async function switchRevision(current: WebApp, next: WebApp, start = false) {
 		await removeAppBuild(docker, current.running.build).catch(() => {});
 	}
 	if (!replacement) await removeAppBuild(docker, build).catch(() => {});
+	if (rebound) for (const old of Object.values(parked)) await removeRunner(current, old);
 }
 
 /** Apply only the exact candidate and binding requirements that are still current. */
@@ -1182,7 +1260,12 @@ export async function applyAppChange(reviewId: string, bindings: AppBinding[]) {
 			`refs/devharbour/versions/${current.commit}`,
 			current.commit
 		);
-		await switchRevision(current, next, review.change.runVersion);
+		await switchRevision(
+			current,
+			next,
+			review.change.runVersion,
+			Boolean(review.change.runVersion)
+		);
 		if (review.change.publish && next.draft) {
 			const draft = next.draft;
 			const published = await requireWebApp(appId);
@@ -1492,6 +1575,20 @@ async function stop(app: WebApp) {
 	});
 }
 
+/** Stop the runner of one version and leave the runners of the other versions running. */
+export async function stopWebAppVersion(id: string, commit: string) {
+	return exclusive(id, async () => {
+		const app = await requireWebApp(id);
+		if (commit === app.commit) return stop(app);
+		const recorded = app.runners?.[commit];
+		if (!recorded) return;
+		const runners = { ...app.runners };
+		delete runners[commit];
+		await state(pathOf(id), 'webapp.json', { ...app, runners: runnerMap(runners) });
+		await removeRunner(app, recorded);
+	});
+}
+
 /**
  * Stop the published runner and the working-copy runner. They are separate containers.
  * The working copy keeps its files and Git state; only its runner stops.
@@ -1558,6 +1655,7 @@ export function appSummary({
 	commit,
 	created,
 	running,
+	runners,
 	manifest,
 	source,
 	versions,
@@ -1606,6 +1704,8 @@ export function appSummary({
 				}
 			: undefined,
 		started: Boolean(running),
+		/** Exact commits with a runner: the viewed version first, then the other versions. */
+		runningCommits: [...(running ? [commit] : []), ...Object.keys(runners ?? {})],
 		createdAt: createdAt ?? new Date(created).toISOString(),
 		updatedAt: updatedAt ?? createdAt ?? new Date(created).toISOString()
 	};
@@ -1650,9 +1750,11 @@ function networkView(network: Pick<NetworkInfo, 'Id' | 'Name' | 'Driver' | 'IPAM
 
 /** Return the container IDs of the runners that run now. */
 function liveRunners(app: WebApp) {
-	return [app.running?.id, app.draft?.active ? app.draft.container : undefined].filter(
-		(value): value is string => Boolean(value)
-	);
+	return [
+		app.running?.id,
+		...Object.values(app.runners ?? {}).map((runner) => runner.id),
+		app.draft?.active ? app.draft.container : undefined
+	].filter((value): value is string => Boolean(value));
 }
 
 /** List the managed internet network, the app's networks, and the networks it can join. */

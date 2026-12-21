@@ -26,6 +26,7 @@ import {
 	startWebApp,
 	runWebAppVersion,
 	stopWebApp,
+	stopWebAppVersion,
 	connectWebAppNetwork,
 	describeWebApp,
 	replaceWebAppPreview,
@@ -152,9 +153,10 @@ export const load: PageServerLoad = async ({ url, setHeaders }) => {
 				versionLookupFailed = true;
 			}
 		} else if (project) versionLookupFailed = true;
-		const availableVersions = [...versionRows.values()].sort(
-			(a, b) => Number(b.tag.slice(1)) - Number(a.tag.slice(1))
-		);
+		const live = new Set(appSummary(app).runningCommits);
+		const availableVersions = [...versionRows.values()]
+			.sort((a, b) => Number(b.tag.slice(1)) - Number(a.tag.slice(1)))
+			.map((version) => ({ ...version, running: live.has(version.commit) }));
 		const current = availableVersions.find((version) => version.commit === app.commit);
 		const saved = current && app.sourceLink?.versions?.[current.tag];
 		const isSaved = saved && (saved.workingCommit ?? saved.commit) === app.commit;
@@ -596,6 +598,40 @@ export const actions: Actions = {
 				});
 		} catch (cause) {
 			return failure(cause, 'Could not run the version.');
+		}
+		redirect(303, `${url.pathname}?app=${id}&inspector=versions`);
+	},
+	/** View another version without starting it. A live runner of that version is reused. */
+	selectVersion: async ({ request, url }) => {
+		let id: string;
+		let library: boolean;
+		try {
+			const form = await request.formData();
+			id = field(form, 'id');
+			library = form.get('from') === 'library';
+			const tag = field(form, 'tag');
+			const result = await runWebAppVersion(id, tag, false);
+			if ('review' in result && result.review)
+				return fail(409, {
+					message: `${tag} needs different service connections. The app has not switched versions.`,
+					versionConnectionsReview: result.review
+				});
+		} catch (cause) {
+			return failure(cause, 'Could not select the version.');
+		}
+		redirect(303, library ? url.pathname : `${url.pathname}?app=${id}&inspector=versions`);
+	},
+	/** Stop the runner of one version. The runners of the other versions keep running. */
+	stopVersion: async ({ request, url }) => {
+		let id: string;
+		try {
+			const form = await request.formData();
+			id = field(form, 'id');
+			const commit = field(form, 'commit');
+			if (!/^[a-f0-9]{40}$/.test(commit)) throw new Error('Choose a valid version.');
+			await stopWebAppVersion(id, commit);
+		} catch (cause) {
+			return failure(cause, 'Could not stop the version.');
 		}
 		redirect(303, `${url.pathname}?app=${id}&inspector=versions`);
 	},
