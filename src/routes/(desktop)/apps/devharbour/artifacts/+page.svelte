@@ -49,7 +49,7 @@
 	import Timestamp from '$lib/components/artifacts/Timestamp.svelte';
 	import NetworksPanel from '$lib/components/artifacts/NetworksPanel.svelte';
 	import { withArtifactCsp } from '$lib/agentArtifactPreview';
-	import { groupArtifactIds } from '$lib/artifactFamilies';
+	import { groupArtifactIds, versionMenuRows } from '$lib/artifactFamilies';
 	import type { PageProps } from './$types';
 
 	let { data, form }: PageProps = $props();
@@ -96,7 +96,6 @@
 	);
 	let selectedVariants = $state<Record<string, string>>({});
 	let previewRevision = $state(0);
-	let appFrame = $state<HTMLIFrameElement>();
 	let pageFrame = $state<HTMLIFrameElement>();
 	let imageResult = $state<{ id: string; text: string; busy: boolean }>();
 
@@ -326,34 +325,22 @@
 			.sort((a, b) => Number(b.tag.slice(1)) - Number(a.tag.slice(1)));
 	}
 
-	/** One card menu row per install and version. An install without versions keeps one row. */
+	/** One card menu row per project and version. Installs of one project share their rows. */
 	function versionMenu(card: Card, selected: Card) {
-		const many = (card.variants?.length ?? 1) > 1;
-		return (card.variants ?? [card]).flatMap((entry) => {
-			const parts = variantLabel(entry).split(' · ');
-			const name = many ? `${parts[0].replace(/ v\d+$/, '')} ` : '';
-			const owner = many && parts.length > 2 ? ` · ${parts[1]}` : '';
-			const versions = cardVersions(entry);
-			if (!versions.length)
-				return [
-					{
-						key: entry.id,
-						entry,
-						tag: '',
-						label: variantLabel(entry),
-						current: entry.id === selected.id,
-						post: false
-					}
-				];
-			return versions.map((version) => ({
-				key: `${entry.id}:${version.tag}`,
-				entry,
-				tag: version.tag,
-				label: `${name}${version.tag}${owner} · ${version.running ? 'Running' : 'Stopped'}`,
-				current: entry.id === selected.id && version.viewed,
-				post: !version.viewed
-			}));
-		});
+		return versionMenuRows(
+			(card.variants ?? [card]).map((entry) => {
+				const fallback = variantLabel(entry);
+				const parts = fallback.split(' · ');
+				return {
+					entry,
+					name: parts[0].replace(/ v\d+$/, ''),
+					owner: parts.length > 2 ? parts[1] : undefined,
+					fallback,
+					versions: cardVersions(entry)
+				};
+			}),
+			selected.id
+		);
 	}
 
 	function variantLabel(card: Card) {
@@ -463,6 +450,34 @@
 			}
 		};
 	};
+
+	/** One loaded preview per running version, so a switch shows its page at once, with its state. */
+	let versionFrames = $state<Record<string, HTMLIFrameElement | null>>({});
+	let draftFrame = $state<HTMLIFrameElement>();
+	/** The version that a pending View shows before the server confirms it. */
+	let pendingView = $state<string>();
+	const shownCommit = $derived(pendingView ?? data.app?.commit ?? '');
+	const appFrame = $derived(
+		page.url.searchParams.get('working') === '1'
+			? draftFrame
+			: (versionFrames[shownCommit] ?? undefined)
+	);
+
+	/** Show a running version at once, then let the server record it as the viewed version. */
+	function viewing(commit: string): Parameters<typeof enhance>[1] {
+		return () => {
+			pending = true;
+			if (data.app?.runningCommits.includes(commit)) pendingView = commit;
+			return async ({ update }) => {
+				try {
+					await update({ reset: false });
+				} finally {
+					pending = false;
+					pendingView = undefined;
+				}
+			};
+		};
+	}
 
 	/** Submit a dialog form and close the dialog once the action succeeds. */
 	function closing(dialog: () => HTMLDialogElement | undefined): Parameters<typeof enhance>[1] {
@@ -729,7 +744,33 @@
 				release={app.release}
 				commit={app.commit}
 				onVersions={(tag) => void openInspector(app.id, 'versions', tag)}
-			/>
+			>
+				{@const live = app.availableVersions.filter((version) => version.running)}
+				{#if live.length > 1}
+					<div class="{segments} ml-auto" role="group" aria-label="Running versions">
+						{#each live as version (version.tag)}
+							<form
+								method="POST"
+								action={`?/selectVersion&app=${app.id}`}
+								use:enhance={viewing(version.commit)}
+							>
+								<input type="hidden" name="id" value={app.id} /><input
+									type="hidden"
+									name="tag"
+									value={version.tag}
+								/><input type="hidden" name="from" value="switcher" />
+								<button
+									type={version.commit === shownCommit ? 'button' : 'submit'}
+									class={segment}
+									aria-pressed={version.commit === shownCommit}
+									aria-label={`View ${version.tag}`}
+									disabled={pending && version.commit !== shownCommit}>{version.tag}</button
+								>
+							</form>
+						{/each}
+					</div>
+				{/if}
+			</PublishedSummary>
 		{/if}
 		{#if draft && app.draft?.active}
 			<div
@@ -783,15 +824,29 @@
 						/>{/key}
 				{/if}
 				<div class="relative flex min-h-72 min-w-0 flex-1 flex-col @3xl/artifact-editor:min-h-0">
-					{#if draft ? app.draft?.active : app.started}
-						{#key `${app.id}:${draft ? 'draft' : app.commit}`}
+					<!-- Fixed order: the browser reloads a frame that moves in the document. -->
+					{#each app.runningCommits
+						.filter((commit) => commit !== app.commit || app.started)
+						.sort() as commit (commit)}
+						{@const shown = !draft && commit === shownCommit}
+						<iframe
+							bind:this={versionFrames[commit]}
+							data-version-frame={commit}
+							class="min-h-0 w-full flex-1 border-0 bg-white"
+							class:hidden={!shown}
+							title={shown ? app.name : `${app.name} ${commit.slice(0, 8)}`}
+							src={`${resolve('/api/artifacts/[id]/frame', { id: app.id })}?commit=${commit}`}
+						></iframe>
+					{/each}
+					{#if draft ? app.draft?.active : shownCommit === app.commit ? app.started : app.runningCommits.includes(shownCommit)}
+						{#if draft}
 							<iframe
-								bind:this={appFrame}
+								bind:this={draftFrame}
 								class="min-h-0 w-full flex-1 border-0 bg-white"
-								title={draft ? `Working copy: ${app.name}` : app.name}
-								src={`${resolve('/api/artifacts/[id]/frame', { id: app.id })}${draft ? '?draft=1' : ''}`}
+								title={`Working copy: ${app.name}`}
+								src={`${resolve('/api/artifacts/[id]/frame', { id: app.id })}?draft=1`}
 							></iframe>
-						{/key}
+						{/if}
 					{:else}
 						<div
 							class="grid flex-1 place-content-center justify-items-center gap-3 p-8 text-center"
@@ -1942,7 +1997,7 @@
 										<form
 											method="POST"
 											action={`?/${version.running ? 'selectVersion' : 'runVersion'}&app=${card.id}`}
-											use:enhance={submit}
+											use:enhance={version.running ? viewing(version.commit) : submit}
 										>
 											<input type="hidden" name="id" value={card.id} /><input
 												type="hidden"
