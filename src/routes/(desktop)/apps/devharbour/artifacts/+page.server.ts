@@ -604,11 +604,11 @@ export const actions: Actions = {
 	/** View another version without starting it. A live runner of that version is reused. */
 	selectVersion: async ({ request, url }) => {
 		let id: string;
-		let library: boolean;
+		let from: FormDataEntryValue | null;
 		try {
 			const form = await request.formData();
 			id = field(form, 'id');
-			library = form.get('from') === 'library';
+			from = form.get('from');
 			const tag = field(form, 'tag');
 			const result = await runWebAppVersion(id, tag, false);
 			if ('review' in result && result.review)
@@ -619,7 +619,12 @@ export const actions: Actions = {
 		} catch (cause) {
 			return failure(cause, 'Could not select the version.');
 		}
-		redirect(303, library ? url.pathname : `${url.pathname}?app=${id}&inspector=versions`);
+		redirect(
+			303,
+			from === 'library'
+				? url.pathname
+				: `${url.pathname}?app=${id}${from === 'switcher' ? '' : '&inspector=versions'}`
+		);
 	},
 	/** Stop the runner of one version. The runners of the other versions keep running. */
 	stopVersion: async ({ request, url }) => {

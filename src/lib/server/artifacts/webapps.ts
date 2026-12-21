@@ -1617,13 +1617,16 @@ export async function webAppPreview(id: string) {
 	return image && validPreview(image) ? image : defaultPreview();
 }
 
-/** Return a runner ID for isolated framing only once live ownership is verified. */
-export async function openWebApp(id: string, draft = false) {
+/**
+ * Return a runner ID for isolated framing only once live ownership is verified.
+ * With a commit, return the runner of that version, viewed or not.
+ */
+export async function openWebApp(id: string, draft = false, commit?: string) {
 	const app = await findWebApp(id);
 	if (!app || busy.has(id)) return;
 	const owned = draft
 		? app.draft?.active && (await inspectDraftApp(docker, id, app.draft))
-		: await ownedRunner(app);
+		: await ownedRunner(app, commit && commit !== app.commit ? app.runners?.[commit] : app.running);
 	if (!owned || !owned.running || busy.has(id)) return;
 	await openArtifactBridge(owned.container.id);
 	if (!busy.has(id)) return owned.container.id;

@@ -206,6 +206,38 @@ async function checkBrowserSwitch(base, path, app, cookie) {
 		const both = runnerIds(app);
 		assert.equal(both.length, 2, 'both versions run at the same time');
 		assert.ok(both.includes(original[0]), 'the first runner kept running, with its state');
+		// Both previews stay loaded. The switcher shows the other one and reloads neither page.
+		const frames = page.locator('iframe[data-version-frame]');
+		await expect(frames).toHaveCount(2);
+		const loaded = page.frameLocator('iframe[title="Smoke app"]').locator('body');
+		await loaded.evaluate(() => {
+			globalThis.keptByTest = true;
+		});
+		const switcher = header.getByRole('group', { name: 'Running versions' });
+		for (const [tag, text] of [
+			['v1', 'Previous smoke revision'],
+			['v2', 'Your app is running']
+		]) {
+			const response = page.waitForResponse(
+				(item) => item.request().method() === 'POST' && item.url().includes('?/selectVersion'),
+				{ timeout: 45000 }
+			);
+			await switcher.getByRole('button', { name: `View ${tag}` }).click();
+			await expect(preview.getByText(text, { exact: false }).first()).toBeVisible();
+			await response;
+			await expect(header.getByRole('button', { name: tag, exact: true })).toBeVisible();
+		}
+		assert.equal(
+			await loaded.evaluate(() => globalThis.keptByTest),
+			true,
+			'the v2 preview kept its page state across the switch'
+		);
+		await expect(frames).toHaveCount(2);
+		assert.equal(runnerIds(app).length, 2, 'the switcher starts and stops no runner');
+		if (process.env.ARTIFACT_VERSIONS_SCREENSHOT)
+			await header.screenshot({
+				path: process.env.ARTIFACT_VERSIONS_SCREENSHOT.replace(/\.png$/, '-header.png')
+			});
 		if (process.env.ARTIFACT_VERSIONS_SCREENSHOT)
 			await panel.screenshot({ path: process.env.ARTIFACT_VERSIONS_SCREENSHOT });
 		const stopped = page.waitForResponse(
@@ -407,7 +439,7 @@ async function main() {
 		assert.ok(workingHtml.includes('1 changed files'), 'working copy diff uses its original base');
 		assert.ok(workingHtml.includes('static/draft-note.txt'), 'uncommitted file is still present');
 		console.log(
-			'Version switch smoke: side-by-side runners, runner reuse, per-version stop, direct switch, first-time start, access change, stopped start, draft preservation and failure recovery passed.'
+			'Version switch smoke: side-by-side runners, loaded previews, runner reuse, per-version stop, direct switch, first-time start, access change, stopped start, draft preservation and failure recovery passed.'
 		);
 	} catch (cause) {
 		console.error(logs.slice(-6000));

@@ -1,13 +1,15 @@
 <script lang="ts">
 	import { GitCommitHorizontal, Store, Tag } from 'lucide-svelte';
+	import type { Snippet } from 'svelte';
 	import type { PublishedRelease } from '$lib/artifactRelease';
 
 	interface Props {
 		release: PublishedRelease;
 		commit: string;
 		onVersions: (tag?: string) => void;
+		children?: Snippet;
 	}
-	let { release, commit, onVersions }: Props = $props();
+	let { release, commit, onVersions, children }: Props = $props();
 	const MARKETPLACE = {
 		listed: 'Listed in Marketplace',
 		saved: 'Saved, not in Marketplace',
@@ -39,4 +41,5 @@
 				: 'opacity-80'}>{MARKETPLACE[release.marketplace]}</span
 		></span
 	>
+	{@render children?.()}
 </section>

@@ -234,6 +234,9 @@ DevHarbour has exactly two artifact kinds. Each kind has a fixed contract.
   The runners of the other versions keep running.
 - **View** shows a running version in the preview. It does not build or restart: the runner and
   its state are the ones the operator left.
+- The editor keeps one loaded preview for each running version. View and the **Running versions**
+  switcher in the Published header show another loaded preview at once. They do not reload a
+  preview, so each page keeps its state while its runner runs.
 - **Stop** on a row removes the runner of that version only. The toolbar **Stop** applies to the
   viewed version. Stop clears the state of that runner. Deleting the artifact stops every runner.
 - After the viewed version changes, reload the Published preview for that commit. Keep the working
@@ -310,7 +313,7 @@ DevHarbour has exactly two artifact kinds. Each kind has a fixed contract.
 - Run installed and first-time versions with unchanged access declarations directly. For changed
   access declarations, stay in the Inspector and offer a separate connections review. Confirm switching keeps history and does not restore revoked permissions.
 - Stop a web app version. Its runner is removed; the other running versions, the artifact, its versions and bindings remain.
-- Run two versions of one web app. Both runners serve at the same time. View the first version again and confirm that its runner was not restarted.
+- Run two versions of one web app. Both runners serve at the same time. View the first version again and confirm that its runner was not restarted. Confirm that its preview page was not reloaded.
 
 ## Library and app screens
 
@@ -324,7 +327,7 @@ DevHarbour has exactly two artifact kinds. Each kind has a fixed contract.
 - Each Library card shows a thumbnail, a short description, the runtime state (web apps),
   the version and listing state, the source state and the last update. The card has no Details
   drawer. Select the image or name to open the artifact. Select the source state to open its
-  Inspector on **Details**. The card menu lists the versions of the artifact with the state of each runner, and marks the viewed version. Select a version there before opening it or starting its runner. A fork is a separate install and shows its fork name in the menu.
+  Inspector on **Details**. The card menu lists the versions of the artifact with the state of each runner, and marks the viewed version. Installs of the same project share one row for each version. Select a version there before opening it or starting its runner. A fork is a separate install and shows its fork name in the menu.
 - The editor toolbar keeps the current revision and its workflow actions. **Artifact Inspector**
   opens one docked panel without covering the preview. At narrow widths it stacks below the
   preview. **Details** contains the card image, description, source actions, timestamps and Delete.
