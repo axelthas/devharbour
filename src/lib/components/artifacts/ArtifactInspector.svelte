@@ -26,7 +26,7 @@
 
 <aside
 	id="artifact-inspector"
-	class="flex min-h-0 w-full flex-col border-t border-[#d8dee9] bg-[#eceff4] @3xl/artifact-editor:h-full @3xl/artifact-editor:w-80 @3xl/artifact-editor:shrink-0 @3xl/artifact-editor:border-t-0 @3xl/artifact-editor:border-l dark:border-[#434c5e] dark:bg-[#2e3440]"
+	class="flex min-h-0 w-full flex-col border-t border-[#d8dee9] bg-[#eceff4] @3xl/artifact-editor:h-full @3xl/artifact-editor:w-96 @3xl/artifact-editor:shrink-0 @3xl/artifact-editor:border-t-0 @3xl/artifact-editor:border-l dark:border-[#434c5e] dark:bg-[#2e3440]"
 	aria-label="Artifact Inspector"
 >
 	<div

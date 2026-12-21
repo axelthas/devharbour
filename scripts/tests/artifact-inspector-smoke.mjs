@@ -201,6 +201,29 @@ async function main() {
 		await expect(page.getByRole('button', { name: /details for/i })).toHaveCount(0);
 		if (process.env.INSPECTOR_SCREENSHOT_DIR)
 			await page.screenshot({ path: join(process.env.INSPECTOR_SCREENSHOT_DIR, 'library.png') });
+		// The card version menu opens inside its card and lists one row per version.
+		const menu = page.locator('[data-version-menu]');
+		const cardItem = page.locator('li').filter({ has: menu });
+		await cardItem.locator('summary').click();
+		await expect(menu.getByRole('button')).toHaveText(['v2 · Stopped', '✓ v1 · Stopped']);
+		const [menuBox, cardBox] = await Promise.all([menu.boundingBox(), cardItem.boundingBox()]);
+		assert.ok(
+			menuBox &&
+				cardBox &&
+				menuBox.x >= cardBox.x &&
+				menuBox.x + menuBox.width <= cardBox.x + cardBox.width,
+			'the version menu stays inside its card'
+		);
+		const top = await menu.evaluate((node) => {
+			const box = node.getBoundingClientRect();
+			return node.contains(document.elementFromPoint(box.x + 8, box.y + 8));
+		});
+		assert.ok(top, 'the version menu is not covered');
+		if (process.env.INSPECTOR_SCREENSHOT_DIR)
+			await cardItem.screenshot({
+				path: join(process.env.INSPECTOR_SCREENSHOT_DIR, 'card-menu.png')
+			});
+		await page.keyboard.press('Escape');
 		await checkPage(page, id);
 		await checkWebApp(page, origin, app);
 		assert.deepEqual(errors, []);
