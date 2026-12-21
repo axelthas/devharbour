@@ -66,8 +66,8 @@
 			inspectorChoice = undefined;
 			grantOpen = false;
 		}
-		if (id && to?.url.searchParams.get('inspector') === 'details')
-			inspectorChoice = { id, section: 'details' };
+		const section = to?.url.searchParams.get('inspector');
+		if (id && (section === 'details' || section === 'versions')) inspectorChoice = { id, section };
 	});
 
 	/** Open one Inspector section, optionally focused on a version tag. */
@@ -676,12 +676,7 @@
 			/>
 		{:else}
 			<PublishedSummary
-				release={publishedRelease({
-					commit: app.commit,
-					versions: app.sourceLink?.versions,
-					installed: app.installedRelease,
-					listedTag: app.sourceLink ? undefined : app.publishedTag
-				})}
+				release={app.release}
 				commit={app.commit}
 				onVersions={(tag) => void openInspector(app.id, 'versions', tag)}
 			/>
@@ -739,12 +734,14 @@
 				{/if}
 				<div class="relative flex min-h-72 min-w-0 flex-1 flex-col @3xl/artifact-editor:min-h-0">
 					{#if draft ? app.draft?.active : app.started}
-						<iframe
-							bind:this={appFrame}
-							class="min-h-0 w-full flex-1 border-0 bg-white"
-							title={draft ? `Working copy: ${app.name}` : app.name}
-							src={`${resolve('/api/artifacts/[id]/frame', { id: app.id })}${draft ? '?draft=1' : ''}`}
-						></iframe>
+						{#key `${app.id}:${draft ? 'draft' : app.commit}`}
+							<iframe
+								bind:this={appFrame}
+								class="min-h-0 w-full flex-1 border-0 bg-white"
+								title={draft ? `Working copy: ${app.name}` : app.name}
+								src={`${resolve('/api/artifacts/[id]/frame', { id: app.id })}${draft ? '?draft=1' : ''}`}
+							></iframe>
+						{/key}
 					{:else}
 						<div
 							class="grid flex-1 place-content-center justify-items-center gap-3 p-8 text-center"
@@ -1910,49 +1907,49 @@
 					class="divide-y divide-[#d8dee9] rounded-md border border-[#d8dee9] dark:divide-[#434c5e] dark:border-[#434c5e]"
 				>
 					{#each data.app.availableVersions as version (version.tag)}
-						{@const selected = version.commit === data.app.commit}
+						{@const selected =
+							version.tag === data.app.release.tag && version.commit === data.app.commit}
 						<li
 							data-current-version={inspector?.tag === version.tag ? '' : undefined}
-							class="flex flex-wrap items-center gap-2 p-2 text-xs"
+							class="grid min-h-10 grid-cols-[minmax(0,1fr)_auto] items-center gap-2 p-2 text-xs"
 						>
-							<code class="font-semibold">{version.tag}</code>
-							<code title={version.commit}>{version.commit.slice(0, 8)}</code>
-							{#if version.updated}<span class="opacity-70">{version.updated.slice(0, 10)}</span
-								>{/if}
-							{#if version.listed}<span class="text-[#4c7a3d] dark:text-[#a3be8c]">Listed</span>
-							{:else if version.installed}<span class="opacity-75">Installed</span>{/if}
-							{#if selected && data.app.started}<span class="ml-auto font-semibold">Running</span>
-							{:else}
-								<form
-									method="POST"
-									action={`?/runVersion&app=${card.id}`}
-									use:enhance={submit}
-									class="ml-auto"
-								>
-									<input type="hidden" name="id" value={card.id} /><input
-										type="hidden"
-										name="tag"
-										value={version.tag}
-									/>
-									<button class={btn} disabled={pending} aria-label={`Run ${version.tag}`}
-										><Play size={13} /> {selected ? 'Start' : 'Run'}</button
+							<div class="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5">
+								<code class="font-semibold">{version.tag}</code>
+								<code title={version.commit}>{version.commit.slice(0, 8)}</code>
+								{#if version.updated}<span class="opacity-70">{version.updated.slice(0, 10)}</span
+									>{/if}
+								{#if version.listed}<span class="text-[#4c7a3d] dark:text-[#a3be8c]">Listed</span>
+								{:else if version.installed}<span class="opacity-75">Installed</span>{/if}
+							</div>
+							<div class="flex flex-col items-end gap-1 whitespace-nowrap">
+								{#if selected && data.app.started}<span class="font-semibold">Running</span>
+								{:else}
+									<form method="POST" action={`?/runVersion&app=${card.id}`} use:enhance={submit}>
+										<input type="hidden" name="id" value={card.id} /><input
+											type="hidden"
+											name="tag"
+											value={version.tag}
+										/>
+										<button class={btn} disabled={pending} aria-label={`Run ${version.tag}`}
+											><Play size={13} /> {selected ? 'Start' : 'Run'}</button
+										>
+									</form>
+								{/if}
+								{#if !version.listed && card.app.sourceLink?.versions?.[version.tag] && data.editable && releaseActionsReady(card)}
+									<form
+										method="POST"
+										action={`?/artifactVersion&app=${card.id}${draft ? '&working=1' : ''}`}
+										use:enhance={submit}
 									>
-								</form>
-							{/if}
-							{#if !version.listed && card.app.sourceLink?.versions?.[version.tag] && data.editable && releaseActionsReady(card)}
-								<form
-									method="POST"
-									action={`?/artifactVersion&app=${card.id}${draft ? '&working=1' : ''}`}
-									use:enhance={submit}
-								>
-									<input type="hidden" name="id" value={card.id} /><input
-										type="hidden"
-										name="kind"
-										value="webapp"
-									/><input type="hidden" name="tag" value={version.tag} />
-									<button class={btn} disabled={pending}>Publish {version.tag}</button>
-								</form>
-							{/if}
+										<input type="hidden" name="id" value={card.id} /><input
+											type="hidden"
+											name="kind"
+											value="webapp"
+										/><input type="hidden" name="tag" value={version.tag} />
+										<button class={btn} disabled={pending}>Publish {version.tag}</button>
+									</form>
+								{/if}
+							</div>
 						</li>
 					{/each}
 				</ul>

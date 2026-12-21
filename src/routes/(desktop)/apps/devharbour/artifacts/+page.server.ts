@@ -1,3 +1,4 @@
+import type { PublishedRelease } from '$lib/artifactRelease';
 import { heldVersion } from '$lib/artifactMarketplace';
 import { error, fail, redirect } from '@sveltejs/kit';
 import { pageLibrary } from '$lib/server/artifacts/pages';
@@ -143,7 +144,7 @@ export const load: PageServerLoad = async ({ url, setHeaders }) => {
 						tag: item.tag,
 						commit: existing?.commit ?? item.commit,
 						updated: item.updated,
-						listed: true,
+						listed: existing?.commit && existing.commit !== item.commit ? existing.listed : true,
 						installed: existing?.installed
 					});
 				}
@@ -151,6 +152,26 @@ export const load: PageServerLoad = async ({ url, setHeaders }) => {
 				versionLookupFailed = true;
 			}
 		} else if (project) versionLookupFailed = true;
+		const availableVersions = [...versionRows.values()].sort(
+			(a, b) => Number(b.tag.slice(1)) - Number(a.tag.slice(1))
+		);
+		const current = availableVersions.find((version) => version.commit === app.commit);
+		const saved = current && app.sourceLink?.versions?.[current.tag];
+		const isSaved = saved && (saved.workingCommit ?? saved.commit) === app.commit;
+		const legacyTag = !current && !app.sourceLink ? await webAppPublishedTag(app) : undefined;
+		const release: PublishedRelease = current
+			? {
+					tag: current.tag,
+					marketplace: current.listed
+						? 'listed'
+						: current.installed && !isSaved
+							? 'installed'
+							: 'saved'
+				}
+			: legacyTag
+				? { tag: legacyTag, marketplace: 'listed' }
+				: { marketplace: 'none' };
+
 		return {
 			detail: null,
 			pages: [],
@@ -158,11 +179,10 @@ export const load: PageServerLoad = async ({ url, setHeaders }) => {
 			networks: await webAppNetworks(appId).catch(() => null),
 			app: {
 				...appSummary(app),
-				availableVersions: [...versionRows.values()].sort(
-					(a, b) => Number(b.tag.slice(1)) - Number(a.tag.slice(1))
-				),
+				availableVersions,
 				versionLookupFailed,
-				publishedTag: await webAppPublishedTag(app),
+				publishedTag: release.marketplace === 'listed' ? release.tag : undefined,
+				release,
 				work:
 					url.searchParams.get('working') === '1' || url.searchParams.get('draft') === '1'
 						? await webAppWorking(appId).catch(() => undefined)
