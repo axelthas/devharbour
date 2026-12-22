@@ -111,11 +111,15 @@ interface Review {
 		rollback: boolean;
 		publish?: boolean;
 		rebind?: boolean;
+		versionTag?: string;
+		runVersion?: boolean;
 	};
 }
 interface WebApp extends Review {
 	bindings: AppBinding[];
 	versions?: string[];
+	/** Previously installed tags and exact commits, not arbitrary fetched revisions. */
+	installedVersions?: Record<string, string>;
 	draft?: DraftBuild & { active: boolean; saved?: string; base: string; reviewNeeded?: boolean };
 	createdAt?: string;
 	/** Docker network IDs that both runners join, besides the managed internet network. */
@@ -123,6 +127,8 @@ interface WebApp extends Review {
 	updatedAt?: string;
 	share?: { remote: string; tag: string };
 	running?: { id: string; build: AppBuild };
+	/** Runners of other versions that keep running, by exact commit. `running` is the viewed version. */
+	runners?: Record<string, { id: string; build: AppBuild }>;
 }
 
 /** Validate the opaque identifier before resolving a stored path. */
@@ -395,7 +401,13 @@ export async function installWebApp(id: string, bindings: AppBinding[]) {
 		const review = await appReview(id);
 		if (!review || review.change) throw new Error('Review expired. Check the repository again.');
 		planBindings(review.manifest, bindings, await endpoints(review.manifest, bindings));
-		const app: WebApp = { ...review, bindings };
+		const app: WebApp = {
+			...review,
+			bindings,
+			installedVersions: review.installedRelease
+				? { [review.installedRelease.tag]: review.commit }
+				: {}
+		};
 		const source = pathOf(id, true);
 		await state(source, 'webapp.json', app);
 		await rename(source, pathOf(id));
@@ -437,6 +449,7 @@ export async function deleteWebApp(id: string) {
 	return exclusive(id, async () => {
 		const app = await requireWebApp(id);
 		await stop(app);
+		for (const recorded of Object.values(app.runners ?? {})) await removeRunner(app, recorded);
 		const current = await requireWebApp(id);
 		if (current.draft) {
 			if (current.draft.active) await pauseDraft(current);
@@ -453,8 +466,7 @@ export async function deleteWebApp(id: string) {
 }
 
 /** Return the current runner only if it still belongs to this app and this build. */
-async function ownedRunner(app: WebApp) {
-	const recorded = app.running;
+async function ownedRunner(app: WebApp, recorded = app.running) {
 	if (!recorded || !ID.test(recorded.id)) return;
 	const container = docker.getContainer(recorded.id);
 	const info = await container.inspect().catch((cause) => {
@@ -469,6 +481,26 @@ async function ownedRunner(app: WebApp) {
 		throw new Error('The runner does not belong to this app.');
 	}
 	return { container, running: info.State.Running };
+}
+
+/** Name one runner per app and version, so versions of one app can run at the same time. */
+function runnerSlug(id: string, commit: string) {
+	return `${id.slice(0, 20)}-${commit.slice(0, 8)}`;
+}
+
+/** Remove one version runner and its build volumes, only while Docker reports this app as owner. */
+async function removeRunner(app: WebApp, recorded: { id: string; build: AppBuild }) {
+	await closeArtifactBridge(recorded.id);
+	const owned = await ownedRunner(app, recorded).catch(() => undefined);
+	await owned?.container.remove({ force: true }).catch(() => {
+		console.error('[artifacts] Could not remove a version runner.');
+	});
+	await removeAppBuild(docker, recorded.build).catch(() => {});
+}
+
+/** Return the stored runner map, or nothing when it is empty. */
+function runnerMap(runners: Record<string, { id: string; build: AppBuild }>) {
+	return Object.keys(runners).length ? runners : undefined;
 }
 
 /** Verify and build the exact approved revision, without touching its running version. */
@@ -486,9 +518,11 @@ async function buildSelected(app: WebApp) {
 }
 
 /** Start the exact approved commit and record its container and build for later stop and reopen. */
-export async function startWebApp(id: string) {
+export async function startWebApp(id: string, expectedCommit?: string) {
 	return exclusive(id, async () => {
 		const app = await requireWebApp(id);
+		if (expectedCommit && app.commit !== expectedCommit)
+			throw new Error('The selected version changed. Refresh versions.');
 		const current = await ownedRunner(app);
 		if (current?.running) return app;
 		if (app.running) await stop(app);
@@ -497,7 +531,7 @@ export async function startWebApp(id: string) {
 			const runner = await startPublishedApp(
 				docker,
 				build,
-				id.slice(0, 20),
+				runnerSlug(id, app.commit),
 				plan,
 				secrets,
 				app.networks ?? []
@@ -525,15 +559,30 @@ async function requireWebApp(id: string) {
 }
 
 /** Fetch or select a candidate without changing the running app or its current commit. */
-export async function prepareAppChange(id: string, ref: string, rollback = false) {
+export async function prepareAppChange(
+	id: string,
+	ref: string,
+	rollback = false,
+	version?: { tag: string; expected: string; local?: boolean; remote?: string; project?: number }
+) {
 	return exclusive(id, async () => {
 		const app = await requireWebApp(id);
 		const path = pathOf(id);
 		let source = app.source;
+		if (version?.remote) {
+			const project = app.sourceLink?.projectId ?? app.origin?.projectId;
+			if (project !== version.project || (!app.sourceLink && source?.remote !== version.remote))
+				throw new Error('The artifact source changed. Reopen the artifact.');
+			source = { remote: version.remote, ref: source?.ref ?? ref };
+		}
 		let commit = ref;
-		if (app.draft && (app.draft.active || app.draft.saved !== app.commit))
+		if (!version && app.draft && (app.draft.active || app.draft.saved !== app.commit))
 			throw new Error('Finish the local draft before changing Git revisions.');
-		if (rollback) {
+		if (version?.local) {
+			const saved = app.sourceLink?.versions?.[version.tag];
+			if (!saved || (saved.workingCommit ?? saved.commit) !== ref || ref !== version.expected)
+				throw new Error('The selected version changed. Refresh versions.');
+		} else if (rollback) {
 			if (!app.versions?.includes(ref)) throw new Error('Choose a previous app version.');
 		} else {
 			if (!source) throw new Error('This app has no Git update source.');
@@ -576,6 +625,8 @@ export async function prepareAppChange(id: string, ref: string, rollback = false
 				.trim();
 			source = { ...source, ref: next };
 		}
+		if (version && commit !== version.expected)
+			throw new Error('The selected version changed. Rescan Marketplace.');
 		if (commit === app.commit) throw new Error('This revision is already installed.');
 		const checked = await reviewAppCommit(join(path, 'repo.git'), commit, await template());
 		const reviewId = randomBytes(32).toString('hex');
@@ -596,13 +647,112 @@ export async function prepareAppChange(id: string, ref: string, rollback = false
 				appId: id,
 				from: app.commit,
 				requiresBindings: needsUpdateReview(app.manifest, checked.manifest),
-				rollback
+				rollback,
+				versionTag: version?.tag,
+				runVersion: Boolean(version)
 			}
 		};
 		await mkdir(pathOf(reviewId, true), { recursive: true, mode: 0o700 });
 		await state(pathOf(reviewId, true), 'review.json', review);
 		return review;
 	});
+}
+
+/** Apply the validated candidate immediately unless it needs new service bindings. */
+async function runPreparedVersion(review: Review) {
+	if (review.change?.requiresBindings) return { review: review.id };
+	await applyAppChange(review.id, []);
+	return { switched: true as const };
+}
+
+/** Run a saved or verified listed version without a second click for unchanged access. */
+export async function runWebAppVersion(id: string, tag: string, start = true) {
+	if (!/^v[1-9][0-9]{0,8}$/.test(tag)) throw new Error('Choose a valid version.');
+	const choice = await exclusive(id, async () => {
+		const app = await requireWebApp(id);
+		const saved = app.sourceLink?.versions?.[tag];
+		const original = marketplaceInstallRelease(app);
+		const savedCommit = saved?.workingCommit ?? saved?.commit;
+		const installed =
+			app.installedVersions?.[tag] ??
+			(original?.tag === tag ? original.commit : undefined) ??
+			(savedCommit && (savedCommit === app.commit || app.versions?.includes(savedCommit))
+				? savedCommit
+				: undefined);
+		const localCommit = installed ?? savedCommit;
+		if (installed && (installed === app.commit || app.versions?.includes(installed))) {
+			if (installed === app.commit) return { current: true as const, commit: app.commit };
+			const checked = await reviewAppCommit(
+				join(pathOf(id), 'repo.git'),
+				installed,
+				await template()
+			);
+			// Historical bindings are not stored. Reuse only the current, still-approved bindings.
+			if (!needsUpdateReview(app.manifest, checked.manifest)) {
+				const next: WebApp = {
+					...app,
+					...checked,
+					installedRelease: !app.sourceLink ? { tag, commit: installed } : app.installedRelease,
+					installedVersions: {
+						...app.installedVersions,
+						...(original ? { [original.tag]: original.commit } : {}),
+						[tag]: installed
+					},
+					versions: [...new Set([app.commit, ...(app.versions ?? [])])].filter(
+						(value) => value !== installed
+					)
+				};
+				await git(
+					pathOf(id),
+					'--git-dir=repo.git',
+					'update-ref',
+					`refs/devharbour/versions/${app.commit}`,
+					app.commit
+				);
+				await switchRevision(app, next, start, true);
+				return { switched: true as const };
+			}
+			// Different access requirements need a fresh binding review, even for old installs.
+			return { ref: installed, expected: installed, tag, rollback: true };
+		}
+		if (localCommit && saved) return { ref: localCommit, expected: localCommit, tag, local: true };
+		return { tag, remote: true as const };
+	});
+	if ('switched' in choice) return { switched: true as const };
+	if ('current' in choice) {
+		if (start) await startWebApp(id, choice.commit);
+		return { switched: true as const };
+	}
+	if ('remote' in choice) {
+		const app = await requireWebApp(id);
+		const project = app.sourceLink?.projectId ?? app.origin?.projectId;
+		const host =
+			app.sourceLink?.host ?? (app.origin ? URL.parse(app.origin.webUrl)?.hostname : undefined);
+		const configured = (await marketplace.status()).source;
+		if (!project || !configured || configured.host !== host)
+			throw new Error('Connect to the artifact source in Marketplace to load versions.');
+		const listed = await marketplace.find(project, tag);
+		const remote = await marketplace.checkedRemote(listed.httpUrl, listed.path);
+		if (!app.sourceLink && remote !== app.source?.remote)
+			throw new Error('The artifact source changed. Reopen the artifact.');
+		if (listed.commit === app.commit) {
+			await startWebApp(id, listed.commit);
+			return { switched: true as const };
+		}
+		const review = await prepareAppChange(id, `refs/tags/${tag}`, false, {
+			tag,
+			expected: listed.commit,
+			remote,
+			project
+		});
+		return runPreparedVersion(review);
+	}
+	const review = await prepareAppChange(id, choice.ref, choice.rollback ?? false, {
+		tag,
+		expected: choice.expected,
+		local: choice.local
+	});
+	return runPreparedVersion(review);
 }
 
 /** Start an isolated draft preview from the approved revision or its existing draft volume. */
@@ -620,10 +770,6 @@ async function openDraft(app: WebApp) {
 	const inspected = old ? await inspectDraftApp(docker, id, old) : undefined;
 	if (old && inspected?.running) return;
 	if (old) await stopDraftApp(docker, id, old);
-	if (old && old.base !== app.commit && old.saved !== app.commit)
-		throw new Error(
-			'This draft is based on another version. Publish or restore the original version before editing.'
-		);
 	const source = old
 		? undefined
 		: await git(path, '--git-dir=repo.git', 'archive', '--format=tar', app.commit);
@@ -723,7 +869,7 @@ async function connectOrigin(app: WebApp): Promise<WebApp> {
 		origin: app.origin,
 		repo: join(pathOf(app.id), 'repo.git'),
 		id: app.id,
-		commit: app.draft?.saved ?? app.commit,
+		commit: app.draft?.saved ?? app.draft?.base ?? app.commit,
 		installed
 	});
 	const linked = { ...app, sourceLink };
@@ -765,7 +911,7 @@ async function currentAppTree(app: WebApp) {
 		await git(path, ...args, 'read-tree', '--empty');
 		await git(path, ...args, 'add', '--force', '--all', '--', '.');
 		const tree = (await git(path, ...args, 'write-tree')).toString('utf8').trim();
-		const parent = draft.saved ?? app.commit;
+		const parent = draft.saved ?? draft.base;
 		const files = (await git(path, ...args, 'diff', '--name-only', '-z', parent, tree, '--'))
 			.toString('utf8')
 			.split('\0')
@@ -951,26 +1097,80 @@ export async function reviewAppConnections(id: string) {
 	});
 }
 
-/** Build a reviewed replacement before switching. Keep the previous runner until the switch succeeds. */
-async function switchRevision(current: WebApp, next: WebApp) {
-	const { build, plan, secrets } = await buildSelected(next);
+/**
+ * Switch the viewed revision. A version run keeps the other version runners: it parks the viewed
+ * runner under its commit and reuses a live runner of the target version, with its state.
+ * Every other change builds a replacement and removes the viewed runner after the switch succeeds.
+ */
+async function switchRevision(current: WebApp, next: WebApp, start = false, keep = false) {
 	const path = pathOf(current.id);
-	const slug = current.id.slice(0, 20);
-	const stableName = `devharbour-app-${slug}`;
+	const parked = { ...current.runners };
+	const waiting = parked[next.commit];
+	delete parked[next.commit];
+	// New bindings apply to every runner. A runner with the old service access must not survive.
+	const rebound = next.bindings !== current.bindings;
+	if (keep && next.commit !== current.commit) {
+		const viewed =
+			current.running && (await ownedRunner(current))?.running ? current.running : undefined;
+		const reuse =
+			!rebound && waiting && (await ownedRunner(current, waiting).catch(() => undefined))?.running
+				? waiting
+				: undefined;
+		if (waiting && !reuse) await removeRunner(current, waiting);
+		let started = reuse;
+		if (!started && start) {
+			const { build, plan, secrets } = await buildSelected(next);
+			try {
+				const runner = await startPublishedApp(
+					docker,
+					build,
+					runnerSlug(next.id, next.commit),
+					plan,
+					secrets,
+					current.networks ?? []
+				);
+				started = { id: runner.id, build };
+			} catch (cause) {
+				await removeAppBuild(docker, build).catch(() => {});
+				throw cause;
+			}
+		}
+		try {
+			await state(path, 'webapp.json', {
+				...next,
+				running: started,
+				runners: rebound
+					? undefined
+					: runnerMap({ ...parked, ...(viewed ? { [current.commit]: viewed } : {}) })
+			});
+		} catch (cause) {
+			if (started && started !== reuse) await removeRunner(next, started);
+			throw cause;
+		}
+		if (current.running) await closeArtifactBridge(current.running.id);
+		if (current.running && !viewed) await removeRunner(current, current.running);
+		if (rebound)
+			for (const old of [...Object.values(parked), ...(viewed ? [viewed] : [])])
+				await removeRunner(current, old);
+		return;
+	}
+	const { build, plan, secrets } = await buildSelected(next);
+	const stableName = `devharbour-app-${runnerSlug(current.id, current.commit)}`;
 	let previous: Awaited<ReturnType<typeof ownedRunner>>;
 	let replacement: Awaited<ReturnType<typeof startPublishedApp>> | undefined;
 	let renamed = false;
 	try {
+		if (waiting) await removeRunner(current, waiting);
 		previous = await ownedRunner(current);
 		if (previous) {
 			await previous.container.rename({ name: `${stableName}-previous-${randomUUID()}` });
 			renamed = true;
 		}
-		if (previous?.running) {
+		if (previous?.running || start) {
 			replacement = await startPublishedApp(
 				docker,
 				build,
-				slug,
+				runnerSlug(next.id, next.commit),
 				plan,
 				secrets,
 				current.networks ?? []
@@ -978,7 +1178,8 @@ async function switchRevision(current: WebApp, next: WebApp) {
 		}
 		await state(path, 'webapp.json', {
 			...next,
-			running: replacement ? { id: replacement.id, build } : undefined
+			running: replacement ? { id: replacement.id, build } : undefined,
+			runners: rebound ? undefined : runnerMap(parked)
 		});
 	} catch (cause) {
 		await replacement?.remove({ force: true }).catch(() => {});
@@ -997,6 +1198,7 @@ async function switchRevision(current: WebApp, next: WebApp) {
 		await removeAppBuild(docker, current.running.build).catch(() => {});
 	}
 	if (!replacement) await removeAppBuild(docker, build).catch(() => {});
+	if (rebound) for (const old of Object.values(parked)) await removeRunner(current, old);
 }
 
 /** Apply only the exact candidate and binding requirements that are still current. */
@@ -1019,6 +1221,7 @@ export async function applyAppChange(reviewId: string, bindings: AppBinding[]) {
 		if (
 			!review.change.publish &&
 			!review.change.rebind &&
+			!review.change.runVersion &&
 			current.draft &&
 			(current.draft.active || current.draft.saved !== current.commit)
 		)
@@ -1027,9 +1230,10 @@ export async function applyAppChange(reviewId: string, bindings: AppBinding[]) {
 			Boolean(review.change.rebind) || needsUpdateReview(current.manifest, checked.manifest);
 		if (mustRebind !== review.change.requiresBindings)
 			throw new Error('The binding review changed. Review the revision again.');
+		const priorInstalled = marketplaceInstallRelease(current);
 		const next: WebApp = {
 			...current,
-			installedRelease: marketplaceInstallRelease(current),
+			installedRelease: priorInstalled,
 			...checked,
 			description:
 				!current.description || current.description === current.manifest.description
@@ -1037,6 +1241,14 @@ export async function applyAppChange(reviewId: string, bindings: AppBinding[]) {
 					: current.description,
 			source: review.source,
 			bindings: mustRebind ? bindings : current.bindings,
+			installedVersions: {
+				...current.installedVersions,
+				...(priorInstalled ? { [priorInstalled.tag]: priorInstalled.commit } : {}),
+				...(review.change.versionTag ? { [review.change.versionTag]: review.commit } : {})
+			},
+			...(review.change.versionTag && !current.sourceLink
+				? { installedRelease: { tag: review.change.versionTag, commit: review.commit } }
+				: {}),
 			versions: [...new Set([current.commit, ...(current.versions ?? [])])].filter(
 				(value) => value !== review.commit
 			)
@@ -1048,7 +1260,12 @@ export async function applyAppChange(reviewId: string, bindings: AppBinding[]) {
 			`refs/devharbour/versions/${current.commit}`,
 			current.commit
 		);
-		await switchRevision(current, next);
+		await switchRevision(
+			current,
+			next,
+			review.change.runVersion,
+			Boolean(review.change.runVersion)
+		);
 		if (review.change.publish && next.draft) {
 			const draft = next.draft;
 			const published = await requireWebApp(appId);
@@ -1107,7 +1324,7 @@ export async function backupWebApp(id: string, options: BackupOptions) {
 			throw new Error('An installed app is not an editable source project.');
 		const app = await connectOrigin(found);
 		const path = pathOf(id);
-		const commit = app.draft?.saved ?? app.commit;
+		const commit = app.draft?.saved ?? app.draft?.base ?? app.commit;
 		await reviewAppCommit(join(path, 'repo.git'), commit, await template());
 		await backupSource({
 			name: app.name,
@@ -1316,7 +1533,7 @@ export async function webAppVersion(id: string, tag?: string) {
 		if (tag && description.length < 20)
 			throw new Error('Describe what the app is for in at least 20 characters.');
 		const path = pathOf(id);
-		const commit = app.draft?.saved ?? app.commit;
+		const commit = app.draft?.saved ?? app.draft?.base ?? app.commit;
 		let versionCommit: string | undefined;
 		if (!tag && app.sourceLink) {
 			const reviewed = await reviewAppCommit(join(path, 'repo.git'), commit, await template());
@@ -1358,6 +1575,20 @@ async function stop(app: WebApp) {
 	});
 }
 
+/** Stop the runner of one version and leave the runners of the other versions running. */
+export async function stopWebAppVersion(id: string, commit: string) {
+	return exclusive(id, async () => {
+		const app = await requireWebApp(id);
+		if (commit === app.commit) return stop(app);
+		const recorded = app.runners?.[commit];
+		if (!recorded) return;
+		const runners = { ...app.runners };
+		delete runners[commit];
+		await state(pathOf(id), 'webapp.json', { ...app, runners: runnerMap(runners) });
+		await removeRunner(app, recorded);
+	});
+}
+
 /**
  * Stop the published runner and the working-copy runner. They are separate containers.
  * The working copy keeps its files and Git state; only its runner stops.
@@ -1386,13 +1617,16 @@ export async function webAppPreview(id: string) {
 	return image && validPreview(image) ? image : defaultPreview();
 }
 
-/** Return a runner ID for isolated framing only once live ownership is verified. */
-export async function openWebApp(id: string, draft = false) {
+/**
+ * Return a runner ID for isolated framing only once live ownership is verified.
+ * With a commit, return the runner of that version, viewed or not.
+ */
+export async function openWebApp(id: string, draft = false, commit?: string) {
 	const app = await findWebApp(id);
 	if (!app || busy.has(id)) return;
 	const owned = draft
 		? app.draft?.active && (await inspectDraftApp(docker, id, app.draft))
-		: await ownedRunner(app);
+		: await ownedRunner(app, commit && commit !== app.commit ? app.runners?.[commit] : app.running);
 	if (!owned || !owned.running || busy.has(id)) return;
 	await openArtifactBridge(owned.container.id);
 	if (!busy.has(id)) return owned.container.id;
@@ -1424,9 +1658,11 @@ export function appSummary({
 	commit,
 	created,
 	running,
+	runners,
 	manifest,
 	source,
 	versions,
+	installedVersions,
 	share,
 	draft,
 	createdAt,
@@ -1458,17 +1694,21 @@ export function appSummary({
 		manifest,
 		source,
 		versions: versions ?? [],
+		installedVersions: installedVersions ?? {},
 		share,
 		draft: draft
 			? {
 					id: draft.active ? draft.container.slice(0, 12) : undefined,
 					name: `devharbour-app-${id.slice(0, 20)}-draft`,
 					saved: draft.saved,
+					base: draft.base,
 					reviewNeeded: draft.reviewNeeded,
 					active: draft.active
 				}
 			: undefined,
 		started: Boolean(running),
+		/** Exact commits with a runner: the viewed version first, then the other versions. */
+		runningCommits: [...(running ? [commit] : []), ...Object.keys(runners ?? {})],
 		createdAt: createdAt ?? new Date(created).toISOString(),
 		updatedAt: updatedAt ?? createdAt ?? new Date(created).toISOString()
 	};
@@ -1513,9 +1753,11 @@ function networkView(network: Pick<NetworkInfo, 'Id' | 'Name' | 'Driver' | 'IPAM
 
 /** Return the container IDs of the runners that run now. */
 function liveRunners(app: WebApp) {
-	return [app.running?.id, app.draft?.active ? app.draft.container : undefined].filter(
-		(value): value is string => Boolean(value)
-	);
+	return [
+		app.running?.id,
+		...Object.values(app.runners ?? {}).map((runner) => runner.id),
+		app.draft?.active ? app.draft.container : undefined
+	].filter((value): value is string => Boolean(value));
 }
 
 /** List the managed internet network, the app's networks, and the networks it can join. */

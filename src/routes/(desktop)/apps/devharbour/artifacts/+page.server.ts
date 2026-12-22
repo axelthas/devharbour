@@ -1,3 +1,4 @@
+import type { PublishedRelease } from '$lib/artifactRelease';
 import { heldVersion } from '$lib/artifactMarketplace';
 import { error, fail, redirect } from '@sveltejs/kit';
 import { pageLibrary } from '$lib/server/artifacts/pages';
@@ -23,7 +24,9 @@ import {
 	prepareAppImport,
 	prepareAppChange,
 	startWebApp,
+	runWebAppVersion,
 	stopWebApp,
+	stopWebAppVersion,
 	connectWebAppNetwork,
 	describeWebApp,
 	replaceWebAppPreview,
@@ -101,6 +104,76 @@ export const load: PageServerLoad = async ({ url, setHeaders }) => {
 	if (appId) {
 		const app = ID.test(appId) ? await findWebApp(appId) : undefined;
 		if (!app) error(404, 'Web app not found.');
+		// Merge local tags with the verified Marketplace listing, without hiding local versions
+		// when GitLab is unreachable. An install records its exact historical tag/commit pairs.
+		const versionRows = new Map<
+			string,
+			{ tag: string; commit: string; updated?: string; listed: boolean; installed?: boolean }
+		>();
+		for (const [tag, commit] of Object.entries(app.installedVersions ?? {}))
+			versionRows.set(tag, { tag, commit, listed: false, installed: true });
+		const initialRelease = appSummary(app).installedRelease;
+		if (initialRelease)
+			versionRows.set(initialRelease.tag, {
+				tag: initialRelease.tag,
+				commit: initialRelease.commit,
+				listed: false,
+				installed: true
+			});
+		for (const [tag, value] of Object.entries(app.sourceLink?.versions ?? {}))
+			versionRows.set(tag, {
+				tag,
+				commit: value.workingCommit ?? value.commit,
+				listed: Boolean(value.published),
+				installed: Boolean(
+					versionRows.get(tag)?.installed ||
+					(value.workingCommit ?? value.commit) === app.commit ||
+					app.versions?.includes(value.workingCommit ?? value.commit)
+				)
+			});
+		const project = app.sourceLink?.projectId ?? app.origin?.projectId;
+		const host =
+			app.sourceLink?.host ?? (app.origin ? URL.parse(app.origin.webUrl)?.hostname : undefined);
+		let versionLookupFailed = false;
+		if (project && host && host === market.source?.host && market.hasToken) {
+			try {
+				if (url.searchParams.get('refreshVersions') === '1') await marketplace.list(true);
+				const listing = await marketplace.find(project);
+				for (const item of listing.versions ?? []) {
+					const existing = versionRows.get(item.tag);
+					versionRows.set(item.tag, {
+						tag: item.tag,
+						commit: existing?.commit ?? item.commit,
+						updated: item.updated,
+						listed: existing?.commit && existing.commit !== item.commit ? existing.listed : true,
+						installed: existing?.installed
+					});
+				}
+			} catch {
+				versionLookupFailed = true;
+			}
+		} else if (project) versionLookupFailed = true;
+		const live = new Set(appSummary(app).runningCommits);
+		const availableVersions = [...versionRows.values()]
+			.sort((a, b) => Number(b.tag.slice(1)) - Number(a.tag.slice(1)))
+			.map((version) => ({ ...version, running: live.has(version.commit) }));
+		const current = availableVersions.find((version) => version.commit === app.commit);
+		const saved = current && app.sourceLink?.versions?.[current.tag];
+		const isSaved = saved && (saved.workingCommit ?? saved.commit) === app.commit;
+		const legacyTag = !current && !app.sourceLink ? await webAppPublishedTag(app) : undefined;
+		const release: PublishedRelease = current
+			? {
+					tag: current.tag,
+					marketplace: current.listed
+						? 'listed'
+						: current.installed && !isSaved
+							? 'installed'
+							: 'saved'
+				}
+			: legacyTag
+				? { tag: legacyTag, marketplace: 'listed' }
+				: { marketplace: 'none' };
+
 		return {
 			detail: null,
 			pages: [],
@@ -108,7 +181,10 @@ export const load: PageServerLoad = async ({ url, setHeaders }) => {
 			networks: await webAppNetworks(appId).catch(() => null),
 			app: {
 				...appSummary(app),
-				publishedTag: await webAppPublishedTag(app),
+				availableVersions,
+				versionLookupFailed,
+				publishedTag: release.marketplace === 'listed' ? release.tag : undefined,
+				release,
 				work:
 					url.searchParams.get('working') === '1' || url.searchParams.get('draft') === '1'
 						? await webAppWorking(appId).catch(() => undefined)
@@ -460,6 +536,7 @@ export const actions: Actions = {
 	},
 	install: async ({ request, url }) => {
 		let id: string;
+		let versionRun: boolean;
 		try {
 			const form = await request.formData();
 			id = field(form, 'id');
@@ -476,12 +553,13 @@ export const actions: Actions = {
 				const port = Number(field(form, `${need.key}_port`));
 				bindings.push({ need: need.key, containerId, networkId, port });
 			}
+			versionRun = Boolean(review.change?.runVersion);
 			if (review.change) id = await applyAppChange(id, bindings);
 			else await installWebApp(id, bindings);
 		} catch (cause) {
 			return failure(cause, 'Could not install the app.');
 		}
-		redirect(303, `${url.pathname}?app=${id}`);
+		redirect(303, `${url.pathname}?app=${id}${versionRun ? '&inspector=versions' : ''}`);
 	},
 	connections: async ({ request, url }) => {
 		let review: string;
@@ -505,6 +583,62 @@ export const actions: Actions = {
 			return failure(cause, 'Could not review the change.');
 		}
 		redirect(303, `${url.pathname}?review=${review}`);
+	},
+	runVersion: async ({ request, url }) => {
+		let id: string;
+		try {
+			const form = await request.formData();
+			id = field(form, 'id');
+			const tag = field(form, 'tag');
+			const result = await runWebAppVersion(id, tag);
+			if ('review' in result && result.review)
+				return fail(409, {
+					message: `${tag} needs different service connections. The app has not switched versions.`,
+					versionConnectionsReview: result.review
+				});
+		} catch (cause) {
+			return failure(cause, 'Could not run the version.');
+		}
+		redirect(303, `${url.pathname}?app=${id}&inspector=versions`);
+	},
+	/** View another version without starting it. A live runner of that version is reused. */
+	selectVersion: async ({ request, url }) => {
+		let id: string;
+		let from: FormDataEntryValue | null;
+		try {
+			const form = await request.formData();
+			id = field(form, 'id');
+			from = form.get('from');
+			const tag = field(form, 'tag');
+			const result = await runWebAppVersion(id, tag, false);
+			if ('review' in result && result.review)
+				return fail(409, {
+					message: `${tag} needs different service connections. The app has not switched versions.`,
+					versionConnectionsReview: result.review
+				});
+		} catch (cause) {
+			return failure(cause, 'Could not select the version.');
+		}
+		redirect(
+			303,
+			from === 'library'
+				? url.pathname
+				: `${url.pathname}?app=${id}${from === 'switcher' ? '' : '&inspector=versions'}`
+		);
+	},
+	/** Stop the runner of one version. The runners of the other versions keep running. */
+	stopVersion: async ({ request, url }) => {
+		let id: string;
+		try {
+			const form = await request.formData();
+			id = field(form, 'id');
+			const commit = field(form, 'commit');
+			if (!/^[a-f0-9]{40}$/.test(commit)) throw new Error('Choose a valid version.');
+			await stopWebAppVersion(id, commit);
+		} catch (cause) {
+			return failure(cause, 'Could not stop the version.');
+		}
+		redirect(303, `${url.pathname}?app=${id}&inspector=versions`);
 	},
 	create: async ({ request, url }) => {
 		let id: string;
