@@ -1,4 +1,11 @@
+import { artifactCommitMessage } from './commitMessage.js';
 import { execFile } from 'node:child_process';
+import {
+	artifactVersion,
+	backupSource,
+	type BackupOptions,
+	type SourceLink
+} from './sourceBackup.js';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import {
 	cp,
@@ -22,7 +29,7 @@ import { artifactBridgeActivity, closeArtifactBridge, openArtifactBridge } from 
 import { planBindings, type AppBinding, type ServiceEndpoint } from './bindings.js';
 import { artifactRemote, newestAppTag, reviewAppCommit } from './gitCandidate.js';
 import { artifactDescription, needsUpdateReview, type AppManifest } from './manifest.js';
-import { MarketplaceError, marketplace, slugFor } from './marketplace.js';
+import { marketplace } from './marketplace.js';
 import { defaultPreview, PREVIEW_LIMIT, validPreview } from './preview.js';
 import {
 	buildApp,
@@ -69,6 +76,8 @@ interface ForgeLink {
 
 /** Optional metadata for a staged import. */
 interface ImportOrigin {
+	expectedCommit?: string;
+	sourceLink?: SourceLink;
 	name?: string;
 	description?: string;
 	/** The listed project the operator installed. */
@@ -78,6 +87,7 @@ interface ImportOrigin {
 }
 
 interface Review {
+	sourceLink?: SourceLink;
 	id: string;
 	name: string;
 	commit: string;
@@ -211,7 +221,7 @@ async function stage(name: string, source?: AppSource, extra: ImportOrigin = {})
 				'--git-dir=repo.git',
 				'fetch',
 				'--no-tags',
-				'--depth=1',
+				...(extra.sourceLink ? [] : ['--depth=1']),
 				'--',
 				source.remote,
 				source.ref
@@ -241,6 +251,9 @@ async function stage(name: string, source?: AppSource, extra: ImportOrigin = {})
 			await rm(join(draft, '.git'));
 			await git(path, '--git-dir=repo.git', 'config', 'core.bare', 'true');
 		}
+		if (extra.expectedCommit && commit !== extra.expectedCommit) {
+			throw new Error('The fetched Git revision does not match the selected Marketplace version.');
+		}
 		const checked = await reviewAppCommit(join(path, 'repo.git'), commit, await template());
 		await git(path, '--git-dir=repo.git', 'update-ref', 'refs/devharbour/selected', checked.commit);
 		const description = extra.description ?? checked.manifest.description;
@@ -252,7 +265,8 @@ async function stage(name: string, source?: AppSource, extra: ImportOrigin = {})
 			...checked,
 			...(description ? { description } : {}),
 			...(extra.origin ? { origin: extra.origin } : {}),
-			...(extra.marketplace ? { marketplace: extra.marketplace } : {})
+			...(extra.marketplace ? { marketplace: extra.marketplace } : {}),
+			...(extra.sourceLink ? { sourceLink: { ...extra.sourceLink, pushed: checked.commit } } : {})
 		};
 		await state(path, 'review.json', review);
 		return review;
@@ -289,8 +303,9 @@ export async function prepareMarketplaceInstall(projectId: number) {
 	const origin = { projectId, path: listed.path, webUrl: listed.webUrl, forkOf: listed.forkOf };
 	return prepareAppImport(
 		await marketplace.checkedRemote(listed.httpUrl, listed.path),
-		listed.tag,
+		`refs/tags/${listed.tag}`,
 		{
+			expectedCommit: listed.commit,
 			name: listed.name,
 			description: listed.description,
 			origin
@@ -298,15 +313,27 @@ export async function prepareMarketplaceInstall(projectId: number) {
 	);
 }
 
-/** Fork a listed project into the operator's namespace and stage the fork for install review. */
-export async function prepareMarketplaceRemix(projectId: number, slug: string) {
-	const { fork, listed } = await marketplace.fork(projectId, slug);
+/** Stage a native fork at the selected Marketplace version. */
+export async function prepareMarketplaceFork(
+	projectId: number,
+	input: Parameters<typeof marketplace.fork>[1]
+) {
+	const { fork, listed, branch, name } = await marketplace.fork(projectId, input);
 	const link = { projectId: fork.id, path: fork.path, webUrl: fork.webUrl, forkOf: projectId };
-	return prepareAppImport(await marketplace.checkedRemote(fork.httpUrl, fork.path), listed.tag, {
-		name: listed.name,
+	const remote = await marketplace.checkedRemote(fork.httpUrl, fork.path);
+	return prepareAppImport(remote, `refs/heads/${branch}`, {
+		expectedCommit: listed.commit,
+		name,
 		description: listed.description,
 		origin: { projectId, path: listed.path, webUrl: listed.webUrl, forkOf: listed.forkOf },
-		marketplace: link
+		marketplace: link,
+		sourceLink: {
+			projectId: fork.id,
+			path: fork.path,
+			host: new URL(remote).hostname,
+			branch,
+			forkOf: projectId
+		}
 	});
 }
 
@@ -656,7 +683,8 @@ async function sweepDrafts(now = Date.now()) {
 /** Capture verified files, then save an immutable draft commit without changing the published revision. */
 export async function saveWebAppDraft(
 	id: string,
-	requireAccess?: (containerId: string) => Promise<void>
+	requireAccess?: (containerId: string) => Promise<void>,
+	message?: unknown
 ) {
 	return exclusive(id, async () => {
 		const app = await requireWebApp(id);
@@ -664,6 +692,7 @@ export async function saveWebAppDraft(
 		const own = draft && (await inspectDraftApp(docker, id, draft));
 		if (!draft || !own?.running) throw new Error('Open the draft before saving.');
 		await requireAccess?.(draft.container);
+		const commitMessage = artifactCommitMessage(message, 'Save app draft');
 		const path = pathOf(id);
 		const scratch = await mkdtemp(join(path, '.snapshot-'));
 		try {
@@ -678,7 +707,7 @@ export async function saveWebAppDraft(
 				.trim();
 			if (tree === oldTree) return;
 			const commit = (
-				await git(path, ...args, 'commit-tree', tree, '-p', parent, '-m', 'Save app draft')
+				await git(path, ...args, 'commit-tree', tree, '-p', parent, '-m', commitMessage)
 			)
 				.toString('utf8')
 				.trim();
@@ -907,6 +936,26 @@ export async function shareWebApp(id: string, remoteValue: string, tag: string) 
 	});
 }
 
+/** Back up the latest saved draft, or the installed revision if there is no saved draft. */
+export async function backupWebApp(id: string, options: BackupOptions) {
+	return exclusive(id, async () => {
+		const app = await requireWebApp(id);
+		if (!app.sourceLink && (app.origin || app.source))
+			throw new Error('An installed app is not an editable source project.');
+		const path = pathOf(id);
+		const commit = app.draft?.saved ?? app.commit;
+		await reviewAppCommit(join(path, 'repo.git'), commit, await template());
+		await backupSource({
+			name: app.name,
+			commit,
+			repo: join(path, 'repo.git'),
+			link: app.sourceLink,
+			options,
+			save: (sourceLink) => state(path, 'webapp.json', { ...app, sourceLink })
+		});
+	});
+}
+
 /** Save what the app is for. The next publish copies it to the forge project. */
 export async function describeWebApp(id: string, text: string) {
 	const description = artifactDescription(text);
@@ -967,6 +1016,13 @@ async function publicationInput(app: WebApp, description: string) {
 
 /** Return the completed marketplace tag only if the current revision and card metadata match. */
 export async function webAppPublishedTag(app: WebApp) {
+	const saved = Object.entries(app.sourceLink?.versions ?? {}).find(
+		([, version]) =>
+			version.published &&
+			(version.workingCommit ?? version.commit) === (app.draft?.saved ?? app.commit)
+	);
+	if (saved) return saved[0];
+	if (app.sourceLink) return;
 	const { marketplace: project, share } = app;
 	const description = artifactDescription(app.description);
 	if (!project || !share || !/^v[1-9][0-9]*$/.test(share.tag) || !description) return;
@@ -1058,70 +1114,39 @@ export async function publicationCommit(app: WebApp, description: string) {
 	}
 }
 
-/**
- * Publish the installed revision to the marketplace: reuse or create the project, push the next
- * version tag (and main for an empty project), then list it with the description and topic.
- * Each step is safe to repeat, so a retry after a failed push reuses the project.
- */
-export async function publishWebApp(
-	id: string,
-	input: {
-		description: string;
-		slug?: string;
-		projectName?: string;
-		visibility?: 'internal' | 'private';
-	}
-) {
-	const description = artifactDescription(input.description);
-	if (!description || description.length < 20) {
-		throw new Error('Describe what the app is for in at least 20 characters.');
-	}
+/** Tag the latest committed draft, or publish a previously tagged version. */
+export async function webAppVersion(id: string, tag?: string) {
 	return exclusive(id, async () => {
 		const app = await requireWebApp(id);
-		if (app.origin && !app.marketplace) {
-			throw new Error('This app came from a colleague. Remix it to publish your own variant.');
-		}
+		const description = artifactDescription(app.description) ?? '';
+		if (tag && description.length < 20)
+			throw new Error('Describe what the app is for in at least 20 characters.');
 		const path = pathOf(id);
-		const published = await webAppPublishedTag({ ...app, description });
-		if (published) throw new MarketplaceError(`This version is already published as ${published}.`);
-		const commit = await publicationCommit(app, description);
-		await reviewAppCommit(join(path, 'repo.git'), commit, await template());
-		const project = await marketplace.ensureProject({
-			existing: app.marketplace?.projectId,
-			name: app.name,
-			projectName: input.projectName,
-			slug: input.slug || slugFor(app.name),
-			description,
-			visibility: input.visibility === 'private' ? 'private' : 'internal'
-		});
-		const link = {
-			projectId: project.id,
-			path: project.path,
-			webUrl: project.webUrl,
-			forkOf: app.marketplace?.forkOf ?? project.forkOf
-		};
-		// Remember the allocated project before pushing so every later failure is retryable.
-		await state(path, 'webapp.json', { ...app, marketplace: link });
-		const remote = artifactRemote(await marketplace.checkedRemote(project.httpUrl, project.path));
-		const { tag, pushed } = await marketplace.versionFor(project.id, commit);
-		const refs = [`${commit}:refs/tags/${tag}`];
-		if (project.empty) refs.unshift(`${commit}:refs/heads/main`);
-		if (!pushed) {
-			await git(path, '--git-dir=repo.git', 'push', '--', remote, ...refs).catch(() => {
-				throw new MarketplaceError(
-					`Could not push ${tag} to ${project.path}. The project exists; retry reuses it.`
+		const commit = app.draft?.saved ?? app.commit;
+		let versionCommit: string | undefined;
+		if (!tag && app.sourceLink) {
+			const reviewed = await reviewAppCommit(join(path, 'repo.git'), commit, await template());
+			const image = await readFile(join(path, 'preview.png')).catch(() => undefined);
+			if (image && validPreview(image)) {
+				versionCommit = await publicationCommit(
+					{ ...app, commit },
+					description || reviewed.manifest.description || ''
 				);
-			});
+			}
 		}
-		await git(path, '--git-dir=repo.git', 'update-ref', `refs/tags/${tag}`, commit);
-		await marketplace.listProject(project.id, description);
-		await state(path, 'webapp.json', {
-			...app,
+		return artifactVersion(
+			{
+				name: app.name,
+				commit,
+				repo: join(path, 'repo.git'),
+				link: app.sourceLink,
+				options: { slug: '', visibility: 'private' },
+				save: (sourceLink) => state(path, 'webapp.json', { ...app, sourceLink })
+			},
+			tag,
 			description,
-			marketplace: link,
-			share: { remote, tag }
-		});
-		return { path: project.path, tag, projectName: project.name };
+			versionCommit
+		);
 	});
 }
 
@@ -1211,12 +1236,14 @@ export function appSummary({
 	networks,
 	description,
 	origin,
+	sourceLink,
 	marketplace: published
 }: WebApp) {
 	return {
 		description,
 		origin,
 		marketplace: published,
+		sourceLink,
 		networks: networks ?? [],
 		id,
 		name,

@@ -107,18 +107,32 @@
 	const variant = $derived(family?.variants.find((item) => item.projectId === open?.variant));
 	const ordered = $derived(family ? lineage(family) : []);
 	const publishTo = $derived(market.source?.publishTo ?? '');
-	const taken = $derived(
-		(listing?.families ?? [])
-			.flatMap((item) => item.variants)
-			.filter((item) => item.path.startsWith(`${publishTo}/`))
-			.map((item) => item.path.split('/').at(-1) ?? '')
-	);
+	let forkProject = $state<number>();
+	let forkCommit = $state('');
+	let forkTag = $state('');
+	let forkName = $state('');
+	let forkPath = $state('');
+	let forkNamespace = $state('');
+
+	/** Start a fork with an editable name, path and destination. */
+	function openFork(item: MarketplaceListingView) {
+		forkName = `${item.name.slice(0, 73)} (fork)`;
+		const base =
+			`${(item.path.split('/').at(-1) ?? 'artifact').replace(/[^a-zA-Z0-9-]/g, '-').slice(0, 50)}-fork`.toLowerCase();
+		const taken = (listing?.families ?? [])
+			.flatMap((family) => family.variants)
+			.filter((entry) => entry.path.startsWith(`${publishTo}/`))
+			.map((entry) => entry.path.split('/').at(-1) ?? '');
+		forkPath = remixSlug(base, taken);
+		forkNamespace = publishTo;
+		forkCommit = item.commit;
+		forkTag = item.tag;
+		forkProject = item.projectId;
+	}
 
 	/** Return the library app that is this listing, installed or published by this operator. */
 	function localApp(projectId: number) {
-		return apps.find(
-			(app) => app.marketplace?.projectId === projectId || app.origin?.projectId === projectId
-		);
+		return apps.find((app) => (app.marketplace?.projectId ?? app.origin?.projectId) === projectId);
 	}
 
 	/** Return true when the operator's own namespace holds the listing. */
@@ -171,7 +185,7 @@
 	{#if !market.source || !market.hasToken}
 		{@render empty(
 			'Connect a marketplace',
-			'DevHarbour lists artifacts from GitLab projects with the discovery topic, and publishes yours to your own group.'
+			'DevHarbour lists published versions from GitLab projects with the artifact topic. Backing up or saving a version does not list it.'
 		)}
 	{:else if listing?.error}
 		{@render empty('Could not read the marketplace', listing.error)}
@@ -326,6 +340,52 @@
 					<dd>{day(variant.updated)}</dd>
 				</dl>
 			</div>
+			{#if forkProject === variant.projectId}
+				<form
+					method="POST"
+					action="?/marketplaceFork"
+					use:enhance={submit}
+					class="min-h-0 space-y-3 overflow-auto border-t border-[#d8dee9] p-4 dark:border-[#434c5e]"
+				>
+					<input type="hidden" name="project" value={variant.projectId} />
+					<input type="hidden" name="commit" value={forkCommit} />
+					<p class="text-sm">
+						Fork {variant.name} at <b>{forkTag}</b> into a new GitLab project. The original is unchanged.
+					</p>
+					{#if message}<p role="alert" class="text-sm text-[#bf616a]">{message}</p>{/if}
+					<label class={label}
+						>Fork name<input
+							class={input}
+							name="name"
+							bind:value={forkName}
+							maxlength="80"
+							required
+						/></label
+					>
+					<label class={label}
+						>GitLab namespace<input
+							class={input}
+							name="namespace"
+							bind:value={forkNamespace}
+							required
+						/></label
+					>
+					<label class={label}
+						>Project path<input class={input} name="slug" bind:value={forkPath} required /></label
+					>
+					<div class="flex flex-wrap gap-2">
+						<button class={primary} disabled={pending}
+							><GitFork size={14} /> {pending ? 'Forking…' : 'Create fork'}</button
+						>
+						<button
+							type="button"
+							class={btn}
+							disabled={pending}
+							onclick={() => (forkProject = undefined)}>Cancel</button
+						>
+					</div>
+				</form>
+			{/if}
 			<div
 				class="flex shrink-0 flex-wrap items-center gap-2 border-t border-[#d8dee9] p-3 dark:border-[#434c5e]"
 			>
@@ -334,29 +394,15 @@
 					><ExternalLink size={14} /> GitLab</a
 				>
 				<span class="flex-1"></span>
+				<button type="button" class={btn} disabled={pending} onclick={() => openFork(variant!)}
+					><GitFork size={14} /> Fork</button
+				>
 				{#if localApp(variant.projectId)}
 					<!-- eslint-disable-next-line svelte/no-navigation-without-resolve -- the library path comes from resolve() -->
 					<a class={primary} href={links.app(localApp(variant.projectId))}
 						><Check size={14} /> {mine(variant) ? 'Yours' : 'Installed'} · Open</a
 					>
-				{:else if mine(variant)}
-					<span class="text-xs opacity-70">Published from another install.</span>
 				{:else}
-					<form
-						method="POST"
-						action="?/marketplaceRemix"
-						use:enhance={submit}
-						class="flex items-center gap-1.5"
-					>
-						<input type="hidden" name="project" value={variant.projectId} />
-						<input type="hidden" name="slug" value={remixSlug(variant.path, taken)} />
-						<button
-							class={btn}
-							disabled={pending}
-							title={`Fork into ${publishTo}/${remixSlug(variant.path, taken)}`}
-							><GitFork size={14} /> Remix</button
-						>
-					</form>
 					<form method="POST" action="?/marketplaceInstall" use:enhance={submit}>
 						<input type="hidden" name="project" value={variant.projectId} />
 						<button class={primary} disabled={pending}
@@ -401,8 +447,9 @@
 				{message}
 			</p>{/if}
 		<p class="text-xs opacity-75">
-			DevHarbour lists projects below <b>Browse from</b> that have the topic and a valid
-			<code>devharbour.app.json</code> at a version tag. It publishes and forks into
+			DevHarbour lists projects below <b>Browse from</b> that have the artifact topic and a matching
+			<code>vN</code>
+			and <code>marketplace/vN</code> tag. It backs up artifacts and creates forks in
 			<b>Publish to</b>.
 		</p>
 		<label class={label}
@@ -427,7 +474,7 @@
 			/></label
 		>
 		<label class={label}
-			>Discovery topic<input
+			>Artifact topic<input
 				name="topic"
 				class="{input} font-mono"
 				bind:value={fields.topic}

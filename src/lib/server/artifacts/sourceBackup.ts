@@ -1,0 +1,182 @@
+/** Push a saved artifact revision to its dedicated GitLab source project. Never force a push. */
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
+import { marketplace, MarketplaceError } from './marketplace.js';
+
+const git = promisify(execFile);
+
+export interface SourceLink {
+	projectId: number;
+	path: string;
+	host: string;
+	pushed?: string;
+	forkOf?: number;
+	branch?: string;
+	versions?: Record<string, { commit: string; workingCommit?: string; published?: boolean }>;
+}
+
+export interface BackupOptions {
+	slug: string;
+	projectName?: string;
+	visibility: 'internal' | 'private';
+}
+
+/** Use only a checked, non-option branch name returned by GitLab. */
+export function artifactBranch(branch = 'main') {
+	if (
+		!/^[A-Za-z0-9][A-Za-z0-9_./-]{0,199}$/.test(branch) ||
+		/(?:\.\.|\/\/|\/$|\.$|(?:^|\/)\.|\.lock(?:\/|$))/.test(branch)
+	) {
+		throw new MarketplaceError('GitLab returned an unsupported default branch name.');
+	}
+	return branch;
+}
+
+/** Fetch the full fork branch into a private local repository without running repository code. */
+export async function fetchArtifactFork(repo: string, remote: string, branch: string) {
+	const auth = await marketplace.gitEnv(remote);
+	await transfer(repo, auth, [
+		'fetch',
+		'--no-tags',
+		'--',
+		remote,
+		`refs/heads/${artifactBranch(branch)}`
+	]);
+}
+
+/** Use the same restricted Git transport for source pushes and fork fetches. */
+async function transfer(repo: string, auth: Record<string, string>, args: string[]) {
+	return git(
+		'git',
+		[
+			`--git-dir=${repo}`,
+			'-c',
+			'core.hooksPath=/dev/null',
+			'-c',
+			'http.followRedirects=false',
+			...args
+		],
+		{
+			timeout: 45_000,
+			env: {
+				PATH: process.env.PATH,
+				GIT_CONFIG_NOSYSTEM: '1',
+				GIT_CONFIG_GLOBAL: '/dev/null',
+				GIT_TERMINAL_PROMPT: '0',
+				GIT_ALLOW_PROTOCOL: 'https',
+				...auth
+			}
+		}
+	);
+}
+
+/** Persist the project identity before pushing so a failed push can safely reuse that project. */
+export async function backupSource(input: {
+	name: string;
+	commit: string;
+	repo: string;
+	link?: SourceLink;
+	options: BackupOptions;
+	save: (link: SourceLink) => Promise<void>;
+}) {
+	if (!/^[a-f0-9]{40}$/.test(input.commit))
+		throw new Error('Save the artifact before backing it up.');
+	const { source, hasToken } = await marketplace.status();
+	if (!source || !hasToken)
+		throw new MarketplaceError('Connect GitLab in Artifacts before backing up.');
+	const project = input.link
+		? await marketplace.sourceProject(input.link)
+		: await marketplace.ensureProject({
+				name: input.name,
+				slug: input.options.slug,
+				projectName: input.options.projectName,
+				description: 'DevHarbour artifact.',
+				visibility: input.options.visibility,
+				source: true
+			});
+	const remote = await marketplace.checkedRemote(project.httpUrl, project.path);
+	const link = input.link ?? { projectId: project.id, path: project.path, host: source.host };
+	if (new URL(remote).hostname !== link.host)
+		throw new MarketplaceError('The GitLab host changed. Try again.');
+	if (!input.link) await input.save(link);
+	const auth = await marketplace.gitEnv(remote);
+	try {
+		await transfer(input.repo, auth, [
+			'push',
+			'--',
+			remote,
+			`${input.commit}:refs/heads/${artifactBranch(link.branch)}`
+		]);
+	} catch {
+		throw new MarketplaceError(
+			`Could not push to ${link.path}. Check write access and whether the working branch has diverged. Your saved work is still on this install.`
+		);
+	}
+	const pushed = { ...link, pushed: input.commit };
+	await input.save(pushed);
+	return pushed;
+}
+
+/** Work on the recorded project only. Saving uploads a version; publishing only adds a marker. */
+export async function artifactVersion(
+	input: Parameters<typeof backupSource>[0],
+	tag?: string,
+	description = '',
+	versionCommit = input.commit
+) {
+	let link = input.link;
+	if (!link) throw new MarketplaceError('Back up this artifact to GitLab before saving a version.');
+	if (tag) {
+		const version = link.versions?.[tag];
+		if (!version || !/^v[1-9][0-9]{0,8}$/.test(tag))
+			throw new MarketplaceError('Choose a saved version.');
+		const project = await marketplace.sourceProject(link);
+		await marketplace.publishVersion(project.id, tag, version.commit, description);
+		await input.save({
+			...link,
+			versions: { ...link.versions, [tag]: { ...version, published: true } }
+		});
+		return { tag, projectName: project.name };
+	}
+	// Do not rewind main just to version a previously pushed revision.
+	if (link.pushed !== input.commit) link = await backupSource(input);
+	const project = await marketplace.sourceProject(link);
+	const previous = Object.entries(link.versions ?? {}).find(
+		([, value]) => value.commit === versionCommit
+	);
+	let name: string;
+	if (versionCommit === input.commit) {
+		name =
+			previous?.[0] ??
+			(await marketplace.saveVersion(project.id, versionCommit, Boolean(link.forkOf)));
+	} else {
+		// A metadata-only child belongs to the version tag, not the working branch.
+		if (!/^[a-f0-9]{40}$/.test(versionCommit))
+			throw new MarketplaceError('Invalid version commit.');
+		name = previous?.[0] ?? (await marketplace.versionFor(project.id, versionCommit)).tag;
+		if (!/^v[1-9][0-9]{0,8}$/.test(name))
+			throw new MarketplaceError('No more version numbers are available.');
+		const remote = await marketplace.checkedRemote(project.httpUrl, link.path);
+		const auth = await marketplace.gitEnv(remote);
+		try {
+			await transfer(input.repo, auth, [
+				'push',
+				'--',
+				remote,
+				`${versionCommit}:refs/tags/${name}`
+			]);
+		} catch {
+			throw new MarketplaceError(
+				`Could not save ${name}. Check tag permissions or rescan GitLab. No tag was moved.`
+			);
+		}
+	}
+	await input.save({
+		...link,
+		versions: {
+			...link.versions,
+			[name]: { ...link.versions?.[name], commit: versionCommit, workingCommit: input.commit }
+		}
+	});
+	return { tag: name, projectName: project.name };
+}

@@ -38,7 +38,7 @@ case "$2" in
     echo 'Cloning polaris-ice' >&2
     echo '{"schema_version":1,"event":"started","time":"t","plan_id":"sha256:feed","destination":"x","phases":[]}'
     echo '{"schema_version":1,"event":"phase_started","time":"t","phase":"prepare_configuration","index":1,"total":2}'
-    if [ "$FAKE_APPLY" = "sleep" ]; then trap 'echo "{\\"schema_version\\":1,\\"event\\":\\"cancelled\\",\\"time\\":\\"t\\",\\"phase\\":\\"prepare_configuration\\",\\"removed_destination\\":false}"; exit 130' TERM; sleep 30 & wait; exit 143; fi
+    if [ "$FAKE_APPLY" = "sleep" ]; then trap 'echo "{\\"schema_version\\":1,\\"event\\":\\"cancelled\\",\\"time\\":\\"t\\",\\"phase\\":\\"prepare_configuration\\",\\"removed_destination\\":false}"; exit 130' TERM; echo "Ready to cancel" >&2; sleep 30 & wait; exit 143; fi
     echo '{"schema_version":1,"event":"finished","time":"t","status":"succeeded","destination":"x","metadata_file":"m"}' ;;
   *) echo "devbootstrap: error: argument command: invalid choice: '$1'" >&2; exit 2 ;;
 esac
@@ -172,7 +172,7 @@ describe('devbootstrap api', () => {
 			solutionName: 'Polaris Ice'
 		});
 		const done = await waitFor(started.id, ['finished', 'failed']);
-		expect(done.state).toBe('finished');
+		expect(done).toMatchObject({ state: 'finished', exitCode: 0 });
 		expect(done.log).toContain('Cloning polaris-ice');
 		await runs.dismissGuidedRun(started.id);
 		await expect(runs.readGuidedRun(started.id)).rejects.toMatchObject({ code: 'run_unknown' });
@@ -189,8 +189,13 @@ describe('devbootstrap api', () => {
 		const plan = await api.createPlan({ ...input, folder: 'git.cancel' });
 		mkdirSync(join(workspaces, 'git.cancel'));
 		const started = await runs.startGuidedRun(plan.plan_id);
-		await waitFor(started.id, ['running']);
-		await new Promise((r) => setTimeout(r, 200));
+		await vi.waitFor(
+			async () => {
+				const snapshot = await runs.readGuidedRun(started.id);
+				expect(snapshot.log).toContain('Ready to cancel');
+			},
+			{ timeout: 10_000 }
+		);
 		await runs.cancelGuidedRun(started.id);
 		const cancelled = await waitFor(started.id, ['cancelled', 'failed']);
 		expect(cancelled.state).toBe('cancelled');

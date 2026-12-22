@@ -1,8 +1,10 @@
 name: Code Linting and Unit Tests
 
-on:
-  pull_request:
-    branches: [main] # Change this if your default branch is named 'master'
+# Stacked pull requests target feature branches before they target main.
+on: pull_request
+
+permissions:
+  contents: read
 
 jobs:
   test:
