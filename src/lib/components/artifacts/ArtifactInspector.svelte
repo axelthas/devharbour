@@ -6,6 +6,8 @@
 	import type { Snippet } from 'svelte';
 	import { X } from 'lucide-svelte';
 	import { iconBtn, segment, segments } from '$lib/artifactUi';
+	import PaneSplitter from './PaneSplitter.svelte';
+	import { artifactPanes } from '$lib/artifactPanes.svelte';
 
 	interface Props {
 		section: InspectorSection;
@@ -24,9 +26,16 @@
 	const active = $derived(sections.find((item) => item.id === section) ?? sections[0]);
 </script>
 
+<PaneSplitter
+	pane="inspector"
+	controls="artifact-inspector"
+	side="right"
+	label="Resize the Inspector"
+/>
 <aside
 	id="artifact-inspector"
-	class="flex min-h-0 w-full flex-col border-t border-[#d8dee9] bg-[#eceff4] @3xl/artifact-editor:h-full @3xl/artifact-editor:w-96 @3xl/artifact-editor:shrink-0 @3xl/artifact-editor:border-t-0 @3xl/artifact-editor:border-l dark:border-[#434c5e] dark:bg-[#2e3440]"
+	style:--pane-width={`${artifactPanes.widths.inspector}px`}
+	class="flex min-h-0 w-full flex-col border-t border-[#d8dee9] bg-[#eceff4] @3xl/artifact-editor:h-full @3xl/artifact-editor:w-(--pane-width) @3xl/artifact-editor:max-w-[45%] @3xl/artifact-editor:shrink-0 @3xl/artifact-editor:border-t-0 dark:border-[#434c5e] dark:bg-[#2e3440]"
 	aria-label="Artifact Inspector"
 >
 	<div

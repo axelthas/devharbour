@@ -8,6 +8,8 @@
 	} from '$lib/components/NativeChat.svelte';
 	import { useBrainAccess } from '$lib/brainAccess.svelte';
 	import { btn, iconBtn, segment, segments } from '$lib/artifactUi';
+	import PaneSplitter from './PaneSplitter.svelte';
+	import { artifactPanes } from '$lib/artifactPanes.svelte';
 
 	interface Props {
 		id: string;
@@ -102,7 +104,9 @@
 </script>
 
 <aside
-	class="flex min-h-0 w-full flex-col border-r border-[#d8dee9] bg-[#eceff4] @3xl/artifact-editor:w-96 @3xl/artifact-editor:max-w-[30%] @3xl/artifact-editor:shrink-0 dark:border-[#434c5e] dark:bg-[#2e3440]"
+	id="artifact-agent"
+	style:--pane-width={`${artifactPanes.widths.agent}px`}
+	class="flex min-h-0 w-full flex-col border-b border-[#d8dee9] bg-[#eceff4] @3xl/artifact-editor:w-(--pane-width) @3xl/artifact-editor:max-w-[45%] @3xl/artifact-editor:shrink-0 @3xl/artifact-editor:border-b-0 dark:border-[#434c5e] dark:bg-[#2e3440]"
 	aria-label="Artifact agent"
 >
 	<header class="space-y-2 border-b border-[#d8dee9] px-4 py-3 dark:border-[#434c5e]">
@@ -229,3 +233,4 @@
 		</div>
 	{/if}
 </aside>
+<PaneSplitter pane="agent" controls="artifact-agent" side="left" label="Resize the Brimi pane" />

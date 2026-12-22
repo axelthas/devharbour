@@ -2233,12 +2233,12 @@
 	{@const viewed = draft && entry.name === branchName}
 	<div
 		data-branch-row={entry.name}
-		class="mt-2 flex min-h-8 items-center gap-2 rounded border-l-2 py-1 pr-1 pl-2.5 {viewed
+		class="mt-2 flex min-h-8 flex-wrap items-center justify-end gap-x-2 gap-y-1 rounded border-l-2 py-1 pr-1 pl-2.5 {viewed
 			? 'border-[#d08770] bg-[#ebcb8b]/25'
 			: 'border-[#ebcb8b] bg-[#ebcb8b]/10'}"
 	>
 		<a
-			class="flex min-w-0 flex-1 items-center gap-1.5 hover:underline"
+			class="flex min-w-24 flex-1 items-center gap-1.5 hover:underline"
 			href={branchHref(id, entry.name)}
 			aria-current={viewed ? 'page' : undefined}
 		>
@@ -2327,7 +2327,7 @@
 								? 'border-[#5e81ac] bg-[#5e81ac]/10 dark:border-[#88c0d0]/70 dark:bg-[#88c0d0]/10'
 								: 'border-[#d8dee9] dark:border-[#434c5e]'}"
 						>
-							<div class="flex min-h-7 items-center gap-2">
+							<div class="flex min-h-7 flex-wrap items-center gap-x-2 gap-y-1">
 								<code class="text-sm font-semibold">{version.tag}</code>
 								<span
 									class="inline-flex items-center gap-1 whitespace-nowrap {version.running

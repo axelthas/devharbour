@@ -256,6 +256,18 @@ DevHarbour has exactly two artifact kinds. Each kind has a fixed contract.
 - When GitLab is unavailable, show locally known versions and report that the Marketplace list could
   not be loaded. **Refresh versions** rescans the Marketplace without changing the runner.
 
+### Resizable side panes
+
+- The Brimi pane and the Inspector have a drag handle on the edge next to the preview. The
+  operator drags the handle to set the pane width.
+- A pane is 280 px wide at minimum. The preview keeps 320 px at minimum.
+- The handle is a window splitter: the arrow keys move the edge in steps of 16 px, and Home or a
+  double-click restores the default width of 384 px.
+- The browser stores the two widths. They apply to all artifacts and stay after a reload.
+- The rows of the Versions tab wrap their actions to a second line, so the content fits the
+  minimum width without a horizontal scroll.
+- When the editor is narrow, the panes stack and the handles are hidden.
+
 ### Web app branches
 
 - The editor has one strip of tabs: one tab for each running version and one tab for each branch.
