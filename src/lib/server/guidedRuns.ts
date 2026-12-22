@@ -165,18 +165,17 @@ function logTail(run: GuidedRunRecord): string {
 }
 
 async function snapshotOf(run: GuidedRunRecord): Promise<GuidedRunSnapshot> {
+	// Take the exit snapshot first. If the process exits while the file is being read,
+	// a partial read must not be mistaken for the complete event history.
+	const exit = run.exit;
 	const text = await readFile(run.eventsPath, 'utf8').catch(() => '');
 	// After exit the last line is complete even without its newline.
-	const events = parseEventLines(run.exit && text && !text.endsWith('\n') ? text + '\n' : text);
+	const events = parseEventLines(exit && text && !text.endsWith('\n') ? text + '\n' : text);
 	const progress = reduceEvents(
-		events,
-		run.exit
-			? {
-					exitCode: run.exit.exitCode,
-					cancelRequested: run.cancelRequested,
-					endedAt: run.exit.endedAt
-				}
-			: undefined
+		exit
+			? events
+			: events.filter(({ event }) => !['finished', 'failed', 'cancelled'].includes(event)),
+		exit ? { ...exit, cancelRequested: run.cancelRequested } : undefined
 	);
 	const session = getPersistentSession(run.id);
 	return {
@@ -193,7 +192,7 @@ async function snapshotOf(run: GuidedRunRecord): Promise<GuidedRunSnapshot> {
 		phases: run.phases,
 		projectCount: run.projectCount,
 		createdAt: run.createdAt,
-		exitCode: run.exit?.exitCode,
+		exitCode: exit?.exitCode,
 		sessionAlive: !!session,
 		folderExists: await exists(run.destination),
 		log: logTail(run)
