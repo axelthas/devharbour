@@ -14,6 +14,8 @@ import {
 	createWebApp,
 	deleteWebApp,
 	editWebApp,
+	deleteWebAppBranch,
+	saveWebAppBranch,
 	pauseWebAppEdit,
 	reviewWebAppDraft,
 	reviewAppConnections,
@@ -102,7 +104,9 @@ export const load: PageServerLoad = async ({ url, setHeaders }) => {
 		};
 	}
 	if (appId) {
-		const app = ID.test(appId) ? await findWebApp(appId) : undefined;
+		const app = ID.test(appId)
+			? await findWebApp(appId, branchName(url.searchParams.get('branch')))
+			: undefined;
 		if (!app) error(404, 'Web app not found.');
 		// Merge local tags with the verified Marketplace listing, without hiding local versions
 		// when GitLab is unreachable. An install records its exact historical tag/commit pairs.
@@ -187,7 +191,7 @@ export const load: PageServerLoad = async ({ url, setHeaders }) => {
 				release,
 				work:
 					url.searchParams.get('working') === '1' || url.searchParams.get('draft') === '1'
-						? await webAppWorking(appId).catch(() => undefined)
+						? await webAppWorking(appId, app.branch).catch(() => undefined)
 						: undefined
 			},
 			review: null,
@@ -275,6 +279,17 @@ function projectId(form: FormData) {
 	return value;
 }
 
+/** Read an optional branch name from a form field or a query parameter. */
+function branchName(value: unknown) {
+	const text = typeof value === 'string' ? value : '';
+	return /^[a-z0-9][a-z0-9-]{0,39}$/.test(text) ? text : undefined;
+}
+
+/** The query of the working view of one branch. */
+function workingQuery(id: string, branch?: string) {
+	return `app=${id}&working=1${branch ? `&branch=${branch}` : ''}`;
+}
+
 export const actions: Actions = {
 	discardWorking: async ({ request, url }) => {
 		let search: URLSearchParams;
@@ -285,9 +300,14 @@ export const actions: Actions = {
 			const kind = field(form, 'kind');
 			if (kind === 'page') await pageLibrary.discardWorking(id, revision);
 			else if (kind === 'webapp' && /^[a-f0-9]{40}$/.test(revision))
-				await discardWebAppChanges(id, revision);
+				await discardWebAppChanges(id, revision, branchName(form.get('branch')));
 			else throw new Error('Choose a reviewed working copy.');
-			search = new URLSearchParams({ [kind === 'page' ? 'page' : 'app']: id, working: '1' });
+			const branch = branchName(form.get('branch'));
+			search = new URLSearchParams({
+				[kind === 'page' ? 'page' : 'app']: id,
+				working: '1',
+				...(branch ? { branch } : {})
+			});
 		} catch (cause) {
 			return failure(cause, 'Could not discard the working copy.');
 		}
@@ -649,38 +669,85 @@ export const actions: Actions = {
 		}
 		redirect(303, `${url.pathname}?app=${id}`);
 	},
-	edit: async ({ request, url }) => {
-		let id: string;
+	saveBranch: async ({ request }) => {
 		try {
-			id = field(await request.formData(), 'id');
-			await editWebApp(id);
+			const form = await request.formData();
+			const id = field(form, 'id');
+			const branch = branchName(form.get('branch'));
+			const mode = String(form.get('mode') ?? 'merge');
+			if (!branch || (mode !== 'merge' && mode !== 'overwrite' && mode !== 'gitlab'))
+				throw new Error('Choose a branch.');
+			const result = await saveWebAppBranch(id, branch, mode);
+			if ('conflict' in result) return { branchConflict: { branch, files: result.conflict } };
+			if ('mergeRequest' in result)
+				return {
+					branchNotice:
+						'The merge request is open on GitLab. Merge it there, then save the version again.',
+					mergeRequest: result.mergeRequest
+				};
+			return {
+				branchNotice: `Saved ${result.tag} from ${branch}. It is not listed until published.`
+			};
 		} catch (cause) {
-			return failure(cause, 'Could not open the draft.');
+			return failure(cause, 'Could not save the version.');
 		}
-		redirect(303, `${url.pathname}?app=${id}&working=1`);
 	},
-	pause: async ({ request, url }) => {
-		let id: string;
-		try {
-			id = field(await request.formData(), 'id');
-			await pauseWebAppEdit(id);
-		} catch (cause) {
-			return failure(cause, 'Could not pause the draft.');
-		}
-		redirect(303, `${url.pathname}?app=${id}&working=1`);
-	},
-	save: async ({ request, url }) => {
+	deleteBranch: async ({ request, url }) => {
 		let id: string;
 		try {
 			const form = await request.formData();
 			id = field(form, 'id');
+			const branch = branchName(form.get('branch'));
+			if (!branch) throw new Error('Choose a branch.');
+			await deleteWebAppBranch(id, branch);
+		} catch (cause) {
+			return failure(cause, 'Could not delete the branch.');
+		}
+		redirect(303, `${url.pathname}?app=${id}&inspector=versions`);
+	},
+	edit: async ({ request, url }) => {
+		let id: string;
+		let branch: string | undefined;
+		try {
+			const form = await request.formData();
+			id = field(form, 'id');
+			const named = String(form.get('branch') ?? '').trim();
+			branch = branchName(named);
+			if (named && !branch)
+				throw new Error('Use a branch name of lowercase letters, digits and hyphens.');
+			await editWebApp(id, branch, String(form.get('from') ?? '').trim() || undefined);
+		} catch (cause) {
+			return failure(cause, 'Could not open the branch.');
+		}
+		redirect(303, `${url.pathname}?${workingQuery(id, branch)}`);
+	},
+	pause: async ({ request, url }) => {
+		let id: string;
+		let branch: string | undefined;
+		try {
+			const form = await request.formData();
+			id = field(form, 'id');
+			branch = branchName(form.get('branch'));
+			await pauseWebAppEdit(id, branch);
+		} catch (cause) {
+			return failure(cause, 'Could not pause the branch.');
+		}
+		redirect(303, `${url.pathname}?${workingQuery(id, branch)}`);
+	},
+	save: async ({ request, url }) => {
+		let id: string;
+		let branch: string | undefined;
+		try {
+			const form = await request.formData();
+			id = field(form, 'id');
+			branch = branchName(form.get('branch'));
 			const tree = field(form, 'tree');
 			if (!/^[a-f0-9]{40}$/.test(tree)) throw new Error('Review the working copy first.');
-			await saveWebAppDraft(id, undefined, undefined, tree);
+			await saveWebAppDraft(id, undefined, undefined, tree, branch);
 		} catch (cause) {
-			return failure(cause, 'Could not save the draft.');
+			return failure(cause, 'Could not commit the changes.');
 		}
-		redirect(303, `${url.pathname}?app=${id}&working=1`);
+		redirect(303, `${url.pathname}?${workingQuery(id, branch)}`);
 	},
 	publish: async ({ request, url }) => {
 		let review: string;

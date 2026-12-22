@@ -77,6 +77,8 @@ export interface BrainGrantView extends BrainTargetPreview {
 	allowInput?: boolean;
 	/** Artifact ID verified when this grant was opened for an artifact runner. */
 	artifactId?: string;
+	/** The branch of the web app that this grant gives access to. */
+	artifactBranch?: string;
 	artifactAgent?: 'Brimi';
 	/** Display name supplied by the external MCP client, not an authenticated identity. */
 	artifactAgentName?: string;

@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 
-export type ArtifactEditor = { id: string; kind: 'page' | 'webapp' };
+/** The artifact of one Brimi conversation. A web app conversation belongs to one branch. */
+export type ArtifactEditor = { id: string; kind: 'page' | 'webapp'; branch?: string };
 
 interface Turn {
 	editor: ArtifactEditor;
@@ -20,7 +21,12 @@ export function artifactEditorOf(info: unknown): ArtifactEditor | undefined {
 	const editor = (
 		info as { metadata?: { devharbour?: { artifactEditor?: ArtifactEditor } } } | undefined
 	)?.metadata?.devharbour?.artifactEditor;
-	if (editor && /^[a-f0-9]{64}$/.test(editor.id) && ['page', 'webapp'].includes(editor.kind))
+	if (
+		editor &&
+		/^[a-f0-9]{64}$/.test(editor.id) &&
+		['page', 'webapp'].includes(editor.kind) &&
+		(editor.branch === undefined || /^[a-z0-9][a-z0-9-]{0,39}$/.test(editor.branch))
+	)
 		return editor;
 }
 
