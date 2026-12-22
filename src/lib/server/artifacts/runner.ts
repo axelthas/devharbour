@@ -103,6 +103,18 @@ export async function appNetwork(docker: Docker, ref: string) {
 	return network;
 }
 
+/** Choose the Docker startup network without relying on endpoint map order. */
+async function primaryAppNetwork(
+	docker: Docker,
+	extraNetworks: readonly string[],
+	internetConnected: boolean
+) {
+	if (internetConnected) return appsNetwork(docker);
+	if (!extraNetworks[0])
+		throw new Error('The app needs another network while the internet network is disconnected.');
+	return appNetwork(docker, extraNetworks[0]);
+}
+
 /** Join the app's extra networks before start, so the app can reach them on its first request. */
 async function joinNetworks(
 	docker: Docker,
@@ -281,7 +293,8 @@ export async function startPublishedApp(
 	slug: string,
 	binding: ReturnType<typeof planBindings>,
 	secrets: ReadonlyMap<string, Buffer> = new Map(),
-	extraNetworks: readonly string[] = []
+	extraNetworks: readonly string[] = [],
+	internetConnected = true
 ) {
 	requireId(build.artifact);
 	if (!SLUG.test(slug)) throw new Error('Invalid app name.');
@@ -307,7 +320,14 @@ export async function startPublishedApp(
 			return network;
 		})
 	);
-	const apps = await appsNetwork(docker);
+	const primary = await primaryAppNetwork(docker, extraNetworks, internetConnected);
+	const initial = [
+		...new Map(
+			[primary, ...networks.filter(({ Name }) => internetConnected || Name !== APPS_NETWORK)].map(
+				(network) => [network.Id, network]
+			)
+		).values()
+	];
 	await mountSecrets(docker, build, secrets);
 	const container = await docker.createContainer({
 		name: `devharbour-app-${slug}`,
@@ -327,26 +347,20 @@ export async function startPublishedApp(
 			[BUILD_LABEL]: build.output
 		},
 		HostConfig: {
-			...isolatedHost(APPS_NETWORK),
+			...isolatedHost(primary.Name),
 			Mounts: [
 				mount(build.output, '/output', true),
 				...(build.secrets ? [mount(build.secrets, APP_SECRET_DIR, true)] : [])
 			]
 		},
 		NetworkingConfig: {
-			EndpointsConfig: Object.fromEntries(
-				[apps, ...networks].map(({ Id, Name }) => [Name, { NetworkID: Id }])
-			)
+			EndpointsConfig: Object.fromEntries(initial.map(({ Id, Name }) => [Name, { NetworkID: Id }]))
 		}
 	});
-	const expected = [...new Set([apps.Id, ...networks.map(({ Id }) => Id), ...extraNetworks])];
+	const initialIds = new Set(initial.map(({ Id }) => Id));
+	const expected = [...new Set([...initialIds, ...extraNetworks])];
 	try {
-		await joinNetworks(
-			docker,
-			container,
-			extraNetworks,
-			new Set([apps.Id, ...networks.map(({ Id }) => Id)])
-		);
+		await joinNetworks(docker, container, extraNetworks, initialIds);
 		await container.start();
 		await ready(container, expected);
 		return container;
@@ -394,7 +408,7 @@ async function draftVolume(docker: Docker, artifact: string, workspace: string) 
 	return volume;
 }
 
-/** Create a networkless, non-root Vite runner, with no published port. */
+/** Create a non-root Vite runner with no published port. */
 export async function startDraftApp(
 	docker: Docker,
 	artifact: string,
@@ -403,17 +417,18 @@ export async function startDraftApp(
 	image: string,
 	workspace?: string,
 	draftHost?: string,
-	networkIds: readonly string[] = []
+	networkIds: readonly string[] = [],
+	internetConnected = true
 ): Promise<DraftBuild> {
 	requireId(artifact);
 	if (!SLUG.test(slug) || Boolean(source) === Boolean(workspace))
 		throw new Error('Invalid draft workspace.');
 	const pinned = await runnerImage(docker, image);
 	if (!/^sha256:[a-f0-9]{64}$/.test(pinned.Id)) throw new Error('Could not pin the runner image.');
+	const primary = await primaryAppNetwork(docker, networkIds, internetConnected);
 	const name = workspace ?? `devharbour-artifact-draft-${randomUUID()}`;
 	if (workspace) await draftVolume(docker, artifact, workspace);
 	else await appVolume(docker, name, artifact, 'draft-workspace');
-	const apps = await appsNetwork(docker);
 	let container: Docker.Container | undefined;
 	try {
 		container = await docker.createContainer({
@@ -434,12 +449,12 @@ export async function startDraftApp(
 				[ROLE_LABEL]: 'draft',
 				[BUILD_LABEL]: name
 			},
-			HostConfig: { ...isolatedHost(APPS_NETWORK), Mounts: [mount(name, '/app', false)] }
+			HostConfig: { ...isolatedHost(primary.Name), Mounts: [mount(name, '/app', false)] }
 		});
-		await joinNetworks(docker, container, networkIds, new Set([apps.Id]));
+		await joinNetworks(docker, container, networkIds, new Set([primary.Id]));
 		if (source) await container.putArchive(source, { path: '/app', copyUIDGID: '1' });
 		await container.start();
-		await ready(container, [...new Set([apps.Id, ...networkIds])]);
+		await ready(container, [...new Set([primary.Id, ...networkIds])]);
 		return { container: container.id, workspace: name };
 	} catch (cause) {
 		await container?.remove({ force: true }).catch(() => {});
