@@ -41,6 +41,13 @@ export interface BrainGrant {
 	createdAt: number;
 	/** The operator can move this later with an extension; Brain cannot. */
 	expiresAt: number;
+	/** Artifact ID verified when this grant was opened for an artifact runner. */
+	artifactId?: string;
+	artifactAgent?: 'Brimi';
+	/** Display name supplied by the external MCP client, not an authenticated identity. */
+	artifactAgentName?: string;
+	/** Overall artifact goal reported by the client, when supplied. */
+	artifactGoal?: string;
 	/** The broader task Brain last supplied for this grant. */
 	intent?: string;
 	/** Brain's latest request for more time. An extension clears it. */

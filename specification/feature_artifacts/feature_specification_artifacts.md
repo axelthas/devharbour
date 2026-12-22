@@ -34,6 +34,43 @@ workflow. Its data is simulated. The requirements below govern production behavi
 
 ## Behavior
 
+### Working-copy editor and agent activity
+
+- Pages and web apps show the same release lane: **Changes**, **Commits**, **Versions**, and **Marketplace**.
+  Working-copy changes are not tagged or published. Web apps can start an isolated preview on demand;
+  this does not create a separate user-facing draft stage. The existing runner and volume isolation still apply.
+- The editor puts Brimi chat and activity beside the preview. A conversation is bound to one artifact.
+  The private editor tool may read or stage one Page, or work in that web app's verified runner.
+  It cannot commit, publish, grant access to other artifacts, or use the local shell. A stopped or failed turn
+  leaves existing working changes intact. **Stop** interrupts Brimi and requests the end of its active commands.
+- The Library shows opened agent grants and work that needs review. **In progress** filters the list to those
+  entries. External MCP activity opens in the editor, not in a separate chat. `artifact_edit` accepts an optional
+  overall goal and reported agent name. The Brain timeline shows live intent, command-level goals, output and
+  access controls. It does not claim to know an external agent's identity when none is reported. An external Page edit can report its name and goal with `artifact_update`; the editor records the completed staging action.
+- An installed Marketplace copy is editable when GitLab reports contributor access (Developer or
+  higher) on its origin project on the configured host. The server decides this; the UI does not
+  guess from names. **Connect to GitLab** links such a copy to its origin project before the first
+  push. A Page gets a merge commit on top of the origin branch. A web app uses the default branch
+  when its local history includes the branch tip. Otherwise, it can push to a per-install working
+  branch in the same project if GitLab still confirms the installed release and the local commit
+  descends from it. DevHarbour does not move the default branch or an existing tag in this case.
+  An installed release is shown separately from a synced working branch.
+  A Marketplace install records the release tag separately from the source link. A new source link
+  does not hide the installed version, and subsequent local changes are not marked as published.
+- Other installed Marketplace copies without a linked working project are read-only. **Fork to edit** starts a
+  reviewed GitLab fork in the selected namespace without changing the installed copy. **Request merge
+  upstream** is shown only when GitLab reports contributor access on the upstream project.
+- The Marketplace lists every verified version of a project, newest first (at most 20). A version is verified when its version tag and its `marketplace/` marker point to the same commit. The Marketplace drawer shows a Versions list. Each version shows its tag, commit and date. A version that the Library already holds shows **In Library** and opens that copy; the other versions show **Install**. The server refuses to install a version that the Library already holds; fork it for a second copy. The Library can hold copies of different versions of one project and labels each copy with its version.
+- The card image of a web app is `/app/preview.png` in the working copy. Capture or upload puts it there as an uncommitted change, so it follows Changes, Commits, Versions and Marketplace like any other file. The published revision does not change. An older local card image override is removed when a new image is set.
+- The Published view shows only the published version, its commit and its Marketplace state. The workflow lane appears only in the Working copy view.
+- A web app has two runners: the published runner and the working-copy runner. They are separate containers. **Stop** on the editor header and the Library card stops both runners. The working copy keeps its files.
+- The workflow lane highlights the stage of the current working copy or commit. It states the next action and keeps earlier saved and published versions visible without implying that new work is published. If the working copy has not been checked, it asks the operator to check it.
+- Review the working preview before committing or discarding. Both actions reject a stale working revision.
+  Discarding a web app also requires ending agent access first. Saving a version and publishing a saved version
+  are separate operator actions. Managed commands cannot start during a working-copy snapshot or release action.
+- The work and tracked review marker survive restart. Chat is stored by OpenCode. Detailed command output
+  and grant events still follow Brain's bounded, in-memory retention.
+
 ### Artifact kinds
 
 DevHarbour has exactly two artifact kinds. Each kind has a fixed contract.
@@ -75,7 +112,7 @@ DevHarbour has exactly two artifact kinds. Each kind has a fixed contract.
 - Each artifact is one Git repository under `/dashboard-ai/artifacts/<id>` in the existing
   AI volume. The library is the source of truth. An Agent session links to artifacts; it
   does not own them.
-- Every save is a commit. A published web app version is a tag (`v<N>`).
+- Working-copy edits do not create commits. Saving a version tags a committed revision. Publishing adds the matching Marketplace marker.
 - The Page compatibility bridge captures distinct HTML versions observed by the Agent while
   it refreshes the session artifact list. The library imports legacy and offline-session
   Pages on open without rewriting their source files. It cannot recover files overwritten
@@ -288,7 +325,13 @@ Screenshots from a disposable dashboard: [Library](screenshots/library.jpg),
   risk acceptance still needs an operator review.
 - The grant lasts 240 minutes and ends when the draft stops. The operator can revoke it
   from Brain access at any time.
-- `artifact_update` saves new HTML as the next version of an existing Page.
+- `artifact_update` replaces the uncommitted HTML of an editable Page. The Library links to the
+  working preview. The operator explicitly commits the reviewed revision; review again if an
+  agent replaced it. The latest committed view and existing Marketplace release do not change
+  during staging. Saving or publishing a version waits for Page changes to be committed.
+- A working copy persists across restarts. After the first staged edit, legacy scratch imports
+  no longer write to that Page. An installed Page with no linked working project must be forked
+  before staging changes.
 - Published runners never receive automatic access. Publishing, connections, secrets and
   Git actions stay with the operator.
 
@@ -400,7 +443,7 @@ it does not poll for changes on GitLab.
 
 1. Connect GitLab in **Artifacts → Marketplace**. Create a disposable Page or web app.
 2. Commit changes. Agents can supply `commit_message` (subject and optional body) to
-   `artifact_save` for web apps or `artifact_update` for Pages. The tool still uses the
+   `artifact_save` for web apps, or `artifact_update` followed by an explicit operator commit for Pages. The tool still uses the
    existing file and draft-access checks. A commit does not create a version or list it.
 3. In **Library**, select **Back up**, review the project and visibility, then push. This
    uploads the working history and sets the configured artifact topic (default

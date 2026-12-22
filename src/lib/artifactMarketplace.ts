@@ -23,6 +23,44 @@ export interface MarketplaceListingView {
 	updated: string;
 	forkOf?: number;
 	needs: MarketplaceNeedView[];
+	/** Every verified version, newest first. Older caches do not have it. */
+	versions?: { tag: string; commit: string; updated: string }[];
+}
+
+/** The Library fields that tell which Marketplace version a copy holds. */
+export interface LibraryCopyView {
+	id: string;
+	kind?: 'page';
+	commit?: string;
+	origin?: { projectId: number };
+	marketplace?: { projectId: number };
+	installedRelease?: { tag: string; commit: string };
+	sourceLink?: {
+		projectId: number;
+		versions?: Record<string, { commit: string; workingCommit?: string }>;
+	};
+}
+
+/**
+ * Return the Marketplace version of a project that one Library copy holds, if any.
+ * A copy holds a version while its current commit is that version: an installed release
+ * that is still unchanged, or a version saved from this copy to the project.
+ */
+export function heldVersion(copy: LibraryCopyView, projectId: number): string | undefined {
+	const link = copy.sourceLink;
+	if (link?.projectId === projectId && copy.commit) {
+		const saved = Object.entries(link.versions ?? {}).find(
+			([, version]) => (version.workingCommit ?? version.commit) === copy.commit
+		);
+		if (saved) return saved[0];
+	}
+	const installed = copy.installedRelease;
+	if (
+		installed &&
+		(copy.marketplace?.projectId ?? copy.origin?.projectId) === projectId &&
+		installed.commit === copy.commit
+	)
+		return installed.tag;
 }
 
 export interface MarketplaceFamilyView {
