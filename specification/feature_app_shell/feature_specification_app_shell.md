@@ -27,6 +27,12 @@ are simulated. The requirements below govern production behavior.
   Opening a compatible service from its existing service controls must select
   it in the main area and add or select its dock entry. Group entries by their
   owning container. Do not add an entry merely because a service was discovered.
+- The dock must show the built-in apps at the top, in this order: Home, Brimi,
+  Terminal, Editor, Artifacts and Activity. They do not scroll. Below them, one
+  scrolling area shows the **Devcontainers** section and then the **Docker
+  containers** section, each with a title. The apps inside an open container
+  group use a smaller font, smaller icons and less vertical space than the group
+  header.
 - Explicit new-tab actions take precedence. A saved **Open directly in a new
   tab** preference also takes precedence over the default **Prefer DevHarbour**.
   Provide a visible **Open in new tab** action and support Ctrl/Cmd-click and
