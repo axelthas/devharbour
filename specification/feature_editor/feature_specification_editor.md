@@ -20,7 +20,7 @@ illustrates the layout; its data is simulated.
   `/containers/<id>/editor`. code-server runs in that container. In a devcontainer it
   runs as the remote user and opens the workspace folder. In another container it runs
   as the container's default user and opens the image working directory.
-- **Workspace.** The Editor entry under DevHarbour apps and **Open with > Editor** on a
+- **Workspace.** The built-in Editor entry at the top of the dock and **Open with > Editor** on a
   local repository or workspace folder open `/apps/devharbour/editor`. code-server runs
   in a companion container from the DevHarbour image. The companion has the workspace
   root, no Docker socket, no DevHarbour credentials and no published port. The editor
