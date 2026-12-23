@@ -25,6 +25,15 @@
 	} from 'lucide-svelte';
 	import { resolve } from '$app/paths';
 	import { Code, Layers, EyeOff as Unload, Files, Globe, ListChecks, Square } from 'lucide-svelte';
+	import { AppWindow, GitBranch, Hammer, Tag } from 'lucide-svelte';
+	import { enhance } from '$app/forms';
+	import {
+		runnerFrameQuery,
+		runnerKey,
+		runnerWorkshopQuery,
+		type ArtifactRunner,
+		type RunningArtifact
+	} from '$lib/runningArtifacts';
 	import EditorApp from '$lib/components/EditorApp.svelte';
 	import EditorSessions from '$lib/components/EditorSessions.svelte';
 	import { EditorStore, type EditorTarget } from '$lib/editor.svelte';
@@ -161,6 +170,10 @@
 	const agentRoute = $derived(page.route.id === '/(desktop)/apps/devharbour/agent');
 	const artifactsRoute = $derived(page.route.id === '/(desktop)/apps/devharbour/artifacts');
 	const settingsRoute = $derived(page.route.id === '/(desktop)/apps/devharbour/settings');
+	// The Stage: one running artifact in the whole main area.
+	const stageRoute = $derived(
+		page.route.id === '/(desktop)/apps/devharbour/artifacts/run/[id]/[kind]/[ref]'
+	);
 	let agentOpened = $state(false);
 	$effect(() => {
 		if (agentRoute) agentOpened = true;
@@ -173,6 +186,7 @@
 			settingsRoute ||
 			agentRoute ||
 			artifactsRoute ||
+			stageRoute ||
 			editorRoute ||
 			containerVscodeDevRoute
 	);
@@ -505,6 +519,167 @@
 		terminalContainer && terminalKind ? `${terminalContainer.id}:${terminalKind}` : ''
 	);
 
+	// Running artifacts: each web app runner has a dock row and a frame in the main area.
+	const artifactsHref = resolve('/apps/devharbour/artifacts');
+	const artifactReads = latestRequest();
+	let runningArtifacts = $state<RunningArtifact[]>([]);
+	let runningArtifactsLoaded = $state(false);
+
+	/** Read the running artifacts. A failed read keeps the last list. */
+	async function refreshRunningArtifacts() {
+		try {
+			await artifactReads.run(
+				(signal) => requestJson<RunningArtifact[]>('/api/artifacts/running', { signal }),
+				(value) => {
+					runningArtifacts = value;
+					runningArtifactsLoaded = true;
+				}
+			);
+		} catch {
+			// The dock keeps the last list until the next poll.
+		}
+	}
+
+	const stageArtifact = $derived(
+		stageRoute ? runningArtifacts.find((artifact) => artifact.id === page.params.id) : undefined
+	);
+	const stageRunner = $derived(
+		stageArtifact?.runners.find(
+			(runner) => runner.kind === page.params.kind && runner.ref === page.params.ref
+		)
+	);
+	const stageKey = $derived(
+		stageArtifact && stageRunner ? runnerKey(stageArtifact.id, stageRunner) : ''
+	);
+
+	/** The most Stage frames that stay loaded in one browser tab. */
+	const STAGE_FRAME_CAP = 6;
+	interface StageFrame {
+		key: string;
+		id: string;
+		title: string;
+		query: string;
+		reload: number;
+		used: number;
+	}
+	let stageFrames = $state<StageFrame[]>([]);
+	let stageUse = 0;
+
+	// Keep one frame per opened runner, so a switch shows its page at once with its state.
+	// Remove the frame of a runner that stopped, and the least recently used frame above the cap.
+	$effect(() => {
+		const list = runningArtifacts;
+		const artifact = stageArtifact;
+		const runner = stageRunner;
+		untrack(() => {
+			const live = list.flatMap((entry) => entry.runners.map((item) => runnerKey(entry.id, item)));
+			let frames = stageFrames.filter((frame) => live.includes(frame.key));
+			if (artifact && runner) {
+				const key = runnerKey(artifact.id, runner);
+				const current = frames.find((frame) => frame.key === key);
+				if (current) current.used = ++stageUse;
+				else
+					frames = [
+						...frames,
+						{
+							key,
+							id: artifact.id,
+							title: `${artifact.name} ${runner.label}`,
+							query: runnerFrameQuery(runner),
+							reload: 0,
+							used: ++stageUse
+						}
+					];
+				while (frames.length > STAGE_FRAME_CAP) {
+					const oldest = frames
+						.filter((frame) => frame.key !== key)
+						.reduce((a, b) => (a.used <= b.used ? a : b));
+					frames = frames.filter((frame) => frame.key !== oldest.key);
+				}
+			}
+			if (
+				frames.length !== stageFrames.length ||
+				frames.some((frame, index) => frame.key !== stageFrames[index].key)
+			)
+				stageFrames = frames;
+		});
+	});
+	// The dock group of the artifact on the Stage is open.
+	$effect(() => {
+		const id = stageArtifact?.id;
+		if (id) untrack(() => expandedGroups.add(`artifact:${id}`));
+	});
+
+	/** The Stage route of one runner. */
+	function stageHref(artifact: RunningArtifact, runner: ArtifactRunner) {
+		return resolve('/(desktop)/apps/devharbour/artifacts/run/[id]/[kind]/[ref]', {
+			id: artifact.id,
+			kind: runner.kind,
+			ref: runner.ref
+		});
+	}
+
+	/** The authenticated frame of one runner. It is also the new-tab destination. */
+	function runnerFrameHref(id: string, query: string, reload = 0) {
+		return `${resolve('/api/artifacts/[id]/frame', { id })}?${query}${reload ? `&reload=${reload}` : ''}`;
+	}
+
+	/** The Artifacts view of one runner, with Brimi and the Inspector. */
+	function workshopHref(artifact: RunningArtifact, runner: ArtifactRunner) {
+		return `${artifactsHref}?${runnerWorkshopQuery(artifact.id, runner)}`;
+	}
+
+	/** Ctrl/Cmd-click and middle-click open the runner in a new tab. */
+	function runnerNewTab(event: MouseEvent, artifact: RunningArtifact, runner: ArtifactRunner) {
+		if (!requestsNewTab(event)) return;
+		event.preventDefault();
+		window.open(
+			runnerFrameHref(artifact.id, runnerFrameQuery(runner)),
+			'_blank',
+			'noopener,noreferrer'
+		);
+	}
+
+	/** Load the frame on the Stage again. */
+	function reloadStage() {
+		const frame = stageFrames.find((item) => item.key === stageKey);
+		if (frame) frame.reload++;
+	}
+
+	/** The message of a failed Artifacts action, or the fallback. */
+	function actionMessage(
+		result: { type: string; data?: Record<string, unknown> },
+		fallback: string
+	) {
+		return typeof result.data?.message === 'string' ? result.data.message : fallback;
+	}
+
+	/** Select another running version in Artifacts, then follow the redirect to its view. */
+	const openingWorkshop: Parameters<typeof enhance>[1] =
+		() =>
+		async ({ result, update }) => {
+			if (result.type === 'failure' || result.type === 'error')
+				window.alert(actionMessage(result, 'Could not open the version in Artifacts.'));
+			else await update({ reset: false });
+		};
+
+	/** Stop the runner on the Stage. Then show another runner of the artifact, or Home. */
+	const stoppingRunner: Parameters<typeof enhance>[1] = () => {
+		const id = stageArtifact?.id;
+		return async ({ result }) => {
+			if (result.type === 'failure' || result.type === 'error') {
+				window.alert(actionMessage(result, 'Could not stop the runner.'));
+				return;
+			}
+			await refreshRunningArtifacts();
+			if (!stageRoute || page.params.id !== id || stageRunner) return;
+			const artifact = runningArtifacts.find((entry) => entry.id === id);
+			await goto(artifact ? stageHref(artifact, artifact.runners[0]) : resolve('/'), {
+				noScroll: true
+			});
+		};
+	};
+
 	const THEME_KEY = 'devcontainer-dashboard-theme';
 
 	$effect(() => {
@@ -576,6 +751,7 @@
 				refreshContainers(),
 				refreshTerminalSessions(),
 				refreshNetworks(),
+				refreshRunningArtifacts(),
 				brainAccess.refresh(),
 				editors.refresh(),
 				vscodeDev.refresh()
@@ -591,6 +767,7 @@
 			workspaceReads.cancel();
 			terminalReads.cancel();
 			networkReads.cancel();
+			artifactReads.cancel();
 			brainAccess.dispose();
 		};
 	});
@@ -979,6 +1156,98 @@
 	}
 </script>
 
+<!-- The action that opens a runner in the Artifacts app. Another running version is selected first. -->
+{#snippet workshopAction(artifact: RunningArtifact, runner: ArtifactRunner, header: boolean)}
+	{@const label = `Open ${artifact.name} ${runner.label} in Artifacts`}
+	{#if runner.kind === 'version' && !runner.viewed && runner.tag}
+		<form
+			method="POST"
+			action={`${artifactsHref}?/selectVersion&app=${artifact.id}`}
+			use:enhance={openingWorkshop}
+			class="contents"
+		>
+			<input type="hidden" name="id" value={artifact.id} /><input
+				type="hidden"
+				name="tag"
+				value={runner.tag}
+			/><input type="hidden" name="from" value="switcher" />
+			<button
+				class:dock-action={header}
+				class:dock-runner-action={!header}
+				aria-label={label}
+				title="Open in Artifacts, with Brimi and the Inspector"
+				><Hammer size={header ? 15 : 14} />{#if header}<span class="hidden xl:inline"
+						>Open in Artifacts</span
+					>{/if}</button
+			>
+		</form>
+	{:else}
+		<!-- eslint-disable svelte/no-navigation-without-resolve -- A resolved Artifacts route with its query. --><a
+			href={workshopHref(artifact, runner)}
+			class:dock-action={header}
+			class:dock-runner-action={!header}
+			aria-label={label}
+			title="Open in Artifacts, with Brimi and the Inspector"
+			><Hammer size={header ? 15 : 14} />{#if header}<span class="hidden xl:inline"
+					>Open in Artifacts</span
+				>{/if}</a
+		><!-- eslint-enable svelte/no-navigation-without-resolve -->
+	{/if}
+{/snippet}
+
+<!-- One runner in the dock. `lead` is the row of an artifact that shows one runner. -->
+{#snippet runnerRow(artifact: RunningArtifact, runner: ArtifactRunner, lead: boolean)}
+	<div class="dock-runner relative">
+		<a
+			href={stageHref(artifact, runner)}
+			class="dock-control"
+			class:dock-app={!lead && dockExpanded}
+			aria-current={stageKey === runnerKey(artifact.id, runner) ? 'page' : undefined}
+			aria-label={`${artifact.name}: ${runner.label}`}
+			title={`${artifact.name} · ${runner.kind === 'version' ? 'Version' : 'Branch'} ${runner.label}`}
+			data-sveltekit-noscroll
+			onclick={(event) => runnerNewTab(event, artifact, runner)}
+			onauxclick={(event) => runnerNewTab(event, artifact, runner)}
+		>
+			{#if lead}
+				<span class="relative shrink-0" data-artifact-icon>
+					<AppWindow size={17} class="text-[#5e81ac] dark:text-[#88c0d0]" />
+					<span
+						aria-hidden="true"
+						class="absolute -right-0.5 -bottom-0.5 size-2 rounded-full bg-[#a3be8c] ring-2 ring-[#e5e9f0] dark:ring-[#292f3b]"
+					></span>
+				</span>
+				{#if dockExpanded}<span class="min-w-0 flex-1 truncate font-semibold">{artifact.name}</span
+					><span class="dock-app-port flex max-w-[45%] min-w-0 items-center gap-1"
+						>{#if runner.kind === 'version'}<Tag size={11} class="shrink-0" />{:else}<GitBranch
+								size={11}
+								class="shrink-0"
+							/>{/if}<span class="truncate">{runner.label}</span></span
+					>{/if}
+			{:else}
+				{#if runner.kind === 'version'}<Tag size={15} />{:else}<GitBranch
+						size={15}
+						class="text-[#b0862f] dark:text-[#ebcb8b]"
+					/>{/if}
+				<span class="min-w-0 flex-1 truncate">{runner.label}</span>
+			{/if}
+		</a>
+		{#if dockExpanded}
+			<span class="dock-runner-actions">
+				{@render workshopAction(artifact, runner, false)}
+				<!-- eslint-disable svelte/no-navigation-without-resolve -- A resolved frame route with its query. --><a
+					href={runnerFrameHref(artifact.id, runnerFrameQuery(runner))}
+					target="_blank"
+					rel="noopener noreferrer"
+					class="dock-runner-action"
+					aria-label={`Open ${artifact.name} ${runner.label} in new tab`}
+					title="Open in new tab"><ExternalLink size={14} /></a
+				><!-- eslint-enable svelte/no-navigation-without-resolve -->
+			</span>
+		{/if}
+	</div>
+{/snippet}
+
 <svelte:window onkeydown={restoreWithEscape} />
 
 <div class={dark ? 'dark' : ''}>
@@ -1067,6 +1336,63 @@
 					><ListChecks size={19} />{#if dockExpanded}<span>Activity</span>{/if}</a
 				>
 				<div class="min-h-0 flex-1 overflow-auto" data-dock-groups>
+					{#each runningArtifacts as artifact, index (artifact.id)}
+						{@const key = `artifact:${artifact.id}`}
+						{#if dockExpanded && index === 0}<p class="dock-section-label">
+								Running artifacts
+							</p>{/if}
+						<section
+							aria-label={artifact.name}
+							data-running-artifact={artifact.id}
+							class="dock-group relative space-y-1 border-t border-[#d8dee9] py-2 dark:border-[#434c5e]"
+						>
+							{#if artifact.runners.length === 1 || !dockExpanded}
+								<!-- The collapsed dock shows the runner on the Stage, or the first runner. -->
+								{@render runnerRow(
+									artifact,
+									(stageArtifact?.id === artifact.id ? stageRunner : undefined) ??
+										artifact.runners[0],
+									true
+								)}
+							{:else}
+								<button
+									type="button"
+									class="dock-control"
+									aria-expanded={expandedGroups.has(key)}
+									aria-label={`Runners of ${artifact.name}`}
+									title={`${artifact.name} · ${artifact.runners.length} runners`}
+									onclick={() => toggleGroup(key)}
+								>
+									<ChevronRight
+										size={15}
+										class="shrink-0 opacity-60 transition-transform {expandedGroups.has(key)
+											? 'rotate-90'
+											: ''}"
+									/>
+									<span class="relative shrink-0" data-artifact-icon>
+										<AppWindow size={17} class="text-[#5e81ac] dark:text-[#88c0d0]" />
+										<span
+											aria-hidden="true"
+											class="absolute -right-0.5 -bottom-0.5 size-2 rounded-full bg-[#a3be8c] ring-2 ring-[#e5e9f0] dark:ring-[#292f3b]"
+										></span>
+									</span>
+									<span class="min-w-0 flex-1 truncate text-left font-semibold"
+										>{artifact.name}</span
+									>
+									<span
+										class="rounded-full bg-[#a3be8c]/25 px-1.5 text-xs tabular-nums"
+										aria-label={`${artifact.runners.length} runners`}
+										>{artifact.runners.length}</span
+									>
+								</button>
+								{#if expandedGroups.has(key)}
+									{#each artifact.runners as runner (runner.kind + runner.ref)}
+										{@render runnerRow(artifact, runner, false)}
+									{/each}
+								{/if}
+							{/if}
+						</section>
+					{/each}
 					{#each dockGroups as [key, group] (key)}
 						{#if dockExpanded && key === firstDevcontainerKey}<p class="dock-section-label">
 								Devcontainers
@@ -1265,6 +1591,33 @@
 								{selectedContainer?.projectName ?? 'Unavailable'} · {selected.port}
 							</p>
 						</div>
+					{:else if stageRoute}
+						<AppWindow size={19} class="shrink-0 text-[#5e81ac] dark:text-[#88c0d0]" />
+						<div class="min-w-0">
+							<h1 class="truncate font-semibold">{stageArtifact?.name ?? 'Artifact'}</h1>
+							<p class="truncate text-xs opacity-70">
+								{#if stageRunner}{stageRunner.kind === 'version' ? 'Version' : 'Branch'} · {stageRunner.label}{:else}Not
+									running{/if}
+							</p>
+						</div>
+						{#if stageArtifact && stageArtifact.runners.length > 1}
+							<nav
+								aria-label="Running versions and branches"
+								class="ml-2 hidden min-w-0 items-center gap-0.5 overflow-x-auto rounded-lg bg-[#eceff4] p-0.5 lg:flex dark:bg-[#2e3440]"
+							>
+								{#each stageArtifact.runners as runner (runner.kind + runner.ref)}
+									<a
+										href={stageHref(stageArtifact, runner)}
+										data-sveltekit-noscroll
+										class="stage-tab"
+										aria-current={stageRunner === runner ? 'page' : undefined}
+										>{#if runner.kind === 'version'}<Tag size={12} />{:else}<GitBranch
+												size={12}
+											/>{/if}{runner.label}</a
+									>
+								{/each}
+							</nav>
+						{/if}
 					{:else if editorRoute}
 						{#if workspaceEditorRoute}<Files size={19} />{:else}<Code size={19} />{/if}
 						<div class="min-w-0">
@@ -1393,6 +1746,48 @@
 							onclick={() => void stopEditorSession(editorSession)}
 							><Square size={14} /><span class="hidden xl:inline">Stop editor</span></button
 						>
+					{/if}
+					{#if stageRoute && stageArtifact && stageRunner}
+						{@const version = stageRunner.kind === 'version'}
+						{@render workshopAction(stageArtifact, stageRunner, true)}
+						<button
+							type="button"
+							class="dock-action"
+							aria-label="Reload artifact"
+							title="Reload"
+							onclick={reloadStage}><RotateCw size={16} /></button
+						>
+						<!-- eslint-disable svelte/no-navigation-without-resolve -- A resolved frame route with its query. --><a
+							class="dock-action"
+							aria-label="Open in new tab"
+							title="Open in new tab"
+							href={runnerFrameHref(stageArtifact.id, runnerFrameQuery(stageRunner))}
+							target="_blank"
+							rel="noopener noreferrer"
+							><ExternalLink size={15} /><span class="hidden xl:inline">Open in new tab</span></a
+						><!-- eslint-enable svelte/no-navigation-without-resolve -->
+						<form
+							method="POST"
+							action={`${artifactsHref}?/${version ? 'stopVersion' : 'pause'}`}
+							use:enhance={stoppingRunner}
+							class="contents"
+						>
+							<input type="hidden" name="id" value={stageArtifact.id} /><input
+								type="hidden"
+								name={version ? 'commit' : 'branch'}
+								value={stageRunner.ref}
+							/>
+							<button
+								class="dock-action text-[#bf616a]"
+								aria-label={version ? 'Stop version' : 'Pause branch'}
+								title={version
+									? 'Stop the runner of this version. The other runners keep running.'
+									: 'Pause the runner of this branch. The branch keeps its files.'}
+								><Square size={14} /><span class="hidden xl:inline"
+									>{version ? 'Stop' : 'Pause'}</span
+								></button
+							>
+						</form>
 					{/if}
 					{#if appRoute && selected && selectedContainer}
 						<button
@@ -1680,6 +2075,30 @@
 											: 'invisible'}"
 									></iframe>
 								{/each}
+								<!-- One frame per opened runner. A new frame is last, so no frame moves. -->
+								{#each stageFrames as frame (frame.key)}
+									{@const visible = stageRoute && stageKey === frame.key}
+									<iframe
+										src={runnerFrameHref(frame.id, frame.query, frame.reload)}
+										title={visible ? frame.title : 'Background artifact'}
+										data-stage-frame={frame.key}
+										allow="fullscreen; clipboard-read; clipboard-write"
+										referrerpolicy="no-referrer"
+										inert={!visible}
+										class="absolute inset-0 size-full border-0 bg-white {visible
+											? 'pointer-events-auto'
+											: 'invisible'}"
+									></iframe>
+								{/each}
+								{#if stageRoute && !stageRunner}
+									<div class="pointer-events-auto absolute inset-0 grid place-items-center p-6">
+										<div class="max-w-md space-y-3 text-center" role="status">
+											{#if !runningArtifactsLoaded}<p>Opening artifact…</p>
+											{:else}<p>This version or branch is not running.</p>
+												<a class="underline" href={artifactsHref}>Start it in Artifacts</a>{/if}
+										</div>
+									</div>
+								{/if}
 								<div
 									class="absolute inset-0 {localTerminalRoute
 										? 'pointer-events-auto'
@@ -1939,6 +2358,66 @@
 		font-size: 0.6875rem;
 		font-variant-numeric: tabular-nums;
 		opacity: 0.55;
+	}
+	/* A runner row of a running artifact: its actions show on hover and on keyboard focus. */
+	.dock-runner-actions {
+		position: absolute;
+		top: 50%;
+		right: 0.3rem;
+		z-index: 1;
+		display: flex;
+		gap: 0.1rem;
+		border-radius: 0.45rem;
+		background: #e5e9f0;
+		opacity: 0;
+		transform: translateY(-50%);
+		transition: opacity 120ms ease;
+	}
+	:global(.dark) .dock-runner-actions {
+		background: #292f3b;
+	}
+	.dock-runner:hover .dock-runner-actions,
+	.dock-runner-actions:focus-within {
+		opacity: 1;
+	}
+	.dock-runner-action {
+		display: grid;
+		place-items: center;
+		width: 1.6rem;
+		height: 1.6rem;
+		border-radius: 0.4rem;
+		opacity: 0.8;
+		transition:
+			background-color 120ms ease,
+			opacity 120ms ease,
+			transform 120ms ease;
+	}
+	.dock-runner-action:hover {
+		opacity: 1;
+		background: #88c0d02e;
+	}
+	.dock-runner-action:active {
+		transform: scale(0.92);
+	}
+	/* The running versions and branches of the artifact on the Stage. */
+	.stage-tab {
+		display: inline-flex;
+		flex-shrink: 0;
+		align-items: center;
+		gap: 0.3rem;
+		border-radius: 0.4rem;
+		padding: 0.2rem 0.5rem;
+		font-size: 0.75rem;
+		opacity: 0.75;
+	}
+	.stage-tab:hover {
+		opacity: 1;
+	}
+	.stage-tab[aria-current='page'] {
+		background: #88c0d02e;
+		box-shadow: inset 0 0 0 1px #88c0d059;
+		font-weight: 600;
+		opacity: 1;
 	}
 	.dock-resize {
 		position: absolute;
