@@ -6,6 +6,7 @@
 	 */
 	import { page } from '$app/state';
 	import { provideBrainAccess } from '$lib/brainAccess.svelte';
+	import { KEYBOARD_THRESHOLD_PX } from '$lib/keyboardInset';
 	import { trackVisualViewport, visualViewportState } from '$lib/visualViewport.svelte';
 	import { provideMobileDashboard, type MobileInitialData } from '$lib/mobile/dashboard.svelte';
 	import SettingsBanner from '$lib/settings/SettingsBanner.svelte';
@@ -73,10 +74,29 @@
 		FULL_SCREEN.some((prefix) => (page.route.id ?? '').startsWith(prefix)) ||
 			(brimi && Boolean(dashboard.ui.brimiSession))
 	);
-	// A browser can pan the visible viewport and hide very little *below* it, even
-	// while the keyboard takes up substantial space. Use height loss for Brimi.
-	const brimiKeyboard = $derived(brimi && visualViewportState.viewportReduced);
+
+	let composerFocusHeight = $state(0);
+	// Some browsers reduce both heights. Compare with the pre-keyboard height as well
+	// so Brimi does not reserve home-indicator or tab space over a visible keyboard.
+	const viewportShrankOnFocus = $derived(
+		composerFocusHeight - visualViewportState.height > KEYBOARD_THRESHOLD_PX
+	);
+	const brimiKeyboard = $derived(
+		brimi && (visualViewportState.viewportReduced || viewportShrankOnFocus)
+	);
+
+	/** Capture the viewport before the keyboard opens. Focus alone is not a keyboard. */
+	function trackComposerFocus(event: FocusEvent) {
+		if (
+			!(event.target instanceof HTMLTextAreaElement) ||
+			!event.target.closest('.brimi-frame [data-brimi-composer]')
+		)
+			return;
+		composerFocusHeight = event.type === 'focusin' ? visualViewportState.height : 0;
+	}
 </script>
+
+<svelte:window onfocusin={trackComposerFocus} onfocusout={trackComposerFocus} />
 
 <svelte:head>
 	<title>DevHarbour</title>
