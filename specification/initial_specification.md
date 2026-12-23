@@ -23,6 +23,12 @@ service from the dashboard.
   rather than trusting the display alone.
 - The desktop and mobile interfaces provide access to the same managed
   environments. They can present the available actions differently.
+- In mobile Brimi, the message field and Send or Stop control must stay above
+  the on-screen keyboard in both new and existing chats. The keyboard hides
+  bottom navigation and the activity strip. Brimi must not scroll the page when
+  the keyboard opens or pans the viewport. Content above the composer can scroll
+  without moving the composer. Resizing the chat must keep the latest
+  message in view only if the operator was already at the end of the chat.
 - Managed deployments support a host CLI and browser Settings. Saving settings
   does not recreate the running instance. Applying a change requires a separate
   reviewed operation.
