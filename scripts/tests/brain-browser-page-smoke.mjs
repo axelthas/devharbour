@@ -49,6 +49,7 @@ async function main() {
 		startPath: '/',
 		cookie: { name: 'devharbour_session', value: 'fixture' },
 		revokeAuth: () => {},
+		viewport: { width: 2560, height: 1440 },
 		env: { ORIGIN: `http://127.0.0.1:${stage.port}` }
 	});
 	browser.bindBrowserSession(session, GRANT);
@@ -56,6 +57,7 @@ async function main() {
 	try {
 		await sleep(1000);
 		const first = await page.readBrowserPage(GRANT);
+		assert.deepEqual(first.viewport, { width: 2560, height: 1440 });
 		const text = page.formatPageRead(first);
 		assert.match(text, /button "Maximize"/);
 		assert.match(text, /Frame http:\/\/board\.localhost:\d+\/ at /);

@@ -262,3 +262,16 @@ test('page tools need a browser target, and act_in_browser needs input', async (
 	assert.equal(bad.isError, true);
 	assert.match(bad.content[0].text, /ref such as e4/);
 });
+
+test('a browser grant accepts only the offered screen sizes', async () => {
+	const types = await import('../../src/lib/brainTypes.ts');
+	assert.deepEqual(types.BRAIN_BROWSER_DEFAULT_SIZE, { width: 1920, height: 1080 });
+	assert.equal(types.brainBrowserSize({ width: 2560, height: 1440 }), types.BRAIN_BROWSER_SIZES[2]);
+	for (const value of [
+		{ width: 1000, height: 700 },
+		{ width: '1920', height: 1080 },
+		null,
+		'large'
+	])
+		assert.equal(types.brainBrowserSize(value), undefined);
+});
