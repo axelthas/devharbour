@@ -12,6 +12,14 @@
  */
 import { BRAIN_GRANT_MINUTES, type BrainGrantMinutes } from '../../brainTypes.js';
 import { browserLocation, captureBrowser, navigateBrowser, openBrowserFrames } from './browser.js';
+import {
+	actInBrowser,
+	formatPageRead,
+	parsePageActions,
+	readBrowserPage,
+	SETTLE_DEFAULT_MS,
+	SETTLE_MAX_MS
+} from './browserPage.js';
 import { publicRecordingOrigin, RECORDING_LIMITS, recordingScope } from './recordings.js';
 import type { BrainExecution, BrainGrant } from './state.js';
 import { GOAL_LIMIT, brainDocker, brainState, recordAudit } from './state.js';
@@ -249,6 +257,74 @@ export const BRAIN_TOOLS: ToolDefinition[] = [
 				}
 			},
 			required: ['target_id', 'path'],
+			additionalProperties: false
+		},
+		annotations: { readOnlyHint: false, destructiveHint: true, openWorldHint: false }
+	},
+	{
+		name: 'read_browser_page',
+		title: 'Read the controls of a granted browser page',
+		description:
+			'List the visible buttons, links, fields, tabs and headings of a granted DevHarbour browser page, including app frames, as text with refs such as e4 and their viewport positions. Requires a browser target from list_targets with screenshot_allowed true. Read before act_in_browser; refs expire at the next read. Use capture_screenshot only for visual questions that this list cannot answer.',
+		inputSchema: {
+			type: 'object',
+			properties: { target_id: id },
+			required: ['target_id'],
+			additionalProperties: false
+		},
+		annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: false }
+	},
+	{
+		name: 'act_in_browser',
+		title: 'Act on controls of a granted browser page',
+		description:
+			'Click, point at, fill, select, press keys or scroll on refs from the latest read_browser_page. A drawn pointer glides to each element before it acts, so the live view and display recordings show every step, and each action enters the timed action log of a recording. Requires input_allowed true. The browser is signed in as the operator: act only as the user asked. Returns what was done and a fresh page read with new refs.',
+		inputSchema: {
+			type: 'object',
+			properties: {
+				target_id: id,
+				actions: {
+					type: 'array',
+					minItems: 1,
+					maxItems: 10,
+					description:
+						'Up to 10 actions in order. fill replaces the field text and types it visibly; press takes one character or a key name such as enter, escape, tab, page_down; wait actions total at most 5000 ms.',
+					items: {
+						type: 'object',
+						properties: {
+							type: {
+								type: 'string',
+								enum: ['click', 'hover', 'fill', 'select', 'press', 'scroll', 'wait']
+							},
+							ref: { type: 'string', pattern: '^e[1-9][0-9]{0,3}$' },
+							button: { type: 'string', enum: ['left', 'middle', 'right'], default: 'left' },
+							count: { type: 'integer', enum: [1, 2], default: 1 },
+							text: { type: 'string', maxLength: 500 },
+							value: {
+								type: 'string',
+								maxLength: 200,
+								description: 'select option value or label'
+							},
+							key: { type: 'string', minLength: 1, maxLength: 20 },
+							modifiers: {
+								type: 'array',
+								items: { type: 'string', enum: ['ctrl', 'shift', 'alt', 'super'] }
+							},
+							direction: {
+								type: 'string',
+								enum: ['up', 'down', 'left', 'right'],
+								default: 'down'
+							},
+							amount: { type: 'integer', minimum: 1, maximum: 20, default: 3 },
+							ms: { type: 'integer', minimum: 0, maximum: 2000 }
+						},
+						required: ['type'],
+						additionalProperties: false
+					}
+				},
+				settle_ms: { type: 'integer', minimum: 0, maximum: 3000, default: 600 }
+			},
+			required: ['target_id', 'actions'],
 			additionalProperties: false
 		},
 		annotations: { readOnlyHint: false, destructiveHint: true, openWorldHint: false }
@@ -908,6 +984,53 @@ async function navigationTool(
 	return success({ target_id: grant.id, ...page, ...grantExpiry(grant.id) });
 }
 
+/** Read the controls of a browser page, or act on them and read it again. */
+async function pageTool(
+	act: boolean,
+	input: unknown,
+	describe: (target: string | undefined, detail: string) => void,
+	links: AuditLinks
+): Promise<ToolResult> {
+	const name = act ? 'act_in_browser' : 'read_browser_page';
+	const args = argumentsOf(input, act ? ['target_id', 'actions', 'settle_ms'] : ['target_id']);
+	const targetId = text(args, 'target_id', true, 64);
+	const actions = act ? parsePageActions(args.actions) : [];
+	const settleMs = args.settle_ms ?? SETTLE_DEFAULT_MS;
+	if (
+		!Number.isInteger(settleMs) ||
+		(settleMs as number) < 0 ||
+		(settleMs as number) > SETTLE_MAX_MS
+	)
+		throw new ToolInputError(`settle_ms must be an integer from 0 to ${SETTLE_MAX_MS}`);
+	const grant = await liveGrant(targetId);
+	links.grantId = grant.id;
+	describe(
+		grant.containerName,
+		act ? `Act in page: ${actions.map((a) => a.type).join(', ')}` : 'Read page'
+	);
+	if (grant.kind !== 'browser')
+		throw new ToolInputError(`${name} needs a browser target from list_targets.`);
+	if (!grant.allowScreenshot)
+		throw new BrainAccessError('The operator did not allow screenshots for this grant.', 403);
+	if (!act)
+		return { content: [{ type: 'text', text: formatPageRead(await readBrowserPage(grant.id)) }] };
+	if (!grant.allowInput)
+		throw new BrainAccessError('The operator did not allow input for this browser grant.', 403);
+	const result = await actInBrowser(grant.id, actions, {
+		settleMs: settleMs as number,
+		authorize: async () => {
+			const current = await liveGrant(targetId);
+			if (current !== grant || !current.allowInput || !screenshotGrantIsCurrent(current))
+				throw new BrainAccessError('Browser input access ended.', 410);
+		}
+	});
+	return {
+		content: [
+			{ type: 'text', text: `Done: ${result.done.join('; ')}.\n\n${formatPageRead(result.read)}` }
+		]
+	};
+}
+
 async function runTool(
 	name: string,
 	input: unknown,
@@ -919,6 +1042,8 @@ async function runTool(
 	if (['start_display_recording', 'get_display_recording', 'stop_display_recording'].includes(name))
 		return recordingTool(name, input, describe, links);
 	if (name === 'navigate_browser') return navigationTool(input, describe, links);
+	if (name === 'read_browser_page' || name === 'act_in_browser')
+		return pageTool(name === 'act_in_browser', input, describe, links);
 	if (name === 'list_targets') {
 		argumentsOf(input, []);
 		pruneExpiredGrants();
