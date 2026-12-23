@@ -159,3 +159,106 @@ test('a closed browser page ends the grant', async () => {
 	await new Promise((resolve) => setImmediate(resolve));
 	assert.equal(ended.auth, 1);
 });
+
+test('page actions accept refs and named keys and name the field to fix', () => {
+	const { parsePageActions } = brain.browserPage;
+	assert.deepEqual(
+		parsePageActions([
+			{ type: 'click', ref: 'e4' },
+			{ type: 'fill', ref: 'e7', text: 'LHR' },
+			{ type: 'press', key: 'enter', modifiers: ['ctrl', 'ctrl'] },
+			{ type: 'scroll' },
+			{ type: 'wait', ms: 500 }
+		]),
+		[
+			{ type: 'click', ref: 'e4', button: 'left', count: 1 },
+			{ type: 'fill', ref: 'e7', text: 'LHR' },
+			{ type: 'press', key: 'enter', modifiers: ['ctrl'] },
+			{ type: 'scroll', ref: undefined, direction: 'down', amount: 3 },
+			{ type: 'wait', ms: 500 }
+		]
+	);
+	for (const [actions, message] of [
+		[[], /1 to 10 actions/],
+		[[{ type: 'click', ref: '#maximize' }], /actions\[0\]\.ref/],
+		[[{ type: 'click', ref: 'e1', x: 4 }], /does not take x/],
+		[[{ type: 'press', key: 'hyper' }], /actions\[0\]\.key/],
+		[[{ type: 'fill', ref: 'e1', text: 'x'.repeat(501) }], /at most 500/],
+		[
+			[
+				{ type: 'wait', ms: 2000 },
+				{ type: 'wait', ms: 2000 },
+				{ type: 'wait', ms: 2000 }
+			],
+			/total/
+		],
+		[[{ type: 'drag', ref: 'e1' }], /type must be/]
+	])
+		assert.throws(() => parsePageActions(actions), message);
+});
+
+test('a page read lists refs by frame with states and positions', () => {
+	const text = brain.browserPage.formatPageRead({
+		title: 'DevHarbour',
+		location: '/apps/abc/8080',
+		viewport: { width: 1440, height: 900 },
+		pointer: { x: 10, y: 20 },
+		truncated: false,
+		frames: [
+			{ elements: [{ ref: 'e1', role: 'button', name: 'Maximize', states: [], x: 1203, y: 58 }] },
+			{
+				url: 'https://flight.example.ts.net/board',
+				box: { x: 64, y: 96, width: 1376, height: 804 },
+				elements: [
+					{ ref: 'e2', role: 'heading', level: 2, name: 'Departures', states: [], x: 300, y: 140 },
+					{
+						ref: 'e3',
+						role: 'textbox',
+						name: 'Search',
+						value: 'LHR',
+						states: ['covered'],
+						x: 500,
+						y: 180
+					}
+				]
+			}
+		]
+	});
+	assert.match(
+		text,
+		/^Page "DevHarbour" at \/apps\/abc\/8080 · viewport 1440 x 900 · pointer 10,20/
+	);
+	assert.match(text, /Top page:\n {2}e1 button "Maximize" at 1203,58/);
+	assert.match(text, /Frame https:\/\/flight\.example\.ts\.net\/board at 64,96 \(1376 x 804\):/);
+	assert.match(text, /e2 heading level 2 "Departures" at 300,140/);
+	assert.match(text, /e3 textbox "Search" value "LHR" \[covered\] at 500,180/);
+});
+
+test('a browser recording window selects the timed actions inside it', () => {
+	const { grant, session } = browserGrant(true);
+	brain.browser.logBrowserAction(session, 'before');
+	session.actions[0].at = 1_000;
+	session.actions.push(
+		{ at: 5_400, text: 'click button "Maximize"' },
+		{ at: 9_000, text: 'after' }
+	);
+	assert.deepEqual(brain.browser.browserActionLog(grant.id, 2_000, 8_000), [
+		{ at_seconds: 3.4, action: 'click button "Maximize"' }
+	]);
+});
+
+test('page tools need a browser target, and act_in_browser needs input', async () => {
+	const { grant } = browserGrant(false);
+	const act = await brain.tools.callTool('act_in_browser', {
+		target_id: grant.id,
+		actions: [{ type: 'click', ref: 'e1' }]
+	});
+	assert.equal(act.isError, true);
+	assert.match(act.content[0].text, /did not allow input/);
+	const bad = await brain.tools.callTool('act_in_browser', {
+		target_id: grant.id,
+		actions: [{ type: 'click', ref: 'nope' }]
+	});
+	assert.equal(bad.isError, true);
+	assert.match(bad.content[0].text, /ref such as e4/);
+});

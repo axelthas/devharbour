@@ -18,6 +18,8 @@ const BRAIN_MODULES = [
 	'shells',
 	'viewers',
 	'browser',
+	'browserScripts',
+	'browserPage',
 	'access',
 	'screenshotFiles',
 	'recordings',

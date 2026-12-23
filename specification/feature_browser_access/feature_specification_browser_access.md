@@ -62,11 +62,32 @@ recordings and removes its files. Dashboard shutdown closes every browser.
   Viewport pixels (1440 x 900) are display pixels.
 - `navigate_browser` opens a dashboard path. It requires input permission.
 - `open_shell` and `execute` refuse a browser target.
+- `read_browser_page` lists the visible buttons, links, fields, tabs and headings of the page and
+  of every visible frame, including cross-origin app frames, with refs such as `e4`, states and
+  viewport positions. It requires screenshot permission. Refs belong to the latest read.
+- `act_in_browser` clicks, points at, fills, selects, presses keys or scrolls on refs. It
+  requires input permission. The drawn pointer glides to each element before it acts, and a
+  click shows a pulse. The result lists what was done and a fresh page read.
+
+## Walkthroughs
+
+- The drawn pointer lives in the top document, ignores input and appears in screenshots, the
+  live view and recordings. Coordinate input from `interact_display` does not move it.
+- Each action from `act_in_browser`, `interact_display` and `navigate_browser` enters a timed
+  log of the session. `get_display_recording` and `stop_display_recording` of a browser
+  recording return `actions`: what Brain did, in seconds from the first frame, for narration.
+- The Brain pane shows a live view of the browser at about four frames per second
+  (`GET /api/brain/browser/live`, MJPEG for the signed-in operator), a link to open it larger
+  and **Stop**, which revokes the grant.
+- The request hook refuses every `/api/brain/` request from the dashboard session of a Brain
+  browser, so the browser cannot grant itself access, approve its own requests or watch itself.
 
 ## Limitations
 
 - The browser does not see DevHarbour services on origins outside the allowed set.
 - One browser grant at a time, with one page.
+- The page read sees open shadow DOM only through its host and does not list canvas content;
+  use `capture_screenshot` for visual questions.
 
 ## Verification
 
@@ -76,3 +97,6 @@ recordings and removes its files. Dashboard shutdown closes every browser.
 - `scripts/tests/brain-browser-smoke.mjs` runs in a disposable built dashboard with a fixture
   password and MCP token. It grants a browser, captures, navigates, scrolls, records an MP4,
   checks the browser host identity, revokes the grant and checks that the host stopped.
+- `scripts/tests/brain-browser-page-smoke.mjs` runs real Chromium in the built runtime image against
+  a fixture stage page with a cross-origin app frame: page read, Maximize click, fill and click
+  inside the frame, drawn pointer, live JPEG and action log.

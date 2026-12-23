@@ -1,4 +1,5 @@
 import { AUTH_COOKIE_NAME, assertAuthConfigured, isSessionValid } from '$lib/server/auth';
+import { browserAuthTokens } from '$lib/server/brain/browser';
 import { sameOrigin } from '$lib/server/requestPolicy';
 import type { Handle } from '@sveltejs/kit';
 import { MARKETPLACE_OAUTH_CALLBACK_PATH } from '$lib/artifactMarketplace';
@@ -45,8 +46,17 @@ export const handle: Handle = async ({ event, resolve }) => {
 	}
 	if (PUBLIC_PATHS.has(event.url.pathname) || event.url.pathname.startsWith('/_app/'))
 		return protectDocument(await resolve(event), event.route.id);
-	if (isSessionValid(event.cookies.get(AUTH_COOKIE_NAME)))
-		return protectDocument(await resolve(event), event.route.id);
+	const session = event.cookies.get(AUTH_COOKIE_NAME);
+	// A Brain browser acts as the operator but must not change Brain access or watch itself.
+	if (session && browserAuthTokens.has(session) && event.url.pathname.startsWith('/api/brain/'))
+		return new Response(
+			JSON.stringify({ message: 'The Brain browser cannot manage Brain access.' }),
+			{
+				status: 403,
+				headers: { 'Content-Type': 'application/json' }
+			}
+		);
+	if (isSessionValid(session)) return protectDocument(await resolve(event), event.route.id);
 	if (event.url.pathname.startsWith('/api/'))
 		return new Response(JSON.stringify({ message: 'Authentication required' }), {
 			status: 401,

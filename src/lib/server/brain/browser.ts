@@ -14,7 +14,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
 import { setTimeout as sleep } from 'node:timers/promises';
-import type { Browser, BrowserContext, Page } from 'playwright';
+import type { Browser, BrowserContext, ElementHandle, Page } from 'playwright';
 import type { ScreenshotQuality } from '../../screenshotQuality.js';
 import {
 	checkBounds,
@@ -22,7 +22,8 @@ import {
 	type Crop,
 	type DisplayAction,
 	type Modifier,
-	type PointerButton
+	type PointerButton,
+	summarizeActions
 } from '../displayInput.js';
 import {
 	encodeFrame,
@@ -88,6 +89,12 @@ export interface BrowserSession {
 	closed: boolean;
 	/** Serializes input and navigation. Captures and recording frames do not wait. */
 	queue: Promise<unknown>;
+	/** Elements of the latest page read, by ref such as `e4`, with their labels */
+	refs?: Map<string, { handle: ElementHandle; label: string }>;
+	/** Last pointer position in viewport pixels, for gliding and the drawn pointer */
+	pointer?: { x: number; y: number };
+	/** What Brain did in this browser, for the timed log of a recording */
+	actions?: { at: number; text: string }[];
 }
 
 export interface BrowserSessionOptions {
@@ -108,8 +115,19 @@ export interface BrowserCaptureOptions {
 const shared = globalThis as typeof globalThis & {
 	__devharbourBrowserSessions?: Map<string, BrowserSession>;
 };
+const sharedTokens = globalThis as typeof globalThis & {
+	__devharbourBrowserTokens?: Set<string>;
+};
+/**
+ * Dashboard session tokens that belong to Brain browsers. The request hook refuses Brain
+ * management with them, so a browser cannot grant itself more access.
+ */
+export const browserAuthTokens: Set<string> = (sharedTokens.__devharbourBrowserTokens ??=
+	new Set());
+
 /** Browser sessions by grant ID. */
-export const browserSessions = (shared.__devharbourBrowserSessions ??= new Map());
+export const browserSessions: Map<string, BrowserSession> = (shared.__devharbourBrowserSessions ??=
+	new Map());
 
 /** Dashboard origin that the browser opens: ORIGIN, or the loopback listener. */
 export function browserOrigin(env: NodeJS.ProcessEnv = process.env): URL {
@@ -394,7 +412,7 @@ export function browserLocation(grantId: string): string | undefined {
 }
 
 /** The live page of a grant, or a refusal that tells Brain to ask for a new grant. */
-function livePage(grantId: string): { session: BrowserSession; page: Page } {
+export function livePage(grantId: string): { session: BrowserSession; page: Page } {
 	const session = browserSessions.get(grantId);
 	if (!session?.page || !browserSessionAlive(grantId))
 		throw new ScreenshotError(
@@ -404,15 +422,38 @@ function livePage(grantId: string): { session: BrowserSession; page: Page } {
 	return { session, page: session.page };
 }
 
+const ACTION_LOG_LIMIT = 500;
+
+/** Record one action with its time; the oldest entries go first when the log is full. */
+export function logBrowserAction(session: BrowserSession, text: string): void {
+	const log = (session.actions ??= []);
+	log.push({ at: Date.now(), text: text.slice(0, 200) });
+	if (log.length > ACTION_LOG_LIMIT) log.splice(0, log.length - ACTION_LOG_LIMIT);
+}
+
+/** Actions of a grant between two times, as seconds from `from`, for a recording view. */
+export function browserActionLog(
+	grantId: string,
+	from: number,
+	to: number
+): { at_seconds: number; action: string }[] {
+	return (browserSessions.get(grantId)?.actions ?? [])
+		.filter((entry) => entry.at >= from && entry.at <= to)
+		.map((entry) => ({
+			at_seconds: Math.round((entry.at - from) / 100) / 10,
+			action: entry.text
+		}));
+}
+
 /** Run input or navigation after the previous input of the same session has finished. */
-function exclusive<T>(session: BrowserSession, work: () => Promise<T>): Promise<T> {
+export function exclusive<T>(session: BrowserSession, work: () => Promise<T>): Promise<T> {
 	const run = session.queue.then(work, work);
 	session.queue = run.catch(() => undefined);
 	return run;
 }
 
 /** Keep refusals and validation errors; report other browser failures without internals. */
-function browserFailure(cause: unknown, message: string): never {
+export function browserFailure(cause: unknown, message: string): never {
 	if (
 		cause instanceof ScreenshotError ||
 		cause instanceof DisplayInputError ||
@@ -538,6 +579,7 @@ export async function captureBrowser(
 		const frame = input
 			? await exclusive(session, async () => {
 					await input.authorize();
+					logBrowserAction(session, summarizeActions(input.actions));
 					return sendInput(page, input, options.crop);
 				})
 			: await readFrame(page, options.crop);
@@ -559,6 +601,7 @@ export async function navigateBrowser(
 	try {
 		return await exclusive(session, async () => {
 			await authorize();
+			logBrowserAction(session, `open ${url.pathname}${url.search}`);
 			const response = await page.goto(url.href, {
 				waitUntil: 'domcontentloaded',
 				timeout: NAVIGATION_MS

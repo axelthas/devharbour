@@ -11,6 +11,7 @@
 	import { errorMessage } from '$lib/requests';
 	import BrainActivity from './BrainActivity.svelte';
 	import BrainBrowserGrant from './BrainBrowserGrant.svelte';
+	import BrainBrowserWatch from './BrainBrowserWatch.svelte';
 
 	interface Props {
 		access: BrainAccess;
@@ -243,6 +244,7 @@
 					Follow app
 				</label>
 			{/if}
+			<BrainBrowserWatch {access} />
 			<BrainBrowserGrant {access} />
 			<BrainActivity {access} {onOpenTerminal} {onHoverGrant} />
 		{/if}
