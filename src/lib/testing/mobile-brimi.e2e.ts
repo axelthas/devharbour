@@ -72,9 +72,11 @@ async function setup(page: Page) {
 		}
 		Object.defineProperty(window, 'EventSource', { value: FakeEvents, configurable: true });
 	});
+	const baseURL = test.info().project.use.baseURL;
+	if (!baseURL) throw new Error('The Brimi tests require a baseURL.');
 	await page.request.post('/login', {
 		form: { password: 'playwright-test-password' },
-		headers: { Origin: 'http://127.0.0.1:4173', 'x-sveltekit-action': 'true' }
+		headers: { Origin: new URL(baseURL).origin, 'x-sveltekit-action': 'true' }
 	});
 	await page.route('**/api/containers', (route) => route.fulfill({ json: containers }));
 	await page.route('**/api/brain', (route) =>
@@ -209,20 +211,34 @@ for (const existing of [false, true]) {
 			await expect(nav).toBeVisible();
 			await expect(scroll.getByRole('heading', { name: 'What are we working on?' })).toBeVisible();
 		}
-		await input.tap();
-		await viewport(440, 76);
-		await expect(nav).toHaveCount(0);
-		await expect(input).toBeFocused();
-		await input.fill('First line\nSecond line\nThird line\nFourth line\nFifth line\nSixth line');
-		await expect.poll(() => input.evaluate((el) => getComputedStyle(el).fontSize)).toBe('16px');
 		const screen = page.getByTestId('mobile-brimi');
-		await expect.poll(async () => (await screen.boundingBox())?.y).toBe(76);
+		await expect(page.locator('body')).toHaveCSS('position', 'fixed');
+		const beforeFocus = await input.boundingBox();
+		await input.tap();
+		// Safari can focus and pan before dispatching the viewport resize.
+		await expect(nav).toBeHidden();
+		await expect(input).toBeFocused();
+		expect((await input.boundingBox())?.y).toBe(beforeFocus?.y);
+		// 852 - 440 - 340 = 72px below the viewport, less than the old keyboard threshold.
+		await viewport(440, 340);
+		await input.fill('First line\nSecond line\nThird line\nFourth line\nFifth line\nSixth line');
+		await expect(input).toHaveCSS('font-size', '16px');
+		await expect.poll(async () => (await screen.boundingBox())?.y).toBe(340);
 		for (const control of [input, send]) {
 			const box = await control.boundingBox();
 			expect(box).not.toBeNull();
-			expect(box!.y).toBeGreaterThanOrEqual(76);
-			expect(box!.y + box!.height).toBeLessThanOrEqual(516);
+			expect(box!.y).toBeGreaterThanOrEqual(340);
+			expect(box!.y + box!.height).toBeLessThanOrEqual(780);
+			expect(
+				await control.evaluate((element) => {
+					const { x, y, width, height } = element.getBoundingClientRect();
+					return element.contains(document.elementFromPoint(x + width / 2, y + height / 2));
+				})
+			).toBe(true);
 		}
+		const composer = await page.locator('[data-brimi-composer]').boundingBox();
+		expect(composer!.y + composer!.height).toBeCloseTo(772, 0);
+		await page.evaluate(() => window.scrollTo(0, 300));
 		expect(await page.evaluate(() => window.scrollY)).toBe(0);
 		if (existing) {
 			await expect.poll(bottomGap).toBeLessThanOrEqual(1);
@@ -230,12 +246,17 @@ for (const existing of [false, true]) {
 			await expect.poll(() => scroll.evaluate((element) => element.scrollTop)).toBe(240);
 		}
 		await input.blur();
+		// Keep the tabs hidden until the shrinking keyboard has cleared the viewport.
+		await expect(nav).toBeHidden();
 		await viewport(852);
 		await expect(input).toHaveValue(/^First line/);
 		if (existing) {
 			await expect.poll(() => scroll.evaluate((element) => element.scrollTop)).toBe(240);
 		} else {
 			await expect(nav).toBeVisible();
+			await nav.getByRole('link', { name: 'Containers' }).click();
+			await expect(page).toHaveURL(/\/mobile\/containers$/);
+			await expect(page.locator('body')).not.toHaveCSS('position', 'fixed');
 		}
 	});
 }
