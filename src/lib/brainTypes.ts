@@ -222,9 +222,20 @@ export interface BrainTerminalState {
 	exitCode?: number;
 }
 
+/** Reported work context. This metadata grants no access. */
+export interface BrainWorkContext {
+	id: string;
+	agent: string;
+	sessionName?: string;
+	goal: string;
+}
+
 /** One Brain call or operator decision. Details never contain stdin or output. */
 export interface BrainAuditEntry {
 	at: string;
+	callId?: string;
+	work?: BrainWorkContext;
+	result?: string;
 	tool: string;
 	target?: string;
 	detail: string;

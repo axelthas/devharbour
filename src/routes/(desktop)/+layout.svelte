@@ -100,12 +100,7 @@
 		RequestError as HttpError
 	} from '$lib/requests';
 	import { networkMemory } from '$lib/networkMemory.svelte';
-	import {
-		brainExecutionIdOf,
-		brainTabId,
-		isRunningStatus,
-		provideBrainAccess
-	} from '$lib/brainAccess.svelte';
+	import { brainExecutionIdOf, brainTabId, provideBrainAccess } from '$lib/brainAccess.svelte';
 	import type { ConnectRequest } from '$lib/networkRules';
 
 	interface Props {
@@ -131,9 +126,20 @@
 			brainAccess.status?.grants.flatMap((grant) => (grant.artifactId ? [grant.artifactId] : []))
 		).size
 	);
-	const brainRunning = $derived(
-		brainAccess.status?.executions.some((execution) => isRunningStatus(execution.status)) ?? false
-	);
+	const brainDockStatus = $derived.by(() => {
+		const grants = brainAccess.status?.grants ?? [];
+		if (grants.some((grant) => grant.timeRequest?.status === 'pending')) return 'Time requested';
+		const ending = grants.filter((grant) => {
+			const left = Date.parse(grant.expiresAt) - brainAccess.now;
+			return left > 0 && left <= 5 * 60_000;
+		}).length;
+		if (ending) return `${ending} ending soon`;
+		const running = (brainAccess.status?.executions ?? []).filter((run) => {
+			if (run.status !== 'running' && run.status !== 'stopping') return false;
+			return run.kind === 'command' || run.shell?.busy;
+		}).length;
+		return running ? `${running} running` : grants.length ? `${grants.length} granted` : '';
+	});
 
 	// untrack prevents svelte from treating data.containers as a reactive dep;
 	// polling handles subsequent updates
@@ -1539,16 +1545,24 @@
 					type="button"
 					class="dock-control text-[#754a77] dark:text-[#d3afd3]"
 					aria-label="Brain"
-					title={brainRunning ? 'Brain has running activity' : 'Brain'}
+					aria-description={brainDockStatus || undefined}
+					title={brainDockStatus ? `Brain: ${brainDockStatus}` : 'Brain'}
 					aria-pressed={brainPaneOpen}
 					onclick={() => (brainPaneOpen = !brainPaneOpen)}
 				>
 					<BrainCircuit size={19} />{#if dockExpanded}<span>Brain</span>{/if}
-					{#if brainAccess.enabled}<span
-							class="absolute top-0 right-0 rounded-full bg-[#b48ead] px-1 text-[10px] font-bold text-[#2e3440] {brainRunning
-								? 'motion-safe:animate-pulse'
-								: ''}">{brainAccess.status?.grants.length ?? 0}</span
-						>{/if}
+					{#if brainDockStatus && dockExpanded}
+						<span
+							aria-hidden="true"
+							class="ml-auto min-w-0 truncate rounded-full bg-[#b48ead]/20 px-2 py-0.5 text-xs font-semibold tabular-nums"
+							>{brainDockStatus}</span
+						>
+					{:else if brainDockStatus}
+						<span
+							aria-hidden="true"
+							class="absolute right-2 bottom-2 size-1.5 rounded-full bg-current"
+						></span>
+					{/if}
 				</button>
 
 				{#if dockExpanded}

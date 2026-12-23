@@ -8,6 +8,7 @@
 	import { BrainCircuit, Check, Clock, ClockPlus, ShieldAlert, TriangleAlert } from 'lucide-svelte';
 	import { resolve } from '$app/paths';
 	import { page } from '$app/state';
+	import BrainToolHistory from '$lib/components/BrainToolHistory.svelte';
 	import { formatRemaining, useBrainAccess } from '$lib/brainAccess.svelte';
 	import {
 		buildActivity,
@@ -135,9 +136,13 @@
 	}
 
 	/** Command screen of a step; a shell command adds its command ID. */
+	function commandHref(executionId: string, commandId?: string): string {
+		const base = resolve('/mobile/brain/[id]', { id: executionId });
+		return commandId ? `${base}?command=${encodeURIComponent(commandId)}` : base;
+	}
+
 	function stepHref(step: BrainStep): string {
-		const base = resolve('/mobile/brain/[id]', { id: step.executionId });
-		return step.commandId ? `${base}?command=${encodeURIComponent(step.commandId)}` : base;
+		return commandHref(step.executionId, step.commandId);
 	}
 
 	function timeOf(at: string): string {
@@ -187,6 +192,10 @@
 			Brain shell access is disabled. Start the dashboard with --brain to enable it.
 		</p>
 	{:else}
+		<div class="px-4 pt-4">
+			<BrainToolHistory status={brain.status} mobileLinks />
+		</div>
+		<h2 class="px-4 pt-3 pb-2 text-sm font-semibold text-m-dim">Access and terminals</h2>
 		<MSegmented
 			label="Show"
 			value={filter}

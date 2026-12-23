@@ -213,6 +213,23 @@ Without `shell_id`, every `execute` call starts a new process with `bash -lc`, o
 
 The PTY merges stdout and stderr, and its CRLF line endings are converted back to LF, so Brain reads output as without a terminal. For an interactive command, the PTY echoes input into the output. `close_stdin` sends Ctrl+D (end-of-file in canonical terminal mode); after that, Brain cannot write to the command again.
 
+### Work sessions and tool goals
+
+Start each chat or task with `set_session({ agent, session_name?, goal })`. Use
+its returned `work_id` on subsequent calls. Do not use the displayed chat name
+as a key. Two chats can have the same name or share one transport connection.
+Call `set_session` again with the same `work_id` to change the overall goal.
+Older tool calls retain the goal that was current when they started.
+
+Tools that change state require `work_id` and a short, nonblank call `goal`.
+Read-only tools accept both fields but do not require them. A read without a work
+ID appears as unattributed. Older clients must refresh their tool definitions
+and start a work session before using an acting tool. The work ID is display
+metadata only. It does not prove agent identity or change any grant,
+authorization, or terminal takeover rule. Do not include secrets in names or
+goals. Work sessions are bounded and process-local. Start a new one after a
+server restart or when the server no longer recognizes its ID.
+
 ## Persistent shells
 
 A one-off command runs in its own process and does not carry state between calls. A persistent shell is a long-lived interactive shell that Brain types commands into, so the working directory and variables carry over. The operator can open its terminal on request.
@@ -266,7 +283,7 @@ Known limits: processes that leave the group or session (for example with `setsi
 
 On desktop, **Brain** opens a non-modal split pane. The dashboard remains usable beside it. The operator can drag or use the arrow keys to resize the pane, or choose a preset. On small screens the pane fills the screen. Cards, command lines and output boxes stay inside the pane at every width: long lines wrap or truncate, and output scrolls inside its box. On mobile, **Brain** is a tab and a live strip on other tabs links to a running command. The tab uses the native phone list: one group per container, with its commands newest first. A tap opens the command screen with the goal, the command, its output and **Open in terminal**. The mobile Terminals list shows a Brain viewer only after the operator opens it from that command screen. The close button removes the viewer from the list without stopping its command. Open viewer selections remain in memory for the current page session and reset when the page reloads.
 
-The pane groups commands by granted container and leads each command with its goal. The optional grant intent appears as **Working on**. Expanding a command shows its retained output. Each shell retains its newest 50 commands; the operator output endpoint can read one shell command using `?command=<command_id>`. An idle shell does not count as a running command in this view. On-demand terminal viewers and command processes have separate lifecycles: closing a viewer does not stop a command.
+On desktop and mobile, the tool history groups tool calls by reported work session by default. The operator can also group by target. The history shows the overall goal, optional chat name, call goal, tool name, time, and safe result summary. A call without a reported goal shows that explicitly. Existing grant and terminal controls remain separate. The optional grant intent appears as **Working on**. Expanding a command shows its retained output. Each shell retains its newest 50 commands; the operator output endpoint can read one shell command using `?command=<command_id>`. An idle shell does not count as a running command in this view. On-demand terminal viewers and command processes have separate lifecycles: closing a viewer does not stop a command.
 
 ## Audit
 

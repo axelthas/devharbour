@@ -6,7 +6,12 @@ import { analyzeExposure, requiresAcceptance } from '../brain/exposure.js';
 import { brainDocker, brainState } from '../brain/state.js';
 import type { BrainGrantTarget } from '../brain/access.js';
 import { handleMcpMessage } from '../brain/mcp.js';
-import { callTool, type ToolDefinition, type ToolResult } from '../brain/tools.js';
+import {
+	registerBrainWork,
+	callTool,
+	type ToolDefinition,
+	type ToolResult
+} from '../brain/tools.js';
 import { pageLibrary } from './pages.js';
 import {
 	appSummary,
@@ -472,6 +477,8 @@ const editorTools: ToolDefinition[] = [
 	}
 ];
 
+const editorWorkIds = new WeakMap<ReturnType<typeof artifactTurn>, string>();
+
 /** Dispatch the restricted editor capability only on the private Brimi listener. */
 async function editorWork(input: unknown): Promise<ToolResult> {
 	try {
@@ -488,6 +495,12 @@ async function editorWork(input: unknown): Promise<ToolResult> {
 					throw new Error('Brimi no longer has access to this working copy.');
 				live.artifactGoal = args.goal.trim();
 			}
+			const work = registerBrainWork({
+				work_id: editorWorkIds.get(turn),
+				agent: 'Brimi',
+				goal: args.goal
+			});
+			editorWorkIds.set(turn, work.id);
 			data = { goal: args.goal.trim() };
 		} else if (editor.kind === 'page' && args?.operation === 'read_page') {
 			const current = await pageLibrary.working(editor.id);
@@ -508,11 +521,14 @@ async function editorWork(input: unknown): Promise<ToolResult> {
 			const access = await liveGrant(grant);
 			if (access.artifactId !== editor.id || access.artifactAgent !== 'Brimi')
 				throw new Error('Brimi no longer has access to this working copy.');
+			const workId = editorWorkIds.get(turn);
+			if (!workId) throw new Error('Report the overall goal before executing a command.');
 			const result = await withArtifactCommand(
 				editor.id,
 				() =>
 					callTool('execute', {
 						target_id: grant,
+						work_id: workId,
 						command: args.command,
 						goal: args.goal,
 						...(args.intent === undefined ? {} : { intent: args.intent }),
@@ -531,6 +547,7 @@ async function editorWork(input: unknown): Promise<ToolResult> {
 		) {
 			return callTool('read_output', {
 				execution_id: args.execution_id,
+				work_id: editorWorkIds.get(turn),
 				...(args.cursor === undefined ? {} : { cursor: args.cursor })
 			});
 		} else throw new Error('That operation is not available for this artifact.');

@@ -1,3 +1,4 @@
+import { callWithWork } from './brain-harness.mjs';
 /**
  * Grant lifecycle, reach analysis and end-to-end tool regressions for Brain access.
  * Run: node --experimental-strip-types --test scripts/tests/brain-access.test.mjs
@@ -33,7 +34,7 @@ function install(containers) {
 
 /** Call a tool and parse its structured result. */
 async function call(name, args) {
-	const result = await brain.tools.callTool(name, args);
+	const result = await callWithWork(brain, name, args);
 	return { result, data: result.structuredContent };
 }
 

@@ -1,3 +1,4 @@
+import { callWithWork } from './brain-harness.mjs';
 /**
  * MCP protocol regressions for the Brain endpoint.
  * Run: node --experimental-strip-types --test scripts/tests/brain-mcp.test.mjs
@@ -29,6 +30,7 @@ test('the tool set is fixed and offers no grant, Docker or host tools', async ()
 	assert.deepEqual(
 		reply.result.tools.map((tool) => tool.name),
 		[
+			'set_session',
 			'list_targets',
 			'capture_screenshot',
 			'interact_display',
@@ -140,7 +142,7 @@ test('regular operator grant derives both permissions from eligible Docker metad
 		60
 	);
 	try {
-		const listed = await brain.tools.callTool('list_targets', {});
+		const listed = await callWithWork(brain, 'list_targets', {});
 		const [target] = listed.structuredContent.targets;
 		assert.equal(target.target_id, grant.id);
 		assert.equal(target.screenshot_allowed, true);
@@ -176,34 +178,34 @@ test('display input requires its own permission on top of screenshots', async ()
 	try {
 		assert.equal(brain.access.grantView(inputOnly).allowInput, undefined);
 		assert.equal(brain.access.grantView(both).allowInput, true);
-		const listed = await brain.tools.callTool('list_targets', {});
+		const listed = await callWithWork(brain, 'list_targets', {});
 		const flags = Object.fromEntries(
 			listed.structuredContent.targets.map((t) => [t.target_id, t.input_allowed === true])
 		);
 		assert.deepEqual(flags, { [viewOnly.id]: false, [inputOnly.id]: false, [both.id]: true });
-		const refused = await brain.tools.callTool('interact_display', {
+		const refused = await callWithWork(brain, 'interact_display', {
 			target_id: viewOnly.id,
 			actions
 		});
 		assert.equal(refused.isError, true);
 		assert.match(refused.content[0].text, /did not allow display input/);
-		const noScreenshot = await brain.tools.callTool('interact_display', {
+		const noScreenshot = await callWithWork(brain, 'interact_display', {
 			target_id: inputOnly.id,
 			actions
 		});
 		assert.match(noScreenshot.content[0].text, /did not allow screenshots/);
-		const invalid = await brain.tools.callTool('interact_display', {
+		const invalid = await callWithWork(brain, 'interact_display', {
 			target_id: both.id,
 			actions: [{ type: 'click', x: -1, y: 0 }]
 		});
 		assert.match(invalid.content[0].text, /x must be an integer/);
-		const unknown = await brain.tools.callTool('capture_screenshot', {
+		const unknown = await callWithWork(brain, 'capture_screenshot', {
 			target_id: both.id,
 			actions
 		});
 		assert.match(unknown.content[0].text, /Unknown arguments: actions/);
 		brain.access.revokeGrant(both.id, 'Test revocation');
-		const ended = await brain.tools.callTool('interact_display', { target_id: both.id, actions });
+		const ended = await callWithWork(brain, 'interact_display', { target_id: both.id, actions });
 		assert.match(ended.content[0].text, /Unknown or expired/);
 	} finally {
 		for (const grant of [viewOnly, inputOnly, both])
@@ -212,7 +214,7 @@ test('display input requires its own permission on top of screenshots', async ()
 });
 
 test('capture during drag is refused before target lookup unless the last action is a drag', async () => {
-	const reply = await brain.tools.callTool('interact_display', {
+	const reply = await callWithWork(brain, 'interact_display', {
 		target_id: 'missing',
 		actions: [
 			{ type: 'drag', x: 0, y: 0, to_x: 2, to_y: 2 },
@@ -242,14 +244,54 @@ test('screenshots require explicit permission for the current container run', as
 	);
 	try {
 		const args = { target_id: grant.id };
-		const noPermission = await brain.tools.callTool('capture_screenshot', args);
+		const noPermission = await callWithWork(brain, 'capture_screenshot', args);
 		assert.equal(noPermission.isError, true);
 		assert.match(noPermission.content[0].text, /did not allow screenshots/);
 		brain.access.revokeGrant(grant.id, 'Test revocation');
-		const ended = await brain.tools.callTool('capture_screenshot', args);
+		const ended = await callWithWork(brain, 'capture_screenshot', args);
 		assert.equal(ended.isError, true);
 		assert.match(ended.content[0].text, /Unknown or expired/);
 	} finally {
 		brain.access.revokeGrant(grant.id, 'Test cleanup');
 	}
+});
+
+test('work IDs separate same-named chats without relying on the transport', async () => {
+	const send = (name, args) =>
+		brain.mcp.handleMcpMessage(request('tools/call', { name, arguments: args }));
+	const register = (agent, goal) =>
+		send('set_session', { agent, goal, session_name: 'Same title' });
+	const first = (await register('ClickUp Brain', 'First goal')).result.structuredContent.work_id;
+	const second = (await register('OpenCode', 'Second goal')).result.structuredContent.work_id;
+	assert.notEqual(first, second);
+	await send('list_targets', { work_id: first });
+	await send('list_targets', { work_id: second, goal: 'Find the workspace.' });
+	const [a, b] = brain.state.brainState.audit.slice(-2);
+	assert.equal(a.outcome, 'ok');
+	assert.equal(a.goal, undefined);
+	assert.equal(a.work.goal, 'First goal');
+	assert.equal(b.work.agent, 'OpenCode');
+	assert.equal(b.goal, 'Find the workspace.');
+	const update = await send('set_session', {
+		work_id: first,
+		agent: 'ClickUp Brain',
+		goal: 'Updated goal'
+	});
+	assert.equal(update.result.structuredContent.work_id, first);
+	assert.equal(a.work.goal, 'First goal');
+	assert.equal(brain.state.brainState.audit.at(-1).work.goal, 'Updated goal');
+});
+
+test('acting tools require both a call goal and a registered overall goal', async () => {
+	const { callTool } = brain.tools;
+	const noGoal = await callTool('open_shell', { target_id: 'unknown' });
+	assert.match(noGoal.content[0].text, /goal is required/);
+	const noWork = await callTool('open_shell', {
+		target_id: 'unknown',
+		goal: 'Open the build shell.'
+	});
+	assert.match(noWork.content[0].text, /set_session/);
+	const read = await callTool('list_targets', {});
+	assert.equal(read.isError, undefined);
+	assert.equal(brain.state.brainState.audit.at(-1).work, undefined);
 });
