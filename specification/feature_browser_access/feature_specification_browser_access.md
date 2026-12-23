@@ -24,6 +24,10 @@ A browser grant is a grant of kind `browser`. It has no shell.
 Only the authenticated dashboard creates browser grants. Brain cannot create, widen or
 extend them. At most one browser grant exists at a time.
 
+- The operator picks the screen size: 1440 x 900, 1920 x 1080 (default) or 2560 x 1440 CSS
+  pixels at device scale 1. Screenshots, the page read, the live view and recordings use that
+  size. `POST /api/brain/browser` takes an optional `size` and refuses other sizes.
+
 ## Trust model
 
 - The operator signs the browser in by approving the grant. The server creates a separate

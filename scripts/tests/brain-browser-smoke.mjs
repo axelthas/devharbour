@@ -84,7 +84,7 @@ async function driveBrowser(targetId) {
 	const image = shot.content.find((part) => part.type === 'image');
 	assert.ok(image, `No inline image: ${JSON.stringify(shot.content[0])}`);
 	assert.equal(Buffer.from(image.data, 'base64').subarray(0, 2).toString('hex'), 'ffd8');
-	assert.deepEqual(shot.structuredContent.display, { width: 1440, height: 900 });
+	assert.deepEqual(shot.structuredContent.display, { width: 1920, height: 1080 });
 	const opened = await tool('navigate_browser', {
 		target_id: targetId,
 		path: '/apps/devharbour/settings'
@@ -170,7 +170,19 @@ async function checkLiveView(cookie) {
 async function main() {
 	assert.ok(PASSWORD && TOKEN, 'Set SMOKE_PASSWORD and SMOKE_MCP_TOKEN');
 	const cookie = await signIn();
-	const request = { minutes: 15, allowInput: true, startPath: '/', acceptRisks: false };
+	const request = {
+		minutes: 15,
+		size: { width: 1920, height: 1080 },
+		allowInput: true,
+		startPath: '/',
+		acceptRisks: false
+	};
+	// A size outside the offered list is refused before any browser starts.
+	const odd = await operator(cookie, '/api/brain/browser', {
+		method: 'POST',
+		body: JSON.stringify({ ...request, size: { width: 1000, height: 700 }, acceptRisks: true })
+	});
+	assert.equal(odd.status, 400);
 	assert.equal(
 		(
 			await operator(cookie, '/api/brain/browser', {
