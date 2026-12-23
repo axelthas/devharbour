@@ -38,7 +38,7 @@ function install(tag?: string) {
 
 beforeEach(() => {
 	vi.resetAllMocks();
-	find.mockResolvedValue({ kind: 'webapp', tag: 'v3' });
+	find.mockResolvedValue({ kind: 'webapp', tag: 'v3', name: 'Flight board' });
 	listWebApps.mockResolvedValue([]);
 });
 
@@ -49,38 +49,42 @@ describe('Marketplace web app install', () => {
 			status: 303,
 			location: '/apps/devharbour/artifacts?app=app-id'
 		});
-		expect(prepareMarketplaceInstall).toHaveBeenCalledWith(42, undefined);
+		expect(find).toHaveBeenCalledExactlyOnceWith(42);
+		expect(prepareMarketplaceInstall).toHaveBeenCalledExactlyOnceWith(42);
 		expect(installWebApp).toHaveBeenCalledExactlyOnceWith('app-id', []);
 	});
 
-	it('installs the selected listed version', async () => {
+	it('installs the variant and ignores a version from an older page', async () => {
 		prepareMarketplaceInstall.mockResolvedValue({ id: 'app-id', manifest: { needs: [] } });
 		await expect(install('v1')).rejects.toMatchObject({ status: 303 });
-		expect(find).toHaveBeenCalledWith(42, 'v1');
-		expect(prepareMarketplaceInstall).toHaveBeenCalledWith(42, 'v1');
+		expect(find).toHaveBeenCalledExactlyOnceWith(42);
+		expect(prepareMarketplaceInstall).toHaveBeenCalledExactlyOnceWith(42);
 	});
 
-	it('refuses a version that the Library already holds', async () => {
+	it('refuses a variant that the Library holds at any version', async () => {
 		listWebApps.mockResolvedValue([
 			{
 				id: 'held',
-				commit: 'c3',
+				commit: 'c9',
 				origin: { projectId: 42 },
-				installedRelease: { tag: 'v3', commit: 'c3' }
+				installedRelease: { tag: 'v1', commit: 'c1' }
 			}
 		]);
-		const result = await install('v3');
+		const result = await install();
 		expect(result).toMatchObject({
 			status: 400,
-			data: { message: expect.stringContaining('v3 is already in your Library') }
+			data: { message: expect.stringContaining('Flight board is already in your Library') }
 		});
 		expect(prepareMarketplaceInstall).not.toHaveBeenCalled();
 	});
 
-	it('refuses a version that is not a version tag', async () => {
-		const result = await install('main');
-		expect(result).toMatchObject({ status: 400 });
-		expect(prepareMarketplaceInstall).not.toHaveBeenCalled();
+	it('installs the variant when the Library holds only a fork of it', async () => {
+		listWebApps.mockResolvedValue([
+			{ id: 'fork', commit: 'f1', origin: { projectId: 42 }, marketplace: { projectId: 77 } }
+		]);
+		prepareMarketplaceInstall.mockResolvedValue({ id: 'app-id', manifest: { needs: [] } });
+		await expect(install()).rejects.toMatchObject({ status: 303 });
+		expect(prepareMarketplaceInstall).toHaveBeenCalledExactlyOnceWith(42);
 	});
 
 	it('asks for service bindings before adding an app that requests a service', async () => {

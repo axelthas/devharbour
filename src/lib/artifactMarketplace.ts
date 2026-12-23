@@ -27,40 +27,26 @@ export interface MarketplaceListingView {
 	versions?: { tag: string; commit: string; updated: string }[];
 }
 
-/** The Library fields that tell which Marketplace version a copy holds. */
+/** The Library fields that tell which Marketplace variant a copy installs. */
 export interface LibraryCopyView {
 	id: string;
 	kind?: 'page';
-	commit?: string;
 	origin?: { projectId: number };
 	marketplace?: { projectId: number };
-	installedRelease?: { tag: string; commit: string };
-	sourceLink?: {
-		projectId: number;
-		versions?: Record<string, { commit: string; workingCommit?: string }>;
-	};
+	sourceLink?: { projectId: number };
 }
 
 /**
- * Return the Marketplace version of a project that one Library copy holds, if any.
- * A copy holds a version while its current commit is that version: an installed release
- * that is still unchanged, or a version saved from this copy to the project.
+ * Return true when one Library copy is the install of a Marketplace variant.
+ * A variant is one GitLab project: the original or a listed fork. The install holds the
+ * repository of that project and runs any of its versions, so a version does not identify an
+ * install. A fork of the variant is another project and therefore another variant.
  */
-export function heldVersion(copy: LibraryCopyView, projectId: number): string | undefined {
-	const link = copy.sourceLink;
-	if (link?.projectId === projectId && copy.commit) {
-		const saved = Object.entries(link.versions ?? {}).find(
-			([, version]) => (version.workingCommit ?? version.commit) === copy.commit
-		);
-		if (saved) return saved[0];
-	}
-	const installed = copy.installedRelease;
-	if (
-		installed &&
-		(copy.marketplace?.projectId ?? copy.origin?.projectId) === projectId &&
-		installed.commit === copy.commit
-	)
-		return installed.tag;
+export function installsVariant(copy: LibraryCopyView, projectId: number): boolean {
+	return (
+		(copy.marketplace?.projectId ?? copy.origin?.projectId) === projectId ||
+		copy.sourceLink?.projectId === projectId
+	);
 }
 
 export interface MarketplaceFamilyView {
