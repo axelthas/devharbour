@@ -6,7 +6,7 @@
 	 */
 	import { page } from '$app/state';
 	import { provideBrainAccess } from '$lib/brainAccess.svelte';
-	import { trackVisualViewport } from '$lib/visualViewport.svelte';
+	import { trackVisualViewport, visualViewportState } from '$lib/visualViewport.svelte';
 	import { provideMobileDashboard, type MobileInitialData } from '$lib/mobile/dashboard.svelte';
 	import SettingsBanner from '$lib/settings/SettingsBanner.svelte';
 	import MHostSheet from '$lib/components/mobile/MHostSheet.svelte';
@@ -44,7 +44,7 @@
 		};
 	});
 
-	// Keyboard inset for the terminal and for sheets with text fields.
+	// Visible viewport for the terminal, Brimi and sheets with text fields.
 	$effect(() => trackVisualViewport());
 
 	/** Terminal screens and the service viewer use the whole screen, without the tab bar. */
@@ -70,7 +70,8 @@
 	);
 	const fullscreen = $derived(
 		FULL_SCREEN.some((prefix) => (page.route.id ?? '').startsWith(prefix)) ||
-			(page.route.id === '/mobile/brimi' && Boolean(dashboard.ui.brimiSession))
+			(page.route.id === '/mobile/brimi' &&
+				(Boolean(dashboard.ui.brimiSession) || visualViewportState.keyboardOpen))
 	);
 </script>
 

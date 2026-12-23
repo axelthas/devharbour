@@ -155,6 +155,91 @@ async function setup(page: Page) {
 	return state;
 }
 
+/** Simulate the VisualViewport events that a phone keyboard sends; desktop Playwright has no IME. */
+async function mockKeyboard(page: Page) {
+	await page.addInitScript(() => {
+		let height: number | undefined;
+		let offsetTop = 0;
+		const viewport = new EventTarget();
+		Object.defineProperties(viewport, {
+			height: { get: () => height ?? window.innerHeight },
+			offsetTop: { get: () => offsetTop }
+		});
+		Object.defineProperty(window, 'visualViewport', { value: viewport, configurable: true });
+		window.addEventListener('brimi-test-viewport', (event) => {
+			({ height, offsetTop } = (event as CustomEvent).detail);
+			viewport.dispatchEvent(new Event('resize'));
+			viewport.dispatchEvent(new Event('scroll'));
+		});
+	});
+	return (height: number, offsetTop = 0) =>
+		page.evaluate(
+			(detail) => window.dispatchEvent(new CustomEvent('brimi-test-viewport', { detail })),
+			{ height, offsetTop }
+		);
+}
+
+for (const existing of [false, true]) {
+	test(`keyboard keeps the ${existing ? 'existing' : 'new'} chat composer above the keyboard`, async ({
+		page
+	}) => {
+		const state = await setup(page);
+		const viewport = await mockKeyboard(page);
+		if (existing) {
+			state.sessions = [{ id: 'ses_mobile', title: 'Keyboard history', worksIn: [] }];
+			state.messages = Array.from({ length: 60 }, (_, index) => ({
+				id: `message-${index}`,
+				type: 'user',
+				text: `History message ${index}`
+			}));
+		}
+		await page.goto('/mobile/brimi');
+		const nav = page.getByRole('navigation', { name: 'Sections' });
+		const scroll = page.locator('[data-brimi-scroll]');
+		const input = page.getByRole('textbox', { name: 'Message to Brimi' });
+		const send = page.getByRole('button', { name: 'Send', exact: true });
+		const bottomGap = () =>
+			scroll.evaluate((element) => element.scrollHeight - element.scrollTop - element.clientHeight);
+		if (existing) {
+			await page.getByRole('button', { name: 'Sessions' }).click();
+			await page.getByRole('button', { name: /Keyboard history/ }).click();
+			await expect(page.getByText('History message 59', { exact: true })).toBeVisible();
+			await expect.poll(bottomGap).toBeLessThanOrEqual(1);
+		} else {
+			await expect(nav).toBeVisible();
+			await expect(scroll.getByRole('heading', { name: 'What are we working on?' })).toBeVisible();
+		}
+		await input.tap();
+		await viewport(440, 76);
+		await expect(nav).toHaveCount(0);
+		await expect(input).toBeFocused();
+		await input.fill('First line\nSecond line\nThird line\nFourth line\nFifth line\nSixth line');
+		await expect.poll(() => input.evaluate((el) => getComputedStyle(el).fontSize)).toBe('16px');
+		const screen = page.getByTestId('mobile-brimi');
+		await expect.poll(async () => (await screen.boundingBox())?.y).toBe(76);
+		for (const control of [input, send]) {
+			const box = await control.boundingBox();
+			expect(box).not.toBeNull();
+			expect(box!.y).toBeGreaterThanOrEqual(76);
+			expect(box!.y + box!.height).toBeLessThanOrEqual(516);
+		}
+		expect(await page.evaluate(() => window.scrollY)).toBe(0);
+		if (existing) {
+			await expect.poll(bottomGap).toBeLessThanOrEqual(1);
+			await scroll.evaluate((element) => (element.scrollTop = 240));
+			await expect.poll(() => scroll.evaluate((element) => element.scrollTop)).toBe(240);
+		}
+		await input.blur();
+		await viewport(852);
+		await expect(input).toHaveValue(/^First line/);
+		if (existing) {
+			await expect.poll(() => scroll.evaluate((element) => element.scrollTop)).toBe(240);
+		} else {
+			await expect(nav).toBeVisible();
+		}
+	});
+}
+
 test('Brimi starts a real session, shows thinking and retains reviewed grants', async ({
 	page
 }) => {

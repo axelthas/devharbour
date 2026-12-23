@@ -9,6 +9,7 @@
 	import { buildActivity } from '$lib/brainActivity';
 	import { isEndingSoon } from '$lib/brainAlerts';
 	import { useMobileDashboard } from '$lib/mobile/dashboard.svelte';
+	import { visualViewportState } from '$lib/visualViewport.svelte';
 	import type { ContainerData } from '$lib/types';
 	import type { AgentSpec } from '../NativeChat.svelte';
 	import NativeChat from '../NativeChat.svelte';
@@ -24,6 +25,8 @@
 	const access = useBrainAccess();
 	let sessions = $state<AgentSession[]>([]);
 	const active = $derived(page.state.brimiSession ?? null);
+	const keyboardOpen = $derived(visualViewportState.keyboardOpen);
+	const docked = $derived(Boolean(active) || keyboardOpen);
 	let spec = $state<AgentSpec>({ worksIn: [], agent: 'build', tools: { ...TOOL_DEFAULTS } });
 	let history = $state(false);
 	let inspecting = $state(false);
@@ -122,8 +125,9 @@
 </script>
 
 <div
-	class="flex min-h-0 flex-col bg-m-screen text-m-ink"
-	style:height="calc(var(--visual-viewport-height, 100dvh) - {active
+	class="flex min-h-0 flex-col overflow-clip bg-m-screen text-m-ink"
+	class:brimi-docked={docked}
+	style:height="calc(var(--visual-viewport-height, 100dvh) - {docked
 		? '0px'
 		: `${brainStrip ? 156 : 76}px - env(safe-area-inset-bottom)`})"
 	data-testid="mobile-brimi"
@@ -195,7 +199,10 @@
 			</NativeChat>
 		</div>
 	</div>
-	{#if active}<div style:height="env(safe-area-inset-bottom)"></div>{/if}
+	{#if active && !keyboardOpen}<div
+			class="shrink-0"
+			style:height="env(safe-area-inset-bottom)"
+		></div>{/if}
 </div>
 <MSheet open={history} title="Sessions" onClose={() => (history = false)}>
 	<button
@@ -229,3 +236,14 @@
 		container={granting}
 		onClose={() => (granting = undefined)}
 	/>{/if}
+
+<style>
+	/* iOS may pan the visual viewport as well as shrink it on focus. */
+	.brimi-docked {
+		position: fixed;
+		inset-inline: 0;
+		top: var(--visual-viewport-top, 0px);
+		padding-left: env(safe-area-inset-left);
+		padding-right: env(safe-area-inset-right);
+	}
+</style>
