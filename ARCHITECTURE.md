@@ -240,6 +240,7 @@ Container runtime notes:
 
 - The build image installs native packages required by `node-pty`.
 - The runtime image installs `git`, `openssh-client`, and `@devcontainers/cli`.
+- The runtime image installs lockfile-matched Playwright Chromium Headless Shell, its Linux libraries and fonts, and Playwright's video encoder at build time. `PLAYWRIGHT_BROWSERS_PATH` points to the shared, image-owned browser installation. This supplies browser tooling only; it does not grant access or change dashboard authentication.
 - The server starts from the generated Node entry point rather than a standalone adapter binary.
 
 ## 7. Security Considerations

@@ -87,10 +87,17 @@ RUN git clone --depth=1 https://github.com/ohmyzsh/ohmyzsh.git /opt/dashboard-sh
       > /opt/dashboard-shell/.zshrc \
     && printf '%s\n' 'export PATH="/opt/dashboard-tools/bin:$PATH"' > /opt/dashboard-shell/.bashrc
 WORKDIR /app
-COPY --from=builder /app/build /app/build
 COPY --from=builder /app/node_modules /app/node_modules
 COPY --from=builder /app/package.json /app/package.json
+# Use the Chromium revision from npm ci, with Noble libraries and fonts.
+# Share the installed browser with non-root processes; do not download at startup.
+ENV PLAYWRIGHT_BROWSERS_PATH=/opt/devharbour/browsers
+RUN node node_modules/playwright/cli.js install --with-deps --only-shell chromium \
+    && chmod -R a+rX "$PLAYWRIGHT_BROWSERS_PATH" \
+    && rm -rf /var/lib/apt/lists/*
+COPY --from=builder /app/build /app/build
 COPY scripts/devcontainer-agent.mjs /app/scripts/devcontainer-agent.mjs
+COPY scripts/tests/runtime-browser-smoke.mjs /app/scripts/tests/runtime-browser-smoke.mjs
 # Settings reuses Python validation and the same host-CLI lock, never a second writer.
 COPY scripts/devharbour*.py scripts/devharbour.schema.json scripts/run-dashboard.sh /app/scripts/
 COPY plugins/tern-dev-bootstrap.sh /opt/dashboard/plugins/tern-dev-bootstrap.sh
