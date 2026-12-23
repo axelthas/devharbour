@@ -107,6 +107,21 @@
 			testid="new-shell"
 		/>{/snippet}
 </MNavBar>
+<nav
+	aria-label="Host resources"
+	class="mx-4 mb-3 grid grid-cols-2 rounded-[10px] bg-m-raised/70 p-[3px] text-center text-sm font-semibold"
+>
+	<a
+		href={resolve('/mobile/containers')}
+		aria-current="page"
+		class="grid min-h-11 place-items-center rounded-lg bg-m-surface text-m-ink shadow-sm"
+		>Containers</a
+	>
+	<a
+		href={resolve('/mobile/workspaces')}
+		class="grid min-h-11 place-items-center rounded-lg text-m-dim">Workspaces</a
+	>
+</nav>
 <MSearch bind:value={query} placeholder="Search containers, stacks, services" />
 <MSegmented
 	label="Show"

@@ -3,13 +3,13 @@
 	 * The sections. Each tab keeps its own place: the link goes to the tab root. The Brain tab
 	 * shows only while the Brain endpoint runs.
 	 */
-	import { BrainCircuit, Box, FolderGit2, SquareTerminal } from 'lucide-svelte';
+	import { BrainCircuit, Box, LayoutGrid, SquareTerminal } from 'lucide-svelte';
 	import brimiIcon from '$lib/assets/brimi.svg';
 	import { resolve } from '$app/paths';
 
 	interface Props {
 		/** The section of the current route */
-		current: 'brimi' | 'containers' | 'workspaces' | 'terminals' | 'brain' | null;
+		current: 'brimi' | 'containers' | 'artifacts' | 'terminals' | 'brain' | null;
 		terminalCount: number;
 		/** True while the Brain endpoint runs */
 		brainEnabled?: boolean;
@@ -19,13 +19,13 @@
 	let { current, terminalCount, brainEnabled = false, brainRunning = false }: Props = $props();
 	const TABS = [
 		{ id: 'brimi', label: 'Brimi', icon: null, path: '/mobile/brimi' },
-		{ id: 'containers', label: 'Containers', icon: Box, path: '/mobile/containers' },
 		{
-			id: 'workspaces',
-			label: 'Workspaces',
-			icon: FolderGit2,
-			path: '/mobile/workspaces'
+			id: 'artifacts',
+			label: 'Artifacts',
+			icon: LayoutGrid,
+			path: '/mobile/artifacts'
 		},
+		{ id: 'containers', label: 'Containers', icon: Box, path: '/mobile/containers' },
 		{
 			id: 'terminals',
 			label: 'Terminals',
