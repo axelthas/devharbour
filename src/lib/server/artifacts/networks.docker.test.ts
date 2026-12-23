@@ -2,8 +2,9 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { randomUUID } from 'node:crypto';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import docker from '../docker';
+import { execCapture } from '../editor/exec';
 
 const image = process.env.DEVHARBOUR_ARTIFACT_TEST_IMAGE;
 const GROUP = '239.255.42.99';
@@ -51,8 +52,12 @@ describe.skipIf(!image)('web app networks', () => {
 		};
 	}, 60_000);
 
+	afterEach(async () => {
+		if (appId) await (await import('./webapps')).deleteWebApp(appId);
+		appId = '';
+	}, 60_000);
+
 	afterAll(async () => {
-		if (appId) await (await import('./webapps')).deleteWebApp(appId).catch(() => {});
 		await docker
 			.getContainer(siblingName)
 			.remove({ force: true })
@@ -69,7 +74,7 @@ describe.skipIf(!image)('web app networks', () => {
 		appId = String(created.id);
 		const target = String(created.target_id);
 		const before = await call('artifact_networks', { id: appId });
-		expect((before.internet as { name: string }).name).toBe('devharbour-apps');
+		expect(before.internet).toMatchObject({ name: 'devharbour-apps', connected: true });
 		const connected = await call('artifact_connect_network', { id: appId, network: networkName });
 		const attached = connected.attached as { name: string; subnets: string[] }[];
 		expect(attached.map(({ name }) => name)).toEqual([networkName]);
@@ -98,5 +103,56 @@ describe.skipIf(!image)('web app networks', () => {
 		const draft = (await (await import('./webapps')).findWebApp(appId))?.draft;
 		const info = await docker.getContainer(String(draft?.container)).inspect();
 		expect(Object.keys(info.NetworkSettings.Networks)).toEqual(['devharbour-apps']);
+		const { setWebAppInternetNetwork } = await import('./webapps');
+		await expect(setWebAppInternetNetwork(appId, false)).rejects.toThrow('Connect another network');
 	}, 120_000);
+
+	it('disconnects the managed bridge live and keeps it detached when runners are recreated', async () => {
+		const apps = await import('./webapps');
+		const created = await call('artifact_create', { kind: 'webapp', name: 'Network toggle probe' });
+		appId = String(created.id);
+		await apps.connectWebAppNetwork(appId, networkName);
+		const published = await apps.startWebApp(appId);
+		const draft = (await apps.findWebApp(appId))?.draft;
+		expect(draft?.container).toBeTruthy();
+		expect(published.running?.id).toBeTruthy();
+		const endpoints = async (id: string) =>
+			Object.keys((await docker.getContainer(id).inspect()).NetworkSettings.Networks).sort();
+		await apps.setWebAppInternetNetwork(appId, false);
+		expect((await apps.webAppNetworks(appId)).internet.connected).toBe(false);
+		for (const id of [draft!.container, published.running!.id]) {
+			expect(await endpoints(id)).toEqual([networkName]);
+			const result = await execCapture(
+				id,
+				[
+					'node',
+					'-e',
+					`
+				const socket = require('node:dgram').createSocket('udp4');
+				const timeout = setTimeout(() => { socket.close(); process.exitCode = 1; }, 5000);
+				socket.on('message', (message) => { clearTimeout(timeout); console.log(String(message)); socket.close(); });
+				socket.bind(${PORT}, () => socket.addMembership('${GROUP}'));
+			`
+				],
+				{ timeoutMs: 7000 }
+			);
+			expect(result).toMatchObject({ code: 0, stdout: expect.stringContaining('polaris-tick') });
+		}
+		await expect(apps.disconnectWebAppNetwork(appId, networkName)).rejects.toThrow(
+			'last other network'
+		);
+		await apps.pauseWebAppEdit(appId);
+		await call('artifact_edit', { id: appId });
+		await apps.stopWebApp(appId);
+		const restarted = await apps.startWebApp(appId);
+		const reopened = (await apps.findWebApp(appId))?.draft;
+		expect(reopened!.container).not.toBe(draft!.container);
+		expect(restarted.running!.id).not.toBe(published.running!.id);
+		for (const id of [reopened!.container, restarted.running!.id])
+			expect(await endpoints(id)).toEqual([networkName]);
+		await apps.setWebAppInternetNetwork(appId, true);
+		expect((await apps.webAppNetworks(appId)).internet.connected).toBe(true);
+		for (const id of [reopened!.container, restarted.running!.id])
+			expect(await endpoints(id)).toEqual(['devharbour-apps', networkName].sort());
+	}, 180_000);
 });
