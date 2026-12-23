@@ -15,6 +15,7 @@ import {
 } from '../../brainTypes.js';
 import type { BrainGrant } from './state.js';
 import { AUDIT_LIMIT, brainDocker, brainState, recordAudit } from './state.js';
+import { browserSessionAlive, closeBrowserSession } from './browser.js';
 import { revokeDisplayRecordings } from './recordings.js';
 import { executionView, isActive, stopExecution } from './executions.js';
 
@@ -38,6 +39,7 @@ export function revokeGrant(id: string, reason: string, now = Date.now()): boole
 	if (!grant) return false;
 	brainState.grants.delete(id);
 	revokeDisplayRecordings(id);
+	void closeBrowserSession(id).catch(() => undefined);
 	for (const execution of brainState.executions.values())
 		if (execution.grantId === id && isActive(execution))
 			void stopExecution(execution.id, reason).catch(() => undefined);
@@ -170,6 +172,14 @@ export async function liveGrant(id: string, now = Date.now()): Promise<BrainGran
 	pruneExpiredGrants(now);
 	const grant = brainState.grants.get(id);
 	if (!grant) throw new BrainAccessError('Unknown or expired target_id. Call list_targets.', 404);
+	if (grant.kind === 'browser') {
+		if (browserSessionAlive(grant.id)) return grant;
+		revokeGrant(grant.id, 'The browser session closed', now);
+		throw new BrainAccessError(
+			'Access ended: the browser session closed. Ask the operator for a new browser grant.',
+			410
+		);
+	}
 	let info;
 	try {
 		info = await brainDocker().getContainer(grant.containerId).inspect();

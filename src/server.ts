@@ -39,6 +39,7 @@ import {
 import { createBrainServer } from './lib/server/brain/gateway.js';
 import { startLocalAiMcp } from './lib/server/brain/local.js';
 import { handleArtifactMcp, handleLocalArtifactMcp } from './lib/server/artifacts/agentTools.js';
+import { closeAllBrowserSessions } from './lib/server/brain/browser.js';
 import { stopAllExecutions } from './lib/server/brain/executions.js';
 import {
 	prepareBrain,
@@ -194,6 +195,7 @@ async function closeResources() {
 		await new Promise<void>((resolve) => brainServer.close(() => resolve()));
 	}
 	await stopAllExecutions('The dashboard is shutting down');
+	await closeAllBrowserSessions();
 	try {
 		// Remove the DevHarbour route first; a failure must not keep the other routes.
 		await dashboardServe?.close().catch(() => {});

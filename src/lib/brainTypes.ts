@@ -11,7 +11,8 @@ export interface BrainExposure {
 	message: string;
 }
 
-export type BrainTargetKind = 'devcontainer' | 'service';
+/** `browser`: a headless DevHarbour browser session that the operator signed in; no shell. */
+export type BrainTargetKind = 'devcontainer' | 'service' | 'browser';
 
 /** Grant durations that the dashboard offers, in minutes. */
 export const BRAIN_GRANT_MINUTES = [15, 60, 240] as const;
@@ -67,6 +68,17 @@ export interface BrainGrantRequest {
 	startedAt: string;
 	minutes: BrainGrantMinutes;
 	/** Required when the preview lists a `danger` exposure */
+	acceptRisks: boolean;
+}
+
+/** Body of POST /api/brain/browser: open a signed-in DevHarbour browser for Brain. */
+export interface BrainBrowserGrantRequest {
+	minutes: BrainGrantMinutes;
+	/** Pointer, key and navigation input. Screenshots and recordings are always included. */
+	allowInput: boolean;
+	/** Dashboard path to open first, such as `/` */
+	startPath: string;
+	/** Required with `allowInput`: input acts as the operator in DevHarbour */
 	acceptRisks: boolean;
 }
 
