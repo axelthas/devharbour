@@ -131,7 +131,7 @@ test.describe('interface choice', () => {
 test.describe('screens fit a phone', () => {
 	test.beforeEach(async ({ page }) => login(page));
 
-	for (const tab of ['containers', 'workspaces', 'terminals'] as const) {
+	for (const tab of ['containers', 'artifacts', 'terminals'] as const) {
 		test(`${tab} tab`, async ({ page }) => {
 			await page.goto(`/mobile/${tab}`);
 			await expect(
@@ -140,6 +140,32 @@ test.describe('screens fit a phone', () => {
 			await expectPhoneFit(page);
 		});
 	}
+
+	test('Workspaces is available from Containers', async ({ page }) => {
+		await page.goto('/mobile/containers');
+		await page
+			.getByRole('navigation', { name: 'Host resources' })
+			.getByRole('link', { name: 'Workspaces' })
+			.click();
+		await expect(page).toHaveURL(/\/mobile\/workspaces$/);
+		await expect(
+			page.getByRole('navigation', { name: 'Sections' }).getByRole('link', { name: 'Containers' })
+		).toHaveAttribute('aria-current', 'page');
+		await expectPhoneFit(page);
+	});
+
+	test('an unavailable artifact runner offers a way back without opening a frame', async ({
+		page
+	}) => {
+		const id = '0'.repeat(64);
+		const ref = '0'.repeat(40);
+		await page.goto(`/mobile/artifacts/view?id=${id}&kind=version&ref=${ref}`);
+		await expect(page.getByRole('heading', { name: 'This runner is not available' })).toBeVisible();
+		await expect(page.getByRole('navigation', { name: 'Sections' })).toHaveCount(0);
+		await expect(page.locator('iframe')).toHaveCount(0);
+		await page.getByRole('link', { name: 'Back to Artifacts' }).first().click();
+		await expect(page.getByRole('heading', { name: 'Artifacts', level: 1 })).toBeVisible();
+	});
 
 	test('container detail and visible controls', async ({ page }) => {
 		await page.goto('/mobile/containers');

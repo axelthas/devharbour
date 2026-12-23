@@ -764,10 +764,17 @@ async function runPreparedVersion(review: Review) {
 }
 
 /** Run a saved or verified listed version without a second click for unchanged access. */
-export async function runWebAppVersion(id: string, tag: string, start = true) {
+export async function runWebAppVersion(
+	id: string,
+	tag: string,
+	start = true,
+	expectedInstalledCommit?: string
+) {
 	if (!/^v[1-9][0-9]{0,8}$/.test(tag)) throw new Error('Choose a valid version.');
 	const choice = await exclusive(id, async () => {
 		const app = await requireWebApp(id);
+		if (expectedInstalledCommit && app.installedVersions?.[tag] !== expectedInstalledCommit)
+			throw new Error('The installed version changed. Refresh versions.');
 		const saved = app.sourceLink?.versions?.[tag];
 		const original = marketplaceInstallRelease(app);
 		const savedCommit = saved?.workingCommit ?? saved?.commit;
@@ -813,6 +820,7 @@ export async function runWebAppVersion(id: string, tag: string, start = true) {
 			// Different access requirements need a fresh binding review, even for old installs.
 			return { ref: installed, expected: installed, tag, rollback: true };
 		}
+		if (expectedInstalledCommit) throw new Error('The version is no longer installed.');
 		if (localCommit && saved) return { ref: localCommit, expected: localCommit, tag, local: true };
 		return { tag, remote: true as const };
 	});
@@ -872,6 +880,17 @@ export async function editWebApp(id: string, branch?: string, from?: string) {
 		if (!from && !versioned) return openDraft(app);
 		if (!from) throw new Error('Select the version that this branch starts from.');
 		return openDraft(app, { tag: from, commit: await versionStart(app, from) });
+	});
+}
+
+/** Resume only an existing branch. Unlike Edit, this cannot create a working copy. */
+export async function resumeWebAppBranch(id: string, branch: string) {
+	monitorDrafts();
+	requireBranchName(branch);
+	return exclusive(id, async () => {
+		const app = await requireWebApp(id, branch);
+		if (!app.draft) throw new Error('Branch not found.');
+		return openDraft(app);
 	});
 }
 

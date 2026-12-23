@@ -109,6 +109,16 @@ DevHarbour has exactly two artifact kinds. Each kind has a fixed contract.
 - Archiving an artifact stops its runner and hides it. Deleting it removes its repository
   and bindings after a preview.
 
+### Mobile library and viewer
+
+- The Artifacts tab lists installed web apps and Pages. Workspaces remains available in the Containers section and keeps its existing links.
+- Running cards show the installed preview image and identify the exact version or branch. The phone does not open additional app frames to draw previews.
+- The library starts the approved revision, an installed tag, or an existing branch. Starting a branch does not create a working copy. Service connection changes still require the desktop review.
+- The viewer uses the existing isolated runner frame or sandboxed Page endpoint. Opening a viewer link does not start a runner.
+- The viewer follows the visible viewport and hides the main tab bar. The runner selector switches in place and keeps a bounded number of frames loaded. Leaving the viewer does not stop any runner.
+- Tap or pull up on the Harbour bar to show all running artifacts. Tap a runner card to switch. Swipe up on a card, or select its Stop button, to review a stop. A confirmed stop affects only that runner.
+- The viewer can hide its header, reload its frame, or open in a browser tab. The desktop canvas renders a web app at 1024 pixels and fits it to the phone width. The canvas choice is stored per app on this device.
+
 ### Storage and versions
 
 - Each artifact is one Git repository under `/dashboard-ai/artifacts/<id>` in the existing
