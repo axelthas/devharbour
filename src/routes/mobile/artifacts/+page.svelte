@@ -1,6 +1,8 @@
 <script lang="ts">
 	import { enhance } from '$app/forms';
 	import { resolve } from '$app/paths';
+	import { page } from '$app/state';
+	import MArtifactTabs from '$lib/components/mobile/MArtifactTabs.svelte';
 	import { AppWindow, ChevronDown, FileText, Play } from 'lucide-svelte';
 	import MDot from '$lib/components/mobile/MDot.svelte';
 	import MGroup from '$lib/components/mobile/MGroup.svelte';
@@ -16,9 +18,16 @@
 	const apps = $derived(data.apps.filter((app) => app.name.toLowerCase().includes(needle)));
 	const pages = $derived(data.pages.filter((item) => item.name.toLowerCase().includes(needle)));
 	const viewer = resolve('/mobile/artifacts/view');
+	const installed = $derived(
+		[...data.apps, ...data.pages].find((item) => item.id === page.url.searchParams.get('installed'))
+	);
 </script>
 
 <MNavBar title="Artifacts" />
+<MArtifactTabs current="library" />
+{#if installed}<p role="status" class="mx-4 mb-3 rounded-xl bg-m-run/15 px-4 py-3 text-m-run">
+		Installed {installed.name}.
+	</p>{/if}
 <MSearch bind:value={query} placeholder="Search artifacts" />
 {#if form?.message}<p
 		role="alert"

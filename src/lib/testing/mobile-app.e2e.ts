@@ -141,6 +141,24 @@ test.describe('screens fit a phone', () => {
 		});
 	}
 
+	test('Marketplace is reachable from the Artifacts tab and back to Library', async ({ page }) => {
+		await page.goto('/mobile/artifacts');
+		const views = page.getByRole('navigation', { name: 'Artifact views' });
+		await views.getByRole('link', { name: 'Marketplace' }).click();
+		await expect(page).toHaveURL(/\/mobile\/artifacts\/marketplace$/);
+		await expect(views.getByRole('link', { name: 'Marketplace' })).toHaveAttribute(
+			'aria-current',
+			'page'
+		);
+		await expect(
+			page.getByRole('navigation', { name: 'Sections' }).getByRole('link', { name: 'Artifacts' })
+		).toHaveAttribute('aria-current', 'page');
+		await expectPhoneFit(page);
+		await views.getByRole('link', { name: 'Library' }).click();
+		await expect(page.getByRole('heading', { name: 'Artifacts', level: 1 })).toBeVisible();
+		await expect(page).toHaveURL(/\/mobile\/artifacts$/);
+	});
+
 	test('Workspaces is available from Containers', async ({ page }) => {
 		await page.goto('/mobile/containers');
 		await page

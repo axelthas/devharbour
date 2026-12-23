@@ -114,6 +114,7 @@ DevHarbour has exactly two artifact kinds. Each kind has a fixed contract.
 - The Artifacts tab lists installed web apps and Pages. Workspaces remains available in the Containers section and keeps its existing links.
 - Running cards show the installed preview image and identify the exact version or branch. The phone does not open additional app frames to draw previews.
 - The library starts the approved revision, an installed tag, or an existing branch. Starting a branch does not create a working copy. Service connection changes still require the desktop review.
+- **Marketplace** uses the host's configured GitLab source and shows families and variants. The phone can browse, search, rescan and install Pages and web apps. Apps with service requirements use the same staged revision and binding validation as desktop, and install stopped. Source configuration, GitLab sign-in, forking and publishing stay on desktop.
 - The viewer uses the existing isolated runner frame or sandboxed Page endpoint. Opening a viewer link does not start a runner.
 - The viewer follows the visible viewport and hides the main tab bar. The runner selector switches in place and keeps a bounded number of frames loaded. Leaving the viewer does not stop any runner.
 - Tap or pull up on the Harbour bar to show all running artifacts. Tap a runner card to switch. Swipe up on a card, or select its Stop button, to review a stop. A confirmed stop affects only that runner.
