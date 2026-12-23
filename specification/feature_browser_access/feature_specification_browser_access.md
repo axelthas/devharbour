@@ -44,13 +44,20 @@ extend them. At most one browser grant exists at a time.
 
 - Chromium runs in a separate Node process (`scripts/browser-host.mjs`). When the dashboard
   runs as root, the process runs as UID and GID 65534 without supplementary groups, so it
-  cannot use the Docker socket. Its environment contains only `PATH`, `HOME`, `TMPDIR`, `LANG`
-  and `PLAYWRIGHT_BROWSERS_PATH`. `HOME` is a private temporary directory.
+  cannot use the Docker socket. Its environment contains only `PATH`, `HOME`, `TMPDIR`, `LANG`,
+  `PLAYWRIGHT_BROWSERS_PATH` and `DEVHARBOUR_BROWSER_HOST_RULES`. `HOME` is a private temporary
+  directory.
 - The browser server listens on loopback with an unguessable WebSocket path. The dashboard
   connects to it with the Playwright client.
 - Every request and WebSocket is checked. The browser loads the dashboard origin, HTTPS
   services of the same tailnet for a MagicDNS origin, or `.localhost` services for a loopback
   dashboard. It blocks all other origins. Service workers, downloads and pop-ups are blocked.
+- Requests are checked on the network route. A WebSocket is checked in the page when the page
+  creates it, and a refused address throws `SecurityError`. An allowed socket is the native
+  WebSocket object, because clients such as noVNC reject a replacement object.
+- Chromium resolves only the dashboard host and the hosts of the allowed service origins
+  (`--host-resolver-rules`). This limit also holds for workers and for a page that works around
+  the page check. It limits hosts, not schemes or ports.
 - `navigate_browser` accepts only a path on the dashboard origin.
 
 ## Lifecycle

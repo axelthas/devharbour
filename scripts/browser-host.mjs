@@ -2,6 +2,7 @@
  * Run one Playwright Chromium server for a DevHarbour browser grant. The dashboard starts this
  * process as an unprivileged user with a private HOME and no dashboard secrets. It prints the
  * loopback WebSocket endpoint once, then stops the browser when stdin closes or on SIGTERM.
+ * DEVHARBOUR_BROWSER_HOST_RULES names the only hosts that Chromium may resolve.
  */
 import { randomBytes } from 'node:crypto';
 import { chromium } from 'playwright';
@@ -17,6 +18,14 @@ function stopper(server) {
 	};
 }
 
+/** Read the host rules of the dashboard; refuse to start a browser without valid rules. */
+function hostRules() {
+	const rules = process.env.DEVHARBOUR_BROWSER_HOST_RULES ?? '';
+	if (!/^MAP \* ~NOTFOUND(, EXCLUDE [A-Za-z0-9.*:[\]-]+)+$/.test(rules))
+		throw new Error('DEVHARBOUR_BROWSER_HOST_RULES is missing or invalid');
+	return rules;
+}
+
 /** Start Chromium on loopback with an unguessable path and report only the endpoint. */
 async function main() {
 	const server = await chromium.launchServer({
@@ -28,7 +37,12 @@ async function main() {
 		handleSIGTERM: false,
 		handleSIGHUP: false,
 		// Keep Chromium from contacting Google services in the background.
-		args: ['--no-pings', '--disable-sync', '--disable-domain-reliability']
+		args: [
+			'--no-pings',
+			'--disable-sync',
+			'--disable-domain-reliability',
+			`--host-resolver-rules=${hostRules()}`
+		]
 	});
 	const stop = stopper(server);
 	process.stdout.write(`${JSON.stringify({ wsEndpoint: server.wsEndpoint() })}\n`);
