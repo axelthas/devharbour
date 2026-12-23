@@ -98,6 +98,7 @@ RUN node node_modules/playwright/cli.js install --with-deps --only-shell chromiu
 COPY --from=builder /app/build /app/build
 COPY scripts/devcontainer-agent.mjs /app/scripts/devcontainer-agent.mjs
 COPY scripts/tests/runtime-browser-smoke.mjs /app/scripts/tests/runtime-browser-smoke.mjs
+COPY scripts/browser-host.mjs /app/scripts/browser-host.mjs
 # Settings reuses Python validation and the same host-CLI lock, never a second writer.
 COPY scripts/devharbour*.py scripts/devharbour.schema.json scripts/run-dashboard.sh /app/scripts/
 COPY plugins/tern-dev-bootstrap.sh /opt/dashboard/plugins/tern-dev-bootstrap.sh

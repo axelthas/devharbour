@@ -6,8 +6,12 @@
  *
  * `open_shell` starts a persistent shell; `execute` with its `shell_id` types a command into
  * it. Without `shell_id`, `execute` starts one process per call, as before.
+ *
+ * A browser target is a signed-in DevHarbour browser without a shell. The display tools work on
+ * its page, and `navigate_browser` opens dashboard paths when the grant allows input.
  */
 import { BRAIN_GRANT_MINUTES, type BrainGrantMinutes } from '../../brainTypes.js';
+import { browserLocation, captureBrowser, navigateBrowser, openBrowserFrames } from './browser.js';
 import { publicRecordingOrigin, RECORDING_LIMITS, recordingScope } from './recordings.js';
 import type { BrainExecution, BrainGrant } from './state.js';
 import { GOAL_LIMIT, brainDocker, brainState, recordAudit } from './state.js';
@@ -125,7 +129,7 @@ export const BRAIN_TOOLS: ToolDefinition[] = [
 		name: 'capture_screenshot',
 		title: 'Capture a granted container display',
 		description:
-			'Capture the granted display and return a private dashboard link when configured. Requires a target_id from list_targets with screenshot_allowed true. No input goes to the display. Use crop to read one region of the display in full detail. The result reports the display size and the captured region, so image pixels map to display pixels.',
+			'Capture the granted display, or the page of a granted DevHarbour browser, and return a private dashboard link when configured. Requires a target_id from list_targets with screenshot_allowed true. No input goes to the display. Use crop to read one region of the display in full detail. The result reports the display size and the captured region, so image pixels map to display pixels.',
 		inputSchema: {
 			type: 'object',
 			properties: { target_id: id, ...DISPLAY_PROPERTIES },
@@ -138,7 +142,7 @@ export const BRAIN_TOOLS: ToolDefinition[] = [
 		name: 'interact_display',
 		title: 'Click and type on a granted display',
 		description:
-			'Send pointer and key actions to the granted display, wait for it to settle, then capture it like capture_screenshot. Requires a target_id from list_targets with input_allowed true. Coordinates are full display pixels: convert from a scaled or cropped image with the reported display size and region. Actions run in order in one shared VNC session; every button and modifier is released at the end. Input can change or start operations in the applications on the display. Do not send input that the user did not ask for.',
+			'Send pointer and key actions to the granted display or DevHarbour browser page, wait for it to settle, then capture it like capture_screenshot. Requires a target_id from list_targets with input_allowed true. Coordinates are full display pixels: convert from a scaled or cropped image with the reported display size and region. Actions run in order in one shared VNC session or in the browser page; every button and modifier is released at the end. Input can change or start operations in the applications on the display. Do not send input that the user did not ask for.',
 		inputSchema: {
 			type: 'object',
 			properties: {
@@ -227,6 +231,27 @@ export const BRAIN_TOOLS: ToolDefinition[] = [
 			additionalProperties: false
 		},
 		annotations: { destructiveHint: false, openWorldHint: false }
+	},
+	{
+		name: 'navigate_browser',
+		title: 'Open a DevHarbour page in a granted browser',
+		description:
+			'Open a dashboard path, such as / or /apps/devharbour/settings, in a granted DevHarbour browser and wait for the page to load. Requires a browser target from list_targets with input_allowed true. The browser is signed in as the operator: pages can start operations, so open only what the user asked for. Returns the location and title; capture the page with capture_screenshot.',
+		inputSchema: {
+			type: 'object',
+			properties: {
+				target_id: id,
+				path: {
+					type: 'string',
+					minLength: 1,
+					maxLength: 2048,
+					description: 'Dashboard path that starts with one /'
+				}
+			},
+			required: ['target_id', 'path'],
+			additionalProperties: false
+		},
+		annotations: { readOnlyHint: false, destructiveHint: true, openWorldHint: false }
 	},
 	...([false, true] as const).map((stop) => ({
 		name: stop ? 'stop_display_recording' : 'get_display_recording',
@@ -666,14 +691,19 @@ async function displayTool(
 	links.grantId = grant.id;
 	describe(
 		grant.containerName,
-		actions ? `Display input: ${summarizeActions(actions)}` : 'Capture container display'
+		actions
+			? `Display input: ${summarizeActions(actions)}`
+			: grant.kind === 'browser'
+				? 'Capture browser page'
+				: 'Capture container display'
 	);
 	if (!grant.allowScreenshot)
 		throw new BrainAccessError('The operator did not allow screenshots for this grant.', 403);
 	if (actions && !grant.allowInput)
 		throw new BrainAccessError('The operator did not allow display input for this grant.', 403);
-	const info = await brainDocker().getContainer(grant.containerId).inspect();
-	if (info.Id !== grant.containerId || info.State.StartedAt !== grant.startedAt)
+	const browser = grant.kind === 'browser';
+	const info = browser ? undefined : await brainDocker().getContainer(grant.containerId).inspect();
+	if (info && (info.Id !== grant.containerId || info.State.StartedAt !== grant.startedAt))
 		throw new BrainAccessError('The container run changed. Ask the operator for a new grant.', 410);
 	if (delivery === 'public' && !publicShare)
 		throw new ScreenshotError(
@@ -684,7 +714,7 @@ async function displayTool(
 		throw new ScreenshotError('File delivery requires the authenticated MCP listener.', 502);
 	if (delivery === 'link' && !origin)
 		throw new ScreenshotError('Set the DevHarbour dashboard ORIGIN to create browser links.', 502);
-	const captured = await captureDisplay(info, {
+	const options = {
 		boost,
 		quality,
 		crop,
@@ -698,7 +728,10 @@ async function displayTool(
 					throw new BrainAccessError('Display input access ended.', 410);
 			}
 		}
-	});
+	};
+	const captured = info
+		? await captureDisplay(info, options)
+		: await captureBrowser(grant.id, options);
 	if ((await liveGrant(targetId)) !== grant || !screenshotGrantIsCurrent(grant))
 		throw new BrainAccessError('Screenshot access ended.', 410);
 	return deliverCapture(grant, captured, delivery, { origin, publicShare, files });
@@ -822,6 +855,16 @@ async function recordingTool(
 			'The operator did not allow screenshots for this grant or access ended.',
 			403
 		);
+	const authorize = async () => {
+		if ((await liveGrant(id)) !== grant || !screenshotGrantIsCurrent(grant))
+			throw new BrainAccessError('Display recording access ended.', 410);
+	};
+	if (grant.kind === 'browser')
+		return success(
+			recordings.start(grant, undefined, { seconds, fps, crop }, authorize, (region, signal) =>
+				openBrowserFrames(grant.id, region, signal)
+			)
+		);
 	const info = await brainDocker().getContainer(grant.containerId).inspect();
 	if (
 		info.Id !== grant.containerId ||
@@ -829,12 +872,40 @@ async function recordingTool(
 		info.State.StartedAt !== grant.startedAt
 	)
 		throw new BrainAccessError('The container run changed. Ask the operator for a new grant.', 410);
-	return success(
-		recordings.start(grant, info, { seconds, fps, crop }, async () => {
-			if ((await liveGrant(id)) !== grant || !screenshotGrantIsCurrent(grant))
-				throw new BrainAccessError('Display recording access ended.', 410);
-		})
-	);
+	return success(recordings.start(grant, info, { seconds, fps, crop }, authorize));
+}
+
+/** Refuse shell tools for a browser target, which has no shell. */
+function shellTarget(grant: BrainGrant): BrainGrant {
+	if (grant.kind === 'browser')
+		throw new ToolInputError(
+			'This target is a DevHarbour browser without a shell. Use capture_screenshot, interact_display, navigate_browser or a display recording.'
+		);
+	return grant;
+}
+
+/** Open a dashboard path in a granted browser. Requires the input permission. */
+async function navigationTool(
+	input: unknown,
+	describe: (target: string | undefined, detail: string) => void,
+	links: AuditLinks
+): Promise<ToolResult> {
+	const args = argumentsOf(input, ['target_id', 'path']);
+	const targetId = text(args, 'target_id', true, 64);
+	const path = text(args, 'path', true, 2048);
+	const grant = await liveGrant(targetId);
+	links.grantId = grant.id;
+	describe(grant.containerName, `Open ${path}`);
+	if (grant.kind !== 'browser')
+		throw new ToolInputError('navigate_browser needs a browser target from list_targets.');
+	if (!grant.allowInput)
+		throw new BrainAccessError('The operator did not allow input for this browser grant.', 403);
+	const page = await navigateBrowser(grant.id, path, async () => {
+		const current = await liveGrant(targetId);
+		if (current !== grant || !current.allowInput || !screenshotGrantIsCurrent(current))
+			throw new BrainAccessError('Browser input access ended.', 410);
+	});
+	return success({ target_id: grant.id, ...page, ...grantExpiry(grant.id) });
 }
 
 async function runTool(
@@ -847,6 +918,7 @@ async function runTool(
 		return displayTool(name === 'interact_display', input, describe, links);
 	if (['start_display_recording', 'get_display_recording', 'stop_display_recording'].includes(name))
 		return recordingTool(name, input, describe, links);
+	if (name === 'navigate_browser') return navigationTool(input, describe, links);
 	if (name === 'list_targets') {
 		argumentsOf(input, []);
 		pruneExpiredGrants();
@@ -866,6 +938,7 @@ async function runTool(
 					user: view.user,
 					...(view.intent ? { intent: view.intent } : {}),
 					...(view.workdir ? { workdir: view.workdir } : {}),
+					...(grant.kind === 'browser' ? { location: browserLocation(grant.id) } : {}),
 					expires_at: view.expiresAt,
 					seconds_left: secondsLeft(grant),
 					...timeRequestResult(grant),
@@ -896,7 +969,7 @@ async function runTool(
 			brainState.grants.get(targetId)?.containerName ?? targetId,
 			`open shell ${shellName ?? '(default name)'}`
 		);
-		const grant = await liveGrant(targetId);
+		const grant = shellTarget(await liveGrant(targetId));
 		const execution = await openShell(grant, { name: shellName, workdir });
 		links.executionId = execution.id;
 		await waitForPrompt(execution, wait * 1000);
@@ -965,7 +1038,7 @@ async function runTool(
 		}
 		describe(brainState.grants.get(targetId)?.containerName ?? targetId, command);
 		const goal = goalOf(args);
-		const grant = await liveGrant(targetId);
+		const grant = shellTarget(await liveGrant(targetId));
 		const execution = await startExecution(grant, {
 			command,
 			goal,

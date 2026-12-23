@@ -10,6 +10,7 @@
 	import { isEndingSoon } from '$lib/brainAlerts';
 	import { errorMessage } from '$lib/requests';
 	import BrainActivity from './BrainActivity.svelte';
+	import BrainBrowserGrant from './BrainBrowserGrant.svelte';
 
 	interface Props {
 		access: BrainAccess;
@@ -242,6 +243,7 @@
 					Follow app
 				</label>
 			{/if}
+			<BrainBrowserGrant {access} />
 			<BrainActivity {access} {onOpenTerminal} {onHoverGrant} />
 		{/if}
 	</div>

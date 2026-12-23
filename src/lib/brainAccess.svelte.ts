@@ -5,6 +5,7 @@
 import { getContext, setContext } from 'svelte';
 import { SvelteSet } from 'svelte/reactivity';
 import type {
+	BrainBrowserGrantRequest,
 	BrainController,
 	BrainExecutionStatus,
 	BrainExecutionView,
@@ -177,6 +178,16 @@ export class BrainAccess {
 
 	async grant(request: BrainGrantRequest): Promise<void> {
 		await requestJson('/api/brain/grants', {
+			method: 'POST',
+			headers: { 'Content-Type': 'application/json' },
+			body: JSON.stringify(request)
+		});
+		await this.refresh();
+	}
+
+	/** Open a signed-in DevHarbour browser for Brain. */
+	async grantBrowser(request: BrainBrowserGrantRequest): Promise<void> {
+		await requestJson('/api/brain/browser', {
 			method: 'POST',
 			headers: { 'Content-Type': 'application/json' },
 			body: JSON.stringify(request)
