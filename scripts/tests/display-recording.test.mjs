@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { access, writeFile } from 'node:fs/promises';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { after, before, test } from 'node:test';
-import { fakeDocker, loadBrain, runningContainer, target } from './brain-harness.mjs';
+import { callWithWork, fakeDocker, loadBrain, runningContainer, target } from './brain-harness.mjs';
 
 let brain;
 before(async () => {
@@ -67,7 +67,7 @@ function setup(t, { fail = false, allowScreenshot = true } = {}) {
 		brain.access.revokeGrant(grant.id, 'test cleanup');
 	});
 	const call = (name, args) =>
-		brain.recordings.recordingScope.run(store, () => brain.tools.callTool(name, args));
+		brain.recordings.recordingScope.run(store, () => callWithWork(brain, name, args));
 	return { call, grant, store, seen, info };
 }
 

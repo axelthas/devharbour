@@ -10,6 +10,7 @@
 	import { isEndingSoon } from '$lib/brainAlerts';
 	import { errorMessage } from '$lib/requests';
 	import BrainActivity from './BrainActivity.svelte';
+	import BrainToolHistory from './BrainToolHistory.svelte';
 	import BrainBrowserGrant from './BrainBrowserGrant.svelte';
 	import BrainBrowserWatch from './BrainBrowserWatch.svelte';
 
@@ -38,13 +39,22 @@
 
 	const uid = $props.id();
 	const TOOLS = [
+		'set_session',
 		'list_targets',
 		'open_shell',
 		'execute',
 		'read_output',
 		'write_stdin',
 		'cancel_execution',
-		'request_more_time'
+		'request_more_time',
+		'capture_screenshot',
+		'interact_display',
+		'navigate_browser',
+		'read_browser_page',
+		'act_in_browser',
+		'start_display_recording',
+		'get_display_recording',
+		'stop_display_recording'
 	];
 	const PRESETS: [string, number][] = [
 		['⅓', 1 / 3],
@@ -63,6 +73,13 @@
 	} as const;
 	let failure = $state('');
 	let revoking = $state(false);
+	let accessOpen = $state(false);
+	const attention = $derived(
+		ending > 0 || (status?.grants.some((grant) => grant.timeRequest?.status === 'pending') ?? false)
+	);
+	$effect(() => {
+		if (attention || access.focusRequest) accessOpen = true;
+	});
 
 	async function revokeAll() {
 		if (revoking || !confirm('Revoke every Brain grant and stop the running commands?')) return;
@@ -246,7 +263,18 @@
 			{/if}
 			<BrainBrowserWatch {access} />
 			<BrainBrowserGrant {access} />
-			<BrainActivity {access} {onOpenTerminal} {onHoverGrant} />
+			{#if status.grants.length}
+				<details class="mb-4" bind:open={accessOpen}>
+					<summary
+						class="cursor-pointer rounded-lg border border-[#d8dee9] px-3 py-2 font-semibold dark:border-[#4c566a]"
+						>Manage access · {status.grants.length} granted</summary
+					>
+					<div class="mt-3">
+						<BrainActivity {access} {onOpenTerminal} {onHoverGrant} grantsOnly />
+					</div>
+				</details>
+			{/if}
+			<BrainToolHistory {status} onOpen={onOpenTerminal} onStop={(id) => access.stop(id)} />
 		{/if}
 	</div>
 </section>

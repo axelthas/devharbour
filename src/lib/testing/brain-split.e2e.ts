@@ -86,7 +86,30 @@ async function expectNoPageOverflow(page: Page) {
 async function mockBrain(page: Page) {
 	await page.route('**/api/brain', async (route) => {
 		await route.fulfill({
-			json: { enabled: true, grants: [grant], executions: [running, finished], audit: [refused] }
+			json: {
+				enabled: true,
+				grants: [grant],
+				executions: [running, finished],
+				audit: [
+					refused,
+					...[running, finished].map((run) => ({
+						at: run.startedAt,
+						callId: run.id,
+						executionId: run.id,
+						tool: 'execute',
+						outcome: 'ok',
+						detail: '',
+						target: grant.containerName,
+						goal: run.goal,
+						work: {
+							id: 'fixture-session',
+							agent: 'Fixture agent',
+							sessionName: 'Brain pane check',
+							goal: grant.intent
+						}
+					}))
+				]
+			}
 		});
 	});
 	await page.route('**/api/brain/executions/**', async (route) => {
@@ -115,10 +138,17 @@ test('desktop: split remains interactive, resizes and opens terminals only on re
 	await page.goto('/');
 	const pane = page.getByRole('complementary', { name: 'Brain' });
 	await expect(pane).toBeVisible();
-	await expect(pane.getByTestId('brain-intent')).toHaveText(
-		'Working on Improve the Brain split view'
-	);
-	await expect(pane.getByText('Wait for the fixture command.')).toBeVisible();
+	await expect(pane.getByText('Overall goal: Improve the Brain split view')).toBeVisible();
+	const session = pane.getByRole('button', { name: 'Fixture agent' });
+	await expect(session).toHaveAttribute('aria-expanded', 'true');
+	await session.click();
+	await expect(session).toHaveAttribute('aria-expanded', 'false');
+	await expect(pane.getByTestId('brain-step')).toHaveCount(0);
+	await expect(pane.getByText('Overall goal: Improve the Brain split view')).toBeVisible();
+	await session.click();
+	await expect(pane.getByTestId('brain-step')).toHaveCount(2);
+	await pane.getByText('Manage access · 1 granted').click();
+	await expect(pane.getByTestId('brain-step')).toHaveCount(2);
 	await expect(pane.getByLabel('Command output').first()).toHaveText('fixture output');
 	await pane.getByRole('button', { name: /Show the completed result\./ }).click();
 	await expect(pane.getByLabel('Command output')).toHaveCount(2);
@@ -155,19 +185,16 @@ test('mobile: the Brain strip opens the grouped command view', async ({ page }) 
 	await expect(strip).toContainText('Wait for the fixture command.');
 	await strip.click();
 	await expect(page).toHaveURL(/\/mobile\/brain$/);
-	await expect(page.getByTestId('brain-intent')).toHaveText(
-		'Working on Improve the Brain split view'
-	);
+	await expect(page.getByText('Overall goal: Improve the Brain split view')).toBeVisible();
 	const step = page.getByTestId('brain-step').filter({ hasText: 'Wait for the fixture command.' });
 	await expect(step).toContainText('running');
-	await expect(page.getByRole('button', { name: 'Collapse fixture_container' })).toHaveCount(0);
 	await expect(page.getByRole('link', { name: 'Brain' })).toHaveAttribute('aria-current', 'page');
-	await expectNoPageOverflow(page);
-	await step.click();
-	await expect(page).toHaveURL(/\/mobile\/brain\/x_fixture$/);
-	await expect(page.getByRole('heading', { name: 'Wait for the fixture command.' })).toBeVisible();
-	await expect(page.getByLabel('Command output')).toHaveText('fixture output');
-	await expect(page.getByTestId('brain-open-terminal')).toHaveText('Open terminal to take over');
+	await expect(step.getByLabel('Command output')).toHaveText('fixture output');
+	await step.getByRole('button', { name: /Wait for the fixture command/ }).click();
+	await expect(step.getByLabel('Command output')).toHaveCount(0);
+	await step.getByRole('button', { name: /Wait for the fixture command/ }).click();
+	await expect(step.getByLabel('Command output')).toHaveText('fixture output');
+	await expect(page).toHaveURL(/\/mobile\/brain$/);
 	await expectNoPageOverflow(page);
 	// The long command and its long output wrap on the narrowest supported phone.
 	await page.setViewportSize({ width: 320, height: 640 });
@@ -210,14 +237,12 @@ test('mobile: Brain terminals appear only when opened and closing does not stop 
 
 	// Viewing the command and output does not add a terminal.
 	await page.locator('nav[aria-label="Sections"] a[href="/mobile/brain"]').click();
-	await page.getByTestId('brain-step').filter({ hasText: 'Wait for the fixture command.' }).click();
 	await expect(page.getByLabel('Command output')).toHaveText('fixture output');
 	await page.locator('nav[aria-label="Sections"] a[href="/mobile/terminals"]').click();
 	await expect(page.locator('a[href^="/mobile/terminals/brain/"]')).toHaveCount(0);
 
 	// Opening one viewer adds just that execution. Back returns to the selected list.
 	await page.locator('nav[aria-label="Sections"] a[href="/mobile/brain"]').click();
-	await page.getByTestId('brain-step').filter({ hasText: 'Wait for the fixture command.' }).click();
 	await page.getByTestId('brain-open-terminal').click();
 	await expect(page).toHaveURL(/\/mobile\/terminals\/brain\/x_fixture$/);
 	await page.getByTestId('mobile-back').click();
@@ -238,8 +263,15 @@ test('mobile: Brain terminals appear only when opened and closing does not stop 
 	await expect(
 		page.getByTestId('brain-step').filter({ hasText: 'Wait for the fixture command.' })
 	).toContainText('running');
-	await page.getByTestId('brain-step').filter({ hasText: 'Show the completed result.' }).click();
-	await page.getByTestId('brain-open-terminal').click();
+	await page
+		.getByTestId('brain-step')
+		.getByRole('button', { name: /Show the completed result/ })
+		.click();
+	await page
+		.getByTestId('brain-step')
+		.filter({ hasText: 'Show the completed result.' })
+		.getByTestId('brain-open-terminal')
+		.click();
 	await expect(page).toHaveURL(/\/mobile\/terminals\/brain\/x_done$/);
 	await page.getByTestId('mobile-back').click();
 	await expect(page.locator('a[href^="/mobile/terminals/brain/"]')).toHaveCount(1);

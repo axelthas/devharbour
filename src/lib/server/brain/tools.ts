@@ -10,7 +10,12 @@
  * A browser target is a signed-in DevHarbour browser without a shell. The display tools work on
  * its page, and `navigate_browser` opens dashboard paths when the grant allows input.
  */
-import { BRAIN_GRANT_MINUTES, type BrainGrantMinutes } from '../../brainTypes.js';
+import { randomUUID } from 'node:crypto';
+import {
+	BRAIN_GRANT_MINUTES,
+	type BrainGrantMinutes,
+	type BrainWorkContext
+} from '../../brainTypes.js';
 import { browserLocation, captureBrowser, navigateBrowser, openBrowserFrames } from './browser.js';
 import {
 	actInBrowser,
@@ -124,7 +129,7 @@ const DISPLAY_PROPERTIES = {
 };
 const DISPLAY_ARGUMENTS = ['target_id', 'brighten', 'quality', 'delivery', 'crop'];
 
-export const BRAIN_TOOLS: ToolDefinition[] = [
+const TOOL_DEFINITIONS: ToolDefinition[] = [
 	{
 		name: 'list_targets',
 		title: 'List granted containers',
@@ -495,6 +500,101 @@ export const BRAIN_TOOLS: ToolDefinition[] = [
 	}
 ];
 
+const workSessions = new Map<string, BrainWorkContext>();
+const WORK_LIMIT = 200;
+const operatorGoal = {
+	type: 'string',
+	minLength: 1,
+	maxLength: GOAL_LIMIT,
+	description: 'One short sentence explaining the purpose to the operator. Never include secrets.'
+};
+const onlyReads = (tool: ToolDefinition) => tool.annotations?.readOnlyHint === true;
+
+export const BRAIN_TOOLS: ToolDefinition[] = [
+	{
+		name: 'set_session',
+		title: 'Report your work session',
+		description:
+			'Report your agent, optional chat name, and overall goal. Pass the returned work_id to later calls. Resend work_id to update that same work session. This does not grant access.',
+		inputSchema: {
+			type: 'object',
+			additionalProperties: false,
+			properties: {
+				work_id: id,
+				agent: { ...id, maxLength: 80 },
+				session_name: { ...id, maxLength: 120 },
+				goal: operatorGoal
+			},
+			required: ['agent', 'goal']
+		}
+	},
+	...TOOL_DEFINITIONS.map((tool) => {
+		const required = (tool.inputSchema.required as string[] | undefined) ?? [];
+		return {
+			...tool,
+			inputSchema: {
+				...tool.inputSchema,
+				properties: {
+					...(tool.inputSchema.properties as Arguments),
+					goal: operatorGoal,
+					work_id: {
+						...id,
+						description: 'Work identifier returned by set_session. This is not a grant.'
+					}
+				},
+				required: onlyReads(tool) ? required : [...new Set([...required, 'goal', 'work_id'])]
+			}
+		};
+	})
+];
+
+/** Read the optional explicit context. Missing context never inherits another chat. */
+function workOf(id: string | undefined): BrainWorkContext | undefined {
+	if (id === undefined) return undefined;
+	const work = workSessions.get(id);
+	if (!work) throw new ToolInputError('Unknown work_id. Call set_session first.');
+	return work;
+}
+
+/** Register or update a bounded, process-local work session. */
+export function registerBrainWork(args: Arguments): BrainWorkContext {
+	const workId = text(args, 'work_id', false, 64);
+	const previous = workSessions.get(workId ?? '');
+	if (workId !== undefined && !previous)
+		throw new ToolInputError('Unknown work_id. Start a new work session.');
+	const agent = text(args, 'agent', true, 80).trim();
+	if (!agent) throw new ToolInputError('agent must not be blank.');
+	const sessionName = text(args, 'session_name', false, 120)?.trim();
+	const work = { id: previous?.id ?? randomUUID(), agent, sessionName, goal: goalOf(args) };
+	workSessions.delete(work.id);
+	workSessions.set(work.id, work);
+	if (workSessions.size > WORK_LIMIT) {
+		const oldest = workSessions.keys().next().value;
+		if (oldest) workSessions.delete(oldest);
+	}
+	return work;
+}
+
+/** Record only typed summaries; never copy tool payloads, URLs or output into activity. */
+function activityResult(result: ToolResult): string | undefined {
+	const data = result.structuredContent;
+	if (!data) return undefined;
+	if (typeof data.exit_code === 'number') return `Exit ${data.exit_code}`;
+	if (Array.isArray(data.targets)) return `${data.targets.length} targets`;
+	if (data.ready === true) return 'Ready';
+	const states = [
+		'running',
+		'stopping',
+		'stopped',
+		'recording',
+		'finalizing',
+		'ready',
+		'pending',
+		'failed'
+	];
+	return typeof data.status === 'string' && states.includes(data.status) ? data.status : undefined;
+}
+
 /** Invalid tool input; reported to Brain as a tool error, not a protocol error. */
 class ToolInputError extends Error {}
 
@@ -656,17 +756,47 @@ export async function callTool(name: string, input: unknown): Promise<ToolResult
 	let target: string | undefined;
 	let detail = '';
 	const links: AuditLinks = {};
+	const callId = randomUUID();
+	let work: BrainWorkContext | undefined;
+	let policyFailure: string | undefined;
 	try {
+		if (name === 'set_session') {
+			work = registerBrainWork(argumentsOf(input, ['work_id', 'agent', 'session_name', 'goal']));
+			recordAudit({ callId, tool: name, work, goal: work.goal, detail: '', outcome: 'ok' });
+			return success({ work_id: work.id });
+		}
+		const tool = TOOL_DEFINITIONS.find((candidate) => candidate.name === name);
+		if (!tool) throw new ToolInputError('Unknown tool.');
+		const keys = Object.keys((tool.inputSchema.properties as Arguments) ?? {});
+		const { work_id, goal, ...args } = argumentsOf(input, [...keys, 'work_id', 'goal']);
+		policyFailure = 'Invalid work session';
+		work = workOf(text({ work_id }, 'work_id', false, 64));
+		policyFailure = 'Missing or invalid call goal';
+		if (goal !== undefined || !onlyReads(tool)) links.goal = goalOf({ goal });
+		policyFailure = 'Overall goal not set';
+		if (!onlyReads(tool) && !work)
+			throw new ToolInputError('Set an overall goal with set_session and pass work_id.');
+		policyFailure = undefined;
+		if (name === 'execute') args.goal = links.goal;
 		const result = await runTool(
 			name,
-			input,
+			args,
 			(value, description) => {
 				target = value;
 				detail = description;
 			},
 			links
 		);
-		recordAudit({ tool: name, target, detail, outcome: 'ok', ...links });
+		recordAudit({
+			callId,
+			work,
+			tool: name,
+			target,
+			detail,
+			result: activityResult(result),
+			outcome: 'ok',
+			...links
+		});
 		return result;
 	} catch (cause) {
 		const known =
@@ -680,6 +810,9 @@ export async function callTool(name: string, input: unknown): Promise<ToolResult
 			(cause instanceof BrainAccessError && [403, 404, 410].includes(cause.status)) ||
 			(cause instanceof BrainExecutionError && cause.status === 404);
 		recordAudit({
+			callId,
+			work,
+			result: policyFailure,
 			tool: name,
 			target,
 			detail: detail || message,
@@ -707,7 +840,7 @@ function goalOf(args: Arguments): string {
 	const goal = text(args, 'goal', false, GOAL_LIMIT)?.trim();
 	if (!goal)
 		throw new ToolInputError(
-			'goal is required: one short sentence that tells the operator what the command should accomplish'
+			'goal is required: one short sentence that tells the operator what the call should accomplish'
 		);
 	return goal;
 }

@@ -38,11 +38,20 @@
 		/** Pointer over a group, for highlighting its container row; null when it leaves */
 		onHoverGrant?: (containerId: string | null) => void;
 		compact?: boolean;
+		/** Show live access controls without rendering a second activity feed. */
+		grantsOnly?: boolean;
 		/** Restrict the view to one artifact runner, including retained commands after revocation. */
 		containerName?: string;
 	}
 
-	let { access, onOpenTerminal, onHoverGrant, compact = false, containerName }: Props = $props();
+	let {
+		access,
+		onOpenTerminal,
+		onHoverGrant,
+		compact = false,
+		grantsOnly = false,
+		containerName
+	}: Props = $props();
 
 	const activity = $derived(buildActivity(access.status));
 	let filter = $state<Filter>('all');
@@ -69,7 +78,10 @@
 	});
 
 	const scoped = $derived(
-		activity.groups.filter((group) => !containerName || group.containerName === containerName)
+		activity.groups.filter(
+			(group) =>
+				(!grantsOnly || group.grant) && (!containerName || group.containerName === containerName)
+		)
 	);
 	const visible = $derived(
 		scoped.filter((group) => {
@@ -187,20 +199,22 @@
 />
 
 <div class="grid min-w-0 grid-cols-1 content-start gap-4">
-	<div class="flex flex-wrap items-center gap-1" role="group" aria-label="Show commands">
-		{#each FILTERS as [id, label] (id)}
-			<button
-				type="button"
-				aria-pressed={filter === id}
-				onclick={() => (filter = id)}
-				class="rounded-full px-3 py-1 text-xs font-medium transition-colors {filter === id
-					? 'bg-white text-[#2e3440] shadow-sm dark:bg-[#434c5e] dark:text-[#eceff4]'
-					: 'text-[#4c566a] hover:text-[#2e3440] dark:text-[#d8dee9]/60 dark:hover:text-[#eceff4]'}"
-			>
-				{label}
-			</button>
-		{/each}
-	</div>
+	{#if !grantsOnly}
+		<div class="flex flex-wrap items-center gap-1" role="group" aria-label="Show commands">
+			{#each FILTERS as [id, label] (id)}
+				<button
+					type="button"
+					aria-pressed={filter === id}
+					onclick={() => (filter = id)}
+					class="rounded-full px-3 py-1 text-xs font-medium transition-colors {filter === id
+						? 'bg-white text-[#2e3440] shadow-sm dark:bg-[#434c5e] dark:text-[#eceff4]'
+						: 'text-[#4c566a] hover:text-[#2e3440] dark:text-[#d8dee9]/60 dark:hover:text-[#eceff4]'}"
+				>
+					{label}
+				</button>
+			{/each}
+		</div>
+	{/if}
 
 	{#if failure}
 		<p role="alert" class="text-xs text-[#bf616a]">{failure}</p>
@@ -261,7 +275,7 @@
 							</span>
 						{/if}
 					</div>
-					{#if group.grant?.artifactGoal}
+					{#if !grantsOnly && group.grant?.artifactGoal}
 						<p class="mt-1 text-sm text-[#2e3440] dark:text-[#eceff4]">
 							<span class="text-[#4c566a] dark:text-[#d8dee9]/60">Goal </span>{group.grant
 								.artifactGoal}
@@ -271,7 +285,7 @@
 							No overall goal reported.
 						</p>
 					{/if}
-					{#if group.grant?.intent}
+					{#if !grantsOnly && group.grant?.intent}
 						<p class="mt-1 text-sm text-[#86587f] dark:text-[#b48ead]" data-testid="brain-intent">
 							<span class="text-[#4c566a] dark:text-[#d8dee9]/60">Working on&nbsp;</span>{group
 								.grant.intent}
@@ -300,10 +314,13 @@
 						{:else}
 							<span>Grant ended</span>
 						{/if}
-						<span>· {group.steps.length} {group.steps.length === 1 ? 'command' : 'commands'}</span>
-						{#if group.running}<span class="text-[#d08770] dark:text-[#ebcb8b]"
-								>· {group.running} running</span
-							>{/if}
+						{#if !grantsOnly}
+							<span>· {group.steps.length} {group.steps.length === 1 ? 'command' : 'commands'}</span
+							>
+							{#if group.running}<span class="text-[#d08770] dark:text-[#ebcb8b]"
+									>· {group.running} running</span
+								>{/if}
+						{/if}
 						{#each group.shells as shell (shell.executionId)}
 							<button
 								type="button"
@@ -480,7 +497,7 @@
 				</div>
 			{/if}
 
-			{#if open}
+			{#if open && !grantsOnly}
 				{@const steps = stepsShown(group)}
 				{@const timeline = timelineOf(steps, filter === 'running' ? [] : group.events)}
 				{#if timeline.length}
@@ -570,7 +587,7 @@
 		</section>
 	{/each}
 
-	{#if !containerName && filter !== 'running' && activity.outside.length}
+	{#if !grantsOnly && !containerName && filter !== 'running' && activity.outside.length}
 		<section
 			class="min-w-0 rounded-xl border border-dashed border-[#bf616a]/50 px-4 py-3"
 			aria-label="Refused outside granted containers"
