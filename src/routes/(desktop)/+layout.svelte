@@ -1545,7 +1545,7 @@
 					type="button"
 					class="dock-control text-[#754a77] dark:text-[#d3afd3]"
 					aria-label="Brain"
-					aria-description={brainDockStatus || undefined}
+					aria-describedby={brainDockStatus ? 'brain-dock-status' : undefined}
 					title={brainDockStatus ? `Brain: ${brainDockStatus}` : 'Brain'}
 					aria-pressed={brainPaneOpen}
 					onclick={() => (brainPaneOpen = !brainPaneOpen)}
@@ -1564,6 +1564,8 @@
 						></span>
 					{/if}
 				</button>
+				{#if brainDockStatus}<span id="brain-dock-status" class="sr-only">{brainDockStatus}</span
+					>{/if}
 
 				{#if dockExpanded}
 					<!-- A WAI-ARIA window splitter: drag it, or focus it and use the arrows and Home. -->

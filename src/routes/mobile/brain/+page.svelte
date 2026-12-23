@@ -1,42 +1,23 @@
 <script lang="ts">
-	/**
-	 * Brain tab: the phone form of the desktop split view. One inset group per granted
-	 * container, with Brain's commands newest first and led by their goals. A tap opens the
-	 * command screen; a terminal opens only when the operator asks for one there.
-	 */
+	/** Phone layout for shared Brain tool history and grant controls. */
 	import type { Attachment } from 'svelte/attachments';
-	import { BrainCircuit, Check, Clock, ClockPlus, ShieldAlert, TriangleAlert } from 'lucide-svelte';
-	import { resolve } from '$app/paths';
+	import { BrainCircuit, Check, Clock, ClockPlus } from 'lucide-svelte';
 	import { page } from '$app/state';
 	import BrainToolHistory from '$lib/components/BrainToolHistory.svelte';
 	import { formatRemaining, useBrainAccess } from '$lib/brainAccess.svelte';
-	import {
-		buildActivity,
-		grantEventText,
-		headline,
-		isRunningStep,
-		stepOutcome,
-		stepResult,
-		timelineOf,
-		type BrainActivityGroup,
-		type BrainStep
-	} from '$lib/brainActivity';
+	import { buildActivity, type BrainActivityGroup } from '$lib/brainActivity';
 	import { clockTime, durationLabel, formatCountdown, isEndingSoon } from '$lib/brainAlerts';
 	import { BRAIN_GRANT_MINUTES, type BrainGrantMinutes } from '$lib/brainTypes';
 	import MButton from '$lib/components/mobile/MButton.svelte';
 	import { errorMessage } from '$lib/requests';
-	import MBrainStepIcon, { tone as stepTone } from '$lib/components/mobile/MBrainStepIcon.svelte';
 	import MConfirm from '$lib/components/mobile/MConfirm.svelte';
 	import MGroup from '$lib/components/mobile/MGroup.svelte';
 	import MNavBar from '$lib/components/mobile/MNavBar.svelte';
 	import MRow from '$lib/components/mobile/MRow.svelte';
-	import MSegmented from '$lib/components/mobile/MSegmented.svelte';
 	import MSheet from '$lib/components/mobile/MSheet.svelte';
 
-	type Filter = 'all' | 'running' | 'problems';
 	const brain = useBrainAccess();
 	const activity = $derived(buildActivity(brain?.status ?? null));
-	let filter = $state<Filter>('all');
 	let revoking = $state<BrainActivityGroup | null>(null);
 	/** Grant whose Extend access sheet is open, and the selected duration */
 	let extending = $state<string | null>(null);
@@ -111,43 +92,7 @@
 	}
 	let busy = $state(false);
 	let failure = $state('');
-	/** The group that the Brain strip asked for passes every filter. */
-	const focused = $derived(brain?.focusRequest?.grantId ?? null);
-
-	/** True when a group has a failed command or a refused call. */
-	function hasProblems(group: BrainActivityGroup): boolean {
-		return group.refused.length > 0 || group.steps.some((step) => stepOutcome(step) === 'failed');
-	}
-
-	const visible = $derived(
-		activity.groups.filter((group) => {
-			if (group.grantId === focused) return true;
-			if (filter === 'running') return group.running > 0;
-			if (filter === 'problems') return hasProblems(group);
-			return true;
-		})
-	);
-	const problemCount = $derived(activity.groups.filter(hasProblems).length);
-
-	/** Newest first: on a phone the latest command is the one the operator looks for. */
-	function stepsShown(group: BrainActivityGroup): BrainStep[] {
-		const steps = filter === 'running' ? group.steps.filter(isRunningStep) : group.steps;
-		return [...steps].reverse();
-	}
-
-	/** Command screen of a step; a shell command adds its command ID. */
-	function commandHref(executionId: string, commandId?: string): string {
-		const base = resolve('/mobile/brain/[id]', { id: executionId });
-		return commandId ? `${base}?command=${encodeURIComponent(commandId)}` : base;
-	}
-
-	function stepHref(step: BrainStep): string {
-		return commandHref(step.executionId, step.commandId);
-	}
-
-	function timeOf(at: string): string {
-		return new Date(at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
-	}
+	const grants = $derived(activity.groups.filter((group) => group.grant));
 
 	/** Grant state under the group: time left and the container user. */
 	function footerOf(group: BrainActivityGroup): string {
@@ -193,29 +138,17 @@
 		</p>
 	{:else}
 		<div class="px-4 pt-4">
-			<BrainToolHistory status={brain.status} mobileLinks />
+			<BrainToolHistory
+				status={brain.status}
+				mobileLinks
+				onOpen={(id) => brain.openTab(id)}
+				onStop={(id) => brain.stop(id)}
+			/>
 		</div>
-		<h2 class="px-4 pt-3 pb-2 text-sm font-semibold text-m-dim">Access and terminals</h2>
-		<MSegmented
-			label="Show"
-			value={filter}
-			onChange={(value) => (filter = value)}
-			options={[
-				{ value: 'all', label: 'All' },
-				{ value: 'running', label: activity.running ? `Running ${activity.running}` : 'Running' },
-				{ value: 'problems', label: problemCount ? `Problems ${problemCount}` : 'Problems' }
-			]}
-		/>
-		{#if activity.groups.length === 0}
-			<p class="px-8 py-8 text-center text-[15px] text-m-dim">
-				No containers are granted. Open a running container and use Grant Brain.
-			</p>
-		{:else if visible.length === 0}
-			<p class="px-8 py-8 text-center text-[15px] text-m-dim">Nothing matches this filter.</p>
-		{/if}
-
-		{#each visible as group (group.grantId)}
-			{@const steps = stepsShown(group)}
+		{#if grants.length}<h2 class="px-4 pt-3 pb-2 text-sm font-semibold text-m-dim">
+				Manage access
+			</h2>{/if}
+		{#each grants as group (group.grantId)}
 			<div
 				{@attach scrollWhenFocused(group.grantId)}
 				class="scroll-mt-4"
@@ -271,80 +204,12 @@
 							{#snippet icon()}<ClockPlus size={16} aria-hidden="true" />{/snippet}
 						</MRow>
 					{/if}
-					{#if group.grant?.intent}
-						<p
-							class="px-4 py-3 text-[15px] leading-snug [overflow-wrap:anywhere]"
-							data-testid="brain-intent"
-						>
-							<span class="text-m-dim">Working on&nbsp;</span><span class="text-m-brain"
-								>{group.grant.intent}</span
-							>
-						</p>
-					{/if}
-					{#each timelineOf(steps, filter === 'running' ? [] : group.events).reverse() as item (item.key)}
-						{#if item.kind === 'step'}
-							{@const step = item.step}
-							<MRow
-								title={step.goal ?? headline(step.command)}
-								subtitle={`${stepResult(step)} · ${timeOf(step.startedAt)}${step.shellName ? ` · shell ${step.shellName}` : ''}`}
-								href={stepHref(step)}
-								tone={stepTone(stepOutcome(step))}
-								testid="brain-step"
-							>
-								{#snippet icon()}<MBrainStepIcon outcome={stepOutcome(step)} />{/snippet}
-							</MRow>
-						{:else}
-							{@const text = grantEventText(item.entry)}
-							<MRow
-								title={text.title}
-								subtitle={text.detail ? `${text.detail} · ${timeOf(item.at)}` : timeOf(item.at)}
-								tone="bg-m-brain/15 text-m-brain"
-								testid="brain-event"
-							>
-								{#snippet icon()}
-									{#if item.entry.tool === 'request_more_time'}<BrainCircuit
-											size={16}
-											aria-hidden="true"
-										/>{:else}<ClockPlus size={16} aria-hidden="true" />{/if}
-								{/snippet}
-							</MRow>
-						{/if}
-					{:else}
-						<p class="px-4 py-3 text-[15px] text-m-dim">
-							{filter === 'running' ? 'No running commands.' : 'No commands yet.'}
-						</p>
-					{/each}
-					{#if filter !== 'running'}
-						{#each group.refused as entry (`${entry.at}-${entry.tool}`)}
-							<MRow
-								title={entry.goal ?? entry.tool}
-								subtitle={`${entry.outcome === 'denied' ? 'Refused' : 'Failed'} · ${entry.tool} · ${timeOf(entry.at)}`}
-								tone="bg-m-stop/15 text-m-stop"
-							>
-								{#snippet icon()}<TriangleAlert size={16} aria-hidden="true" />{/snippet}
-							</MRow>
-						{/each}
-					{/if}
 					{#if group.grant}
 						<MRow title="Revoke access" danger onclick={() => (revoking = group)} />
 					{/if}
 				</MGroup>
 			</div>
 		{/each}
-
-		{#if filter !== 'running' && activity.outside.length}
-			<MGroup title="Refused outside granted containers">
-				{#each activity.outside.slice(0, 20) as entry (`${entry.at}-${entry.tool}`)}
-					<MRow
-						title={entry.goal ?? entry.tool}
-						subtitle={`${entry.target ?? 'Unknown target'} · ${timeOf(entry.at)}`}
-						tone="bg-m-stop/15 text-m-stop"
-					>
-						{#snippet icon()}<ShieldAlert size={16} aria-hidden="true" />{/snippet}
-					</MRow>
-				{/each}
-			</MGroup>
-		{/if}
 	{/if}
 </div>
 

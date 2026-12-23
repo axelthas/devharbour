@@ -78,12 +78,7 @@
 		ending > 0 || (status?.grants.some((grant) => grant.timeRequest?.status === 'pending') ?? false)
 	);
 	$effect(() => {
-		if (
-			attention ||
-			access.focusRequest ||
-			(status?.executions.length && !status.audit.some((call) => call.callId))
-		)
-			accessOpen = true;
+		if (attention || access.focusRequest) accessOpen = true;
 	});
 
 	async function revokeAll() {
@@ -268,14 +263,18 @@
 			{/if}
 			<BrainBrowserWatch {access} />
 			<BrainBrowserGrant {access} />
-			<details class="mb-4" bind:open={accessOpen}>
-				<summary
-					class="cursor-pointer rounded-lg border border-[#d8dee9] px-3 py-2 font-semibold dark:border-[#4c566a]"
-					>Access and terminals · {status.grants.length} granted</summary
-				>
-				<div class="mt-3"><BrainActivity {access} {onOpenTerminal} {onHoverGrant} /></div>
-			</details>
-			<BrainToolHistory {status} onOpen={onOpenTerminal} />
+			{#if status.grants.length}
+				<details class="mb-4" bind:open={accessOpen}>
+					<summary
+						class="cursor-pointer rounded-lg border border-[#d8dee9] px-3 py-2 font-semibold dark:border-[#4c566a]"
+						>Manage access · {status.grants.length} granted</summary
+					>
+					<div class="mt-3">
+						<BrainActivity {access} {onOpenTerminal} {onHoverGrant} grantsOnly />
+					</div>
+				</details>
+			{/if}
+			<BrainToolHistory {status} onOpen={onOpenTerminal} onStop={(id) => access.stop(id)} />
 		{/if}
 	</div>
 </section>
