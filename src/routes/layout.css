@@ -76,6 +76,18 @@
 	--color-m-term: var(--m-term);
 }
 
+/* iOS can blur below the reported inset. Keep dashboard controls out of that zone.
+ * The sticky header paints the clearance in its own solid colour; viewers have no header. */
+.mobile-nav-bar {
+	padding-top: calc(
+		var(--mobile-safe-area-top, env(safe-area-inset-top, 0px)) + var(--mobile-status-clearance, 0px)
+	);
+}
+
+.ios-home-screen .mobile-nav-bar {
+	--mobile-status-clearance: 28px;
+}
+
 /*
  * WebKit can sample the document canvas as well as the fixed status-bar paint strip.
  * Match the mobile screen before and after client navigation, including short pages.

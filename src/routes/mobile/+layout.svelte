@@ -26,6 +26,10 @@
 	// The layout data seeds the state once; polling owns every later update.
 	const dashboard = provideMobileDashboard(untrack(() => data));
 	const brain = provideBrainAccess();
+	let iosHomeScreen = $state(false);
+	onMount(() => {
+		iosHomeScreen = (navigator as Navigator & { standalone?: boolean }).standalone === true;
+	});
 
 	$effect(() => {
 		dashboard.loadPreferences();
@@ -117,6 +121,7 @@
 
 <div
 	class="mobile-app min-h-dvh bg-m-screen text-m-ink {dashboard.light ? 'mobile-light' : 'dark'}"
+	class:ios-home-screen={iosHomeScreen}
 	data-testid="mobile-app"
 >
 	<!--

@@ -179,6 +179,18 @@ async function checkAppTheme(page) {
 	await expect(page.locator('meta[name="theme-color"]')).not.toHaveAttribute('content', '#0b1220');
 }
 
+/** Check standalone-only header clearance without shrinking the artifact frame. */
+async function checkStatusClearance(page) {
+	await page.goto('/mobile/artifacts');
+	await page.getByTestId('mobile-app').evaluate((element) => {
+		element.style.setProperty('--mobile-safe-area-top', '59px');
+	});
+	const header = page.getByTestId('mobile-nav-bar');
+	await expect(header).toHaveCSS('padding-top', '87px');
+	await expect(header).toHaveCSS('backdrop-filter', 'none');
+	await expect(page.getByTestId('mobile-top-safe-area')).toHaveCSS('height', '59px');
+}
+
 /** Check the exact URL, no navigation, and a selectable fallback on copy failure. */
 async function checkCopyAppLink(page, origin) {
 	const library = new URL('/mobile/artifacts', origin).href;
@@ -282,6 +294,7 @@ async function main() {
 		await checkLaunch(page, origin);
 		await checkCopyAppLink(page, origin);
 		await checkAppTheme(page);
+		await checkStatusClearance(page);
 		await checkViewer(page, item.id);
 		console.log('Mobile artifact launch smoke passed.');
 	} finally {
