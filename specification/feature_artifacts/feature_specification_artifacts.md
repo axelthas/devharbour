@@ -116,9 +116,16 @@ DevHarbour has exactly two artifact kinds. Each kind has a fixed contract.
 - The library starts the approved revision, an installed tag, or an existing branch. Starting a branch does not create a working copy. Service connection changes still require the desktop review.
 - **Marketplace** uses the host's configured GitLab source and shows families and variants. The phone can browse, search, rescan and install Pages and web apps. Apps with service requirements use the same staged revision and binding validation as desktop, and install stopped. Source configuration, GitLab sign-in, forking and publishing stay on desktop.
 - The viewer uses the existing isolated runner frame or sandboxed Page endpoint. Opening a viewer link does not start a runner.
-- The viewer follows the visible viewport and hides the main tab bar. The runner selector switches in place and keeps a bounded number of frames loaded. Leaving the viewer does not stop any runner.
-- Tap or pull up on the Harbour bar to show all running artifacts. Tap a runner card to switch. Swipe up on a card, or select its Stop button, to review a stop. A confirmed stop affects only that runner.
-- The viewer can hide its header, reload its frame, or open in a browser tab. The desktop canvas renders a web app at 1024 pixels and fits it to the phone width. The canvas choice is stored per app on this device.
+- The viewer gives the app the visible viewport minus device safe areas. It reserves no space for a header, tab bar or Harbour bar. The floating **Artifact controls** button opens the controls sheet without resizing or reloading the frame.
+- The controls sheet can switch running artifacts, select a version or branch, reload, or return to the library. The switcher keeps a bounded number of frames loaded. Swipe up on a runner card or select **Stop** to review a stop. A confirmed stop affects only that runner. Leaving the viewer does not stop a runner.
+- On browsers that support it, the controls sheet offers native fullscreen. The normal viewer remains usable without that API. The desktop canvas renders a web app at 1024 pixels and fits it to the phone width. The canvas choice is stored per app on this device.
+
+### Home Screen launch
+
+- Each installed web app has a stable `/artifact-app/<id>/` page and its own standalone manifest identity, scope, start URL and app name. The shortcut uses the DevHarbour icon. A Home Screen launch does not install a DevHarbour Marketplace release, expose a draft, or change the selected version.
+- **Add to Home Screen** in the mobile library, mobile viewer and desktop Inspector opens the setup page for that app. On iPhone or iPad the operator opens it in Safari over HTTPS and uses **Share → Add to Home Screen → Open as Web App → Add**. The phone or tablet must be able to reach the dashboard and its isolated app origin. The OS controls its own status bar and Home indicator.
+- The installed app shows no dashboard controls. It uses the existing sandboxed runner frame and preserves dashboard authentication. Expired sessions show sign-in in the same scope; the app manifest and metadata stay private. The launcher checks the selected runner on return to the foreground and keeps an unchanged frame loaded.
+- Opening a launcher does not start a runner. For a stopped app, **Start app** sends an authenticated request for the selected approved commit. The server rejects a stale selection and does not bypass service review. Updating the selected release does not require reinstalling the Home Screen shortcut.
 
 ### Storage and versions
 

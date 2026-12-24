@@ -8,11 +8,12 @@ const PUBLIC_PATHS = new Set(['/login', '/setup', '/robots.txt', MARKETPLACE_OAU
 
 /** Prevent an embedded service from navigating its frame into the operator UI. */
 function protectDocument(response: Response, route: string | null): Response {
-	// The dock wrapper sets a stricter per-service frame-src and allows only this parent.
+	// These endpoints own their frame policy and never render the operator UI.
 	if (
 		route === '/api/services/dock/[serviceRef]/[port]' ||
 		route === '/api/editor/[id]/frame' ||
-		route === '/api/artifacts/[id]/frame'
+		route === '/api/artifacts/[id]/frame' ||
+		route === '/api/artifacts/pages/[id]/open'
 	)
 		return response;
 	if (!response.headers.get('content-type')?.startsWith('text/html')) return response;
@@ -44,7 +45,12 @@ export const handle: Handle = async ({ event, resolve }) => {
 		)
 			return new Response('Dashboard origin required', { status: 403 });
 	}
-	if (PUBLIC_PATHS.has(event.url.pathname) || event.url.pathname.startsWith('/_app/'))
+	// The app launcher signs in inside its own scope and gates its data and start action.
+	if (
+		PUBLIC_PATHS.has(event.url.pathname) ||
+		event.route.id === '/artifact-app/[id]' ||
+		event.url.pathname.startsWith('/_app/')
+	)
 		return protectDocument(await resolve(event), event.route.id);
 	const session = event.cookies.get(AUTH_COOKIE_NAME);
 	// A Brain browser acts as the operator but must not change Brain access or watch itself.

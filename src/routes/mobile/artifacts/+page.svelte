@@ -2,6 +2,7 @@
 	import { enhance } from '$app/forms';
 	import { resolve } from '$app/paths';
 	import { page } from '$app/state';
+	import { artifactLaunchPath } from '$lib/artifactLaunch';
 	import MArtifactTabs from '$lib/components/mobile/MArtifactTabs.svelte';
 	import { AppWindow, ChevronDown, FileText, Play } from 'lucide-svelte';
 	import MDot from '$lib/components/mobile/MDot.svelte';
@@ -120,6 +121,12 @@
 					<summary
 						class="flex min-h-11 cursor-pointer items-center gap-2 text-sm font-semibold text-m-frost"
 						><ChevronDown size={16} />Details<span class="sr-only"> for {app.name}</span></summary
+					>
+					<a
+						href={resolve(`${artifactLaunchPath(app.id)}?install=1`)}
+						data-sveltekit-reload
+						class="inline-flex min-h-11 items-center text-sm font-semibold text-m-frost"
+						>Add to Home Screen<span class="sr-only"> for {app.name}</span></a
 					>
 					{#if app.description}<p class="pb-3 text-sm text-m-dim">{app.description}</p>{/if}
 					{#if app.versions.length || app.branches.length}

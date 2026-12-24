@@ -614,6 +614,14 @@ async function buildSelected(app: WebApp) {
 	return { build: await buildApp(docker, app.id, archive, runnerImage), plan, secrets };
 }
 
+/** Observe only the selected installed runner without starting it or opening a bridge. */
+export async function selectedWebAppRunKey(app: WebApp): Promise<string | null> {
+	const runner = await ownedRunner(app);
+	return runner?.running
+		? createHash('sha256').update(runner.container.id).digest('hex').slice(0, 16)
+		: null;
+}
+
 /** Start the exact approved commit and record its container and build for later stop and reopen. */
 export async function startWebApp(id: string, expectedCommit?: string) {
 	return exclusive(id, async () => {
