@@ -13,6 +13,7 @@
 	import ReleaseLane from '$lib/components/artifacts/ReleaseLane.svelte';
 	import PublishedSummary from '$lib/components/artifacts/PublishedSummary.svelte';
 	import { publishedRelease } from '$lib/artifactRelease';
+	import CopyAppLink from '$lib/components/artifacts/CopyAppLink.svelte';
 	import ArtifactThumb from '$lib/components/artifacts/ArtifactThumb.svelte';
 	import Marketplace from '$lib/components/artifacts/Marketplace.svelte';
 	import MarketplaceProjectFields from '$lib/components/artifacts/MarketplaceProjectFields.svelte';
@@ -1165,6 +1166,9 @@
 								appFrame,
 								Boolean(draft ? app.draft?.active : app.started)
 							)}
+							<div class="px-4 pb-4">
+								<CopyAppLink id={app.id} name={app.name} buttonClass={btn} />
+							</div>
 						{/snippet}
 						{#snippet versions()}
 							{@render versionControls({ id: app.id, kind: 'webapp', name: app.name, app })}

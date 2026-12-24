@@ -1,9 +1,11 @@
 import { error, fail } from '@sveltejs/kit';
 import { pageLibrary } from '$lib/server/artifacts/pages';
 import {
+	findWebApp,
 	listWebAppSummaries,
 	pauseWebAppEdit,
-	stopWebAppVersion
+	stopWebAppVersion,
+	webAppThemeColor
 } from '$lib/server/artifacts/webapps';
 import { runningArtifacts } from '$lib/runningArtifacts';
 import type { Actions, PageServerLoad } from './$types';
@@ -23,7 +25,18 @@ export const load: PageServerLoad = async ({ url }) => {
 	const running = runningArtifacts(await listWebAppSummaries());
 	const app = running.find((entry) => entry.id === id);
 	const runner = app?.runners.find((entry) => entry.kind === kind && entry.ref === ref);
-	return { id, title: app?.name ?? 'Web app', runner: runner ?? null, isPage: false, running };
+	const branch = runner?.kind === 'branch' ? await findWebApp(id, runner.ref) : undefined;
+	const revision =
+		runner?.kind === 'version' ? runner.ref : (branch?.draft?.saved ?? branch?.draft?.base);
+	const artifactThemeColor = revision ? await webAppThemeColor(id, revision) : undefined;
+	return {
+		id,
+		title: app?.name ?? 'Web app',
+		runner: runner ?? null,
+		isPage: false,
+		running,
+		artifactThemeColor
+	};
 };
 
 export const actions: Actions = {
