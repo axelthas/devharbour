@@ -3,6 +3,7 @@
 	import { goto, invalidateAll } from '$app/navigation';
 	import { resolve } from '$app/paths';
 	import { onMount } from 'svelte';
+	import { artifactLaunchIconPath } from '$lib/artifactLaunch';
 	import { trackVisualViewport } from '$lib/visualViewport.svelte';
 	import type { PageProps } from './$types';
 
@@ -31,10 +32,12 @@
 
 <svelte:head>
 	<title>{title}</title>
-	<link rel="apple-touch-icon" href="/apple-touch-icon.png" />
+	{#if data.app}
+		<link rel="apple-touch-icon" sizes="180x180" href={artifactLaunchIconPath(data.app.id)} />
+	{/if}
 	<meta name="apple-mobile-web-app-title" content={title} />
 	<meta name="apple-mobile-web-app-capable" content="yes" />
-	<meta name="apple-mobile-web-app-status-bar-style" content="black" />
+	<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
 	<meta name="theme-color" content="#2e3440" />
 	<meta name="robots" content="noindex" />
 	{#if data.app}
@@ -48,7 +51,7 @@
 		style:top="var(--visual-viewport-top, 0px)"
 		style:height="var(--visual-viewport-height, 100dvh)"
 	>
-		<div class="artifact-frame-area">
+		<div class="artifact-frame-area artifact-frame-area-full-top">
 			{#key `${frame}:${data.app?.runKey}`}<iframe
 					src={frame}
 					{title}
@@ -57,7 +60,9 @@
 		</div>
 	</div>
 {:else}
-	<main class="grid min-h-dvh place-items-center bg-[#2e3440] px-6 py-10 text-[#eceff4]">
+	<main
+		class="grid min-h-dvh place-items-center bg-[#2e3440] px-6 pt-[max(2.5rem,env(safe-area-inset-top))] pb-[max(2.5rem,env(safe-area-inset-bottom))] text-[#eceff4]"
+	>
 		<section class="w-full max-w-sm space-y-5" aria-labelledby="launch-title">
 			<h1 id="launch-title" class="text-2xl font-semibold">{title}</h1>
 			{#if form?.message}<p role="alert" class="text-[#ffc1bd]">{form.message}</p>{/if}

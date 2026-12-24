@@ -38,6 +38,7 @@ import { artifactRemote, newestAppTag, reviewAppCommit } from './gitCandidate.js
 import { artifactDescription, needsUpdateReview, type AppManifest } from './manifest.js';
 import { marketplace } from './marketplace.js';
 import { requireEditable } from './ownership.js';
+import { APP_ICON_LIMIT, validAppIcon } from './appIcon.js';
 import { defaultPreview, PREVIEW_LIMIT, validPreview } from './preview.js';
 import {
 	buildApp,
@@ -1851,6 +1852,22 @@ export async function stopWebApp(id: string) {
 		if (!app) throw new Error('Web app not found.');
 		await stop(app);
 	});
+}
+
+/** Read the selected release's bounded PNG, not a draft or a live runner asset. */
+export async function selectedWebAppIcon(id: string, commit: string) {
+	if (!/^[a-f0-9]{64}$/.test(id) || !/^[a-f0-9]{40}$/.test(commit)) return;
+	const args = ['--git-dir=repo.git', 'cat-file'];
+	const object = `${commit}:apple-touch-icon.png`;
+	try {
+		const path = pathOf(id);
+		const size = Number((await git(path, ...args, '-s', object)).toString().trim());
+		if (!Number.isSafeInteger(size) || size < 33 || size > APP_ICON_LIMIT) return;
+		const image = await git(path, ...args, 'blob', object);
+		if (validAppIcon(image)) return image;
+	} catch {
+		// Existing apps without a custom PNG use their generated initials.
+	}
 }
 
 /** Read only the selected committed PNG, never a running app or a filesystem path. */

@@ -1,9 +1,9 @@
 /** Verify the mobile viewer and app Home Screen launcher against a disposable compiled server. */
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -14,6 +14,8 @@ import { createPageLibrary } from '../../build/lib/server/artifacts/pages.js';
 const id = '1'.repeat(64);
 const commit = '2'.repeat(40);
 const launch = `/artifact-app/${id}/`;
+const customId = '4'.repeat(64);
+const icon = `${launch}icon.png`;
 const manifest = `${launch}manifest.webmanifest`;
 const password = randomUUID();
 
@@ -37,9 +39,43 @@ async function ready(origin, server) {
 	throw new Error('The compiled DevHarbour server did not start.');
 }
 
+/** Seed a selected release with a committed custom icon. */
+async function customIconFixture(artifacts) {
+	const root = join(artifacts, customId);
+	const repo = join(root, 'repo.git');
+	await mkdir(root, { recursive: true });
+	const image = await readFile('static/apple-touch-icon.png');
+	execFileSync('git', ['init', '--bare', '--quiet', '--template=', '--object-format=sha1', repo]);
+	const git = (args, input) =>
+		execFileSync('git', ['--git-dir', repo, ...args], { input, encoding: 'utf8' }).trim();
+	const blob = git(['hash-object', '-w', '--stdin'], image);
+	const tree = git(['mktree'], `100644 blob ${blob}\tapple-touch-icon.png\n`);
+	const selected = git([
+		'-c',
+		'user.name=Fixture',
+		'-c',
+		'user.email=fixture@example.test',
+		'commit-tree',
+		tree,
+		'-m',
+		'Fixture icon'
+	]);
+	await writeFile(
+		join(root, 'webapp.json'),
+		JSON.stringify({
+			id: customId,
+			commit: selected,
+			name: 'Custom icon fixture',
+			bindings: [],
+			manifest: { kind: 'webapp', templateVersion: 1, needs: [] }
+		})
+	);
+}
+
 /** Seed one stopped web app and one active Page, without starting a runner. */
 async function fixtures(artifacts, sessions) {
 	await mkdir(sessions);
+	await customIconFixture(artifacts);
 	await mkdir(join(artifacts, id), { recursive: true });
 	await writeFile(
 		join(artifacts, id, 'webapp.json'),
@@ -66,6 +102,7 @@ async function checkLaunch(page, origin) {
 	});
 	assert.equal((await rejected.json()).status, 401);
 	assert.equal((await page.request.get(manifest, { maxRedirects: 0 })).status(), 303);
+	assert.equal((await page.request.get(icon, { maxRedirects: 0 })).status(), 303);
 	await page.goto(`${launch}?install=1`);
 	await expect(page).toHaveTitle('Sign in to DevHarbour');
 	await expect(page.locator('link[rel="manifest"]')).toHaveCount(0);
@@ -82,6 +119,34 @@ async function checkLaunch(page, origin) {
 	assert.deepEqual([app.id, app.start_url, app.scope], [launch, launch, launch]);
 	assert.equal(app.name, 'Weather fixture');
 	assert.equal(app.display, 'standalone');
+	assert.deepEqual(app.icons, [{ src: icon, sizes: '180x180', type: 'image/png' }]);
+	await expect(page.locator('link[rel="apple-touch-icon"]')).toHaveJSProperty(
+		'href',
+		new URL(icon, origin).href
+	);
+	await expect(page.locator('meta[name="apple-mobile-web-app-status-bar-style"]')).toHaveAttribute(
+		'content',
+		'black-translucent'
+	);
+	const fallback = await page.request.get(icon);
+	assert.equal(fallback.headers()['content-type'], 'image/png');
+	assert.equal(fallback.headers()['cache-control'], 'private, no-store');
+	const fallbackImage = await fallback.body();
+	assert.equal(fallbackImage.readUInt32BE(16), 180);
+	assert.equal(fallbackImage.readUInt32BE(20), 180);
+	assert.deepEqual(
+		await page.evaluate(async (path) => {
+			const image = new Image();
+			image.src = path;
+			await image.decode();
+			return [image.naturalWidth, image.naturalHeight];
+		}, icon),
+		[180, 180]
+	);
+	const custom = await page.request.get(`/artifact-app/${customId}/icon.png`);
+	assert.equal(custom.status(), 200);
+	assert.deepEqual(await custom.body(), await readFile('static/apple-touch-icon.png'));
+	assert.notDeepEqual(fallbackImage, await custom.body());
 	await page.getByRole('link', { name: 'Open app' }).click();
 	await expect(page.getByRole('button', { name: 'Start app' })).toBeVisible();
 	await expect(page.locator('iframe')).toHaveCount(0);
