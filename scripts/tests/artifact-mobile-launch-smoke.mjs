@@ -96,6 +96,23 @@ async function checkLaunch(page, origin) {
 	await expect(page.getByRole('button', { name: 'Start app' })).toBeVisible();
 }
 
+/** Simulate a device with a Home indicator and verify the browser applies the inset. */
+async function emulateBottomInset(page) {
+	const session = await page.context().newCDPSession(page);
+	await session.send('Emulation.setSafeAreaInsetsOverride', { insets: { bottom: 34 } });
+	assert.equal(
+		await page.evaluate(() => {
+			const probe = document.createElement('div');
+			probe.style.paddingBottom = 'env(safe-area-inset-bottom, 0px)';
+			document.body.append(probe);
+			const inset = getComputedStyle(probe).paddingBottom;
+			probe.remove();
+			return inset;
+		}),
+		'34px'
+	);
+}
+
 /** Check the active frame size and reachable controls in portrait and landscape. */
 async function checkViewer(page, pageId) {
 	await page.goto(`/mobile/artifacts/view?id=${pageId}&kind=page`);
@@ -106,6 +123,7 @@ async function checkViewer(page, pageId) {
 	assert.match(policy, /frame-ancestors 'self'/);
 	await expect(frame.contentFrame().getByRole('heading', { name: 'Frame content' })).toBeVisible();
 	await expect(page.getByRole('navigation', { name: 'Sections' })).toHaveCount(0);
+	await emulateBottomInset(page);
 	for (const viewport of [
 		{ width: 393, height: 852 },
 		{ width: 852, height: 393 }

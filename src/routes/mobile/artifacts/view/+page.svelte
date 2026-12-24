@@ -98,15 +98,7 @@
 	style:height="var(--visual-viewport-height, 100dvh)"
 	data-testid="artifact-viewer"
 >
-	<div
-		class="absolute overflow-hidden"
-		style:top="env(safe-area-inset-top, 0px)"
-		style:right="env(safe-area-inset-right, 0px)"
-		style:bottom="env(safe-area-inset-bottom, 0px)"
-		style:left="env(safe-area-inset-left, 0px)"
-		bind:clientWidth={frameWidth}
-		data-testid="artifact-viewport"
-	>
+	<div class="artifact-frame-area" bind:clientWidth={frameWidth} data-testid="artifact-viewport">
 		{#each loaded as entry (`${entry.id}:${entry.generation}`)}
 			{@const visible = entry.id === active?.id}
 			<iframe

@@ -48,9 +48,7 @@
 		style:top="var(--visual-viewport-top, 0px)"
 		style:height="var(--visual-viewport-height, 100dvh)"
 	>
-		<div
-			class="absolute inset-[env(safe-area-inset-top)_env(safe-area-inset-right)_env(safe-area-inset-bottom)_env(safe-area-inset-left)]"
-		>
+		<div class="artifact-frame-area">
 			{#key `${frame}:${data.app?.runKey}`}<iframe
 					src={frame}
 					{title}

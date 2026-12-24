@@ -5,6 +5,14 @@
 
 @variant dark (&:is(.dark *));
 
+/* The app paints behind the Home indicator. Dashboard controls keep their own safe insets. */
+.artifact-frame-area {
+	position: absolute;
+	inset: env(safe-area-inset-top, 0px) env(safe-area-inset-right, 0px) 0
+		env(safe-area-inset-left, 0px);
+	overflow: hidden;
+}
+
 @keyframes spin {
 	from {
 		transform: rotate(0deg);
