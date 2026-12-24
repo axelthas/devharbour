@@ -15,8 +15,8 @@
 		<!-- Use one installation contract on sign-in, desktop and every mobile route. -->
 		<link rel="manifest" href="/manifest.webmanifest" />
 		<meta name="apple-mobile-web-app-capable" content="yes" />
-		<!-- Let iOS reserve an opaque status bar instead of compositing over app content. -->
-		<meta name="apple-mobile-web-app-status-bar-style" content="black" />
+		<!-- Set this at dashboard launch: iOS may keep this style during client navigation. -->
+		<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
 		<title>DevHarbour</title>
 		<meta
 			name="description"

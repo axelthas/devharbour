@@ -126,14 +126,13 @@
 		The strip adds no layout space or touch interception; native modal sheets stay above it.
 		Browser tests can override the inset with --mobile-safe-area-top; phones use env().
 	-->
-	{#if page.route.id !== '/mobile/artifacts/view'}
-		<div
-			class="pointer-events-none fixed inset-x-0 top-0 z-30 bg-m-screen"
-			style:height="max(6px, var(--mobile-safe-area-top, env(safe-area-inset-top, 0px)))"
-			aria-hidden="true"
-			data-testid="mobile-top-safe-area"
-		></div>
-	{/if}
+	<div
+		class="pointer-events-none fixed inset-x-0 top-0 z-30 bg-m-screen"
+		style:background-color={artifactTheme}
+		style:height="max(6px, var(--mobile-safe-area-top, env(safe-area-inset-top, 0px)))"
+		aria-hidden="true"
+		data-testid="mobile-top-safe-area"
+	></div>
 	<div class:brimi-frame={brimi} class:brimi-keyboard={brimiKeyboard}>
 		<div
 			class:brimi-content={brimi}

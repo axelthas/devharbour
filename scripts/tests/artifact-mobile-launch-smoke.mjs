@@ -170,6 +170,11 @@ async function checkAppTheme(page) {
 	await page.goto(`/artifact-app/${customId}/`);
 	await expect(page.locator('meta[name="theme-color"]')).toHaveAttribute('content', '#0b1220');
 	await page.goto('/mobile/artifacts');
+	await expect(page.locator('meta[name="apple-mobile-web-app-status-bar-style"]')).toHaveAttribute(
+		'content',
+		'black-translucent'
+	);
+	await expect(page.getByTestId('mobile-top-safe-area')).toBeVisible();
 	await expect(page.locator('meta[name="theme-color"]')).toHaveCount(1);
 	await expect(page.locator('meta[name="theme-color"]')).not.toHaveAttribute('content', '#0b1220');
 }
