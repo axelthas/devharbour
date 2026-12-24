@@ -13,7 +13,7 @@
 	import ReleaseLane from '$lib/components/artifacts/ReleaseLane.svelte';
 	import PublishedSummary from '$lib/components/artifacts/PublishedSummary.svelte';
 	import { publishedRelease } from '$lib/artifactRelease';
-	import { artifactLaunchPath } from '$lib/artifactLaunch';
+	import CopyAppLink from '$lib/components/artifacts/CopyAppLink.svelte';
 	import ArtifactThumb from '$lib/components/artifacts/ArtifactThumb.svelte';
 	import Marketplace from '$lib/components/artifacts/Marketplace.svelte';
 	import MarketplaceProjectFields from '$lib/components/artifacts/MarketplaceProjectFields.svelte';
@@ -1167,13 +1167,7 @@
 								Boolean(draft ? app.draft?.active : app.started)
 							)}
 							<div class="px-4 pb-4">
-								<a
-									class={btn}
-									data-sveltekit-reload
-									href={resolve(`${artifactLaunchPath(app.id)}?install=1`)}
-								>
-									Add to Home Screen
-								</a>
+								<CopyAppLink id={app.id} name={app.name} buttonClass={btn} />
 							</div>
 						{/snippet}
 						{#snippet versions()}

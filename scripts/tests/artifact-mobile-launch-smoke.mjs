@@ -96,6 +96,28 @@ async function checkLaunch(page, origin) {
 	await expect(page.getByRole('button', { name: 'Start app' })).toBeVisible();
 }
 
+/** Check the exact URL, no navigation, and a selectable fallback on copy failure. */
+async function checkCopyAppLink(page, origin) {
+	const library = new URL('/mobile/artifacts', origin).href;
+	const expected = new URL(launch, origin).href;
+	await page
+		.context()
+		.grantPermissions(['clipboard-read', 'clipboard-write'], { origin: origin.origin });
+	await page.goto(library);
+	await page.locator('summary').filter({ hasText: 'for Weather fixture' }).click();
+	const button = page.getByRole('button', { name: 'Copy app link for Weather fixture' });
+	await button.click();
+	await expect(page.getByText('Link copied. Paste it in Safari to open the app.')).toBeVisible();
+	assert.equal(await page.evaluate(() => navigator.clipboard.readText()), expected);
+	await expect(page).toHaveURL(library);
+	assert.equal(page.context().pages().length, 1);
+	await page.evaluate(() => {
+		navigator.clipboard.writeText = () => Promise.reject(new Error('Copy not allowed'));
+	});
+	await button.click();
+	await expect(page.getByLabel('Copy this link and paste it in Safari.')).toHaveValue(expected);
+}
+
 /** Simulate a device with a Home indicator and verify the browser applies the inset. */
 async function emulateBottomInset(page) {
 	const session = await page.context().newCDPSession(page);
@@ -175,6 +197,7 @@ async function main() {
 		browser = await chromium.launch();
 		const page = await browser.newPage({ baseURL: origin.origin, isMobile: true, hasTouch: true });
 		await checkLaunch(page, origin);
+		await checkCopyAppLink(page, origin);
 		await checkViewer(page, item.id);
 		console.log('Mobile artifact launch smoke passed.');
 	} finally {

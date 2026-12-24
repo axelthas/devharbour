@@ -10,7 +10,7 @@
 	import MSheet from '$lib/components/mobile/MSheet.svelte';
 	import { keepLoaded, reloadLoaded, type LoadedService } from '$lib/mobile/serviceView';
 	import { runnerFrameQuery, type ArtifactRunner } from '$lib/runningArtifacts';
-	import { artifactLaunchPath } from '$lib/artifactLaunch';
+	import CopyAppLink from '$lib/components/artifacts/CopyAppLink.svelte';
 	import type { PageProps } from './$types';
 
 	let { data, form }: PageProps = $props();
@@ -225,11 +225,11 @@
 					{/if}
 				{/if}
 				{#if !data.isPage}
-					<div data-sveltekit-reload>
-						<MRow
-							title="Add to Home Screen"
-							subtitle="Opens the selected installed release"
-							href={resolve(`${artifactLaunchPath(data.id)}?install=1`)}
+					<div class="px-4">
+						<CopyAppLink
+							id={data.id}
+							name={data.title}
+							buttonClass="min-h-[52px] w-full text-left text-[17px]"
 						/>
 					</div>
 				{/if}
