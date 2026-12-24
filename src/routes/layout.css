@@ -83,11 +83,11 @@
  * rules stop matching when the mobile shell unmounts, so desktop styles are unchanged.
  */
 html:has(.mobile-app) {
-	background-color: #2e3440;
+	background-color: var(--artifact-viewer-theme, #2e3440);
 }
 
 html:has(.mobile-app.mobile-light) {
-	background-color: #eceff4;
+	background-color: var(--artifact-viewer-theme, #eceff4);
 }
 
 html:has(.mobile-app) body {

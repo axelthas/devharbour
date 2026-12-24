@@ -49,7 +49,11 @@ async function customIconFixture(artifacts) {
 	const git = (args, input) =>
 		execFileSync('git', ['--git-dir', repo, ...args], { input, encoding: 'utf8' }).trim();
 	const blob = git(['hash-object', '-w', '--stdin'], image);
-	const tree = git(['mktree'], `100644 blob ${blob}\tapple-touch-icon.png\n`);
+	const colour = git(['hash-object', '-w', '--stdin'], '#0B1220\n');
+	const tree = git(
+		['mktree'],
+		`100644 blob ${blob}\tapple-touch-icon.png\n100644 blob ${colour}\ttheme-color.txt\n`
+	);
 	const selected = git([
 		'-c',
 		'user.name=Fixture',
@@ -161,6 +165,15 @@ async function checkLaunch(page, origin) {
 	await expect(page.getByRole('button', { name: 'Start app' })).toBeVisible();
 }
 
+/** Confirm that the selected release declares its own colour, without leaking onto the library. */
+async function checkAppTheme(page) {
+	await page.goto(`/artifact-app/${customId}/`);
+	await expect(page.locator('meta[name="theme-color"]')).toHaveAttribute('content', '#0b1220');
+	await page.goto('/mobile/artifacts');
+	await expect(page.locator('meta[name="theme-color"]')).toHaveCount(1);
+	await expect(page.locator('meta[name="theme-color"]')).not.toHaveAttribute('content', '#0b1220');
+}
+
 /** Check the exact URL, no navigation, and a selectable fallback on copy failure. */
 async function checkCopyAppLink(page, origin) {
 	const library = new URL('/mobile/artifacts', origin).href;
@@ -263,6 +276,7 @@ async function main() {
 		const page = await browser.newPage({ baseURL: origin.origin, isMobile: true, hasTouch: true });
 		await checkLaunch(page, origin);
 		await checkCopyAppLink(page, origin);
+		await checkAppTheme(page);
 		await checkViewer(page, item.id);
 		console.log('Mobile artifact launch smoke passed.');
 	} finally {

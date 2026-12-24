@@ -38,7 +38,7 @@
 	<meta name="apple-mobile-web-app-title" content={title} />
 	<meta name="apple-mobile-web-app-capable" content="yes" />
 	<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
-	<meta name="theme-color" content="#2e3440" />
+	<meta name="theme-color" content={data.app?.themeColor ?? '#2e3440'} />
 	<meta name="robots" content="noindex" />
 	{#if data.app}
 		<link rel="manifest" href={`${data.path}manifest.webmanifest`} crossorigin="use-credentials" />
@@ -48,6 +48,7 @@
 {#if frame && !data.install}
 	<div
 		class="fixed inset-x-0 bg-[#2e3440]"
+		style:background-color={data.app?.themeColor}
 		style:top="var(--visual-viewport-top, 0px)"
 		style:height="var(--visual-viewport-height, 100dvh)"
 	>

@@ -94,11 +94,17 @@
 <div
 	bind:this={surface}
 	class="fixed inset-x-0 bg-m-screen"
+	style:background-color={data.artifactThemeColor}
 	style:top="var(--visual-viewport-top, 0px)"
 	style:height="var(--visual-viewport-height, 100dvh)"
 	data-testid="artifact-viewer"
 >
-	<div class="artifact-frame-area" bind:clientWidth={frameWidth} data-testid="artifact-viewport">
+	<div
+		class="artifact-frame-area"
+		class:artifact-frame-area-full-top={nativeFullscreen}
+		bind:clientWidth={frameWidth}
+		data-testid="artifact-viewport"
+	>
 		{#each loaded as entry (`${entry.id}:${entry.generation}`)}
 			{@const visible = entry.id === active?.id}
 			<iframe

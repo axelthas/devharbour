@@ -1,5 +1,10 @@
 import { artifactLaunchPath } from '$lib/artifactLaunch';
-import { findWebApp, selectedWebAppRunKey, startWebApp } from '$lib/server/artifacts/webapps';
+import {
+	findWebApp,
+	selectedWebAppRunKey,
+	startWebApp,
+	webAppThemeColor
+} from '$lib/server/artifacts/webapps';
 import { AUTH_COOKIE_NAME, isSessionValid } from '$lib/server/auth';
 import { passwordSignIn } from '$lib/server/passwordSignIn';
 import { error, fail, redirect } from '@sveltejs/kit';
@@ -29,6 +34,7 @@ export const load: PageServerLoad = async ({ cookies, params, url, setHeaders })
 			id: app.id,
 			name: app.name,
 			commit: app.commit,
+			themeColor: await webAppThemeColor(app.id, app.commit),
 			runKey: install ? null : await selectedWebAppRunKey(app)
 		}
 	};

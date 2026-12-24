@@ -22,7 +22,9 @@
 			name="description"
 			content="A self-hosted control center for development environments, containers, terminals, and coding tools."
 		/>
-		<meta name="theme-color" content="#2e3440" />
+		{#if !page.url.pathname.startsWith('/mobile')}
+			<meta name="theme-color" content="#2e3440" />
+		{/if}
 	{/if}
 </svelte:head>
 

@@ -1854,20 +1854,38 @@ export async function stopWebApp(id: string) {
 	});
 }
 
-/** Read the selected release's bounded PNG, not a draft or a live runner asset. */
-export async function selectedWebAppIcon(id: string, commit: string) {
+/** Read a fixed file from one stored revision without opening the runner or a worktree. */
+async function readAppDecoration(
+	id: string,
+	commit: string,
+	file: 'apple-touch-icon.png' | 'theme-color.txt',
+	limit: number
+) {
 	if (!/^[a-f0-9]{64}$/.test(id) || !/^[a-f0-9]{40}$/.test(commit)) return;
 	const args = ['--git-dir=repo.git', 'cat-file'];
-	const object = `${commit}:apple-touch-icon.png`;
+	const object = `${commit}:${file}`;
 	try {
 		const path = pathOf(id);
 		const size = Number((await git(path, ...args, '-s', object)).toString().trim());
-		if (!Number.isSafeInteger(size) || size < 33 || size > APP_ICON_LIMIT) return;
-		const image = await git(path, ...args, 'blob', object);
-		if (validAppIcon(image)) return image;
+		if (!Number.isSafeInteger(size) || size < 1 || size > limit) return;
+		return await git(path, ...args, 'blob', object);
 	} catch {
-		// Existing apps without a custom PNG use their generated initials.
+		// Decorations are optional. An absent file leaves the default appearance.
 	}
+}
+
+/** Read the selected release's bounded PNG, not a draft or a live runner asset. */
+export async function selectedWebAppIcon(id: string, commit: string) {
+	const image = await readAppDecoration(id, commit, 'apple-touch-icon.png', APP_ICON_LIMIT);
+	if (image && validAppIcon(image)) return image;
+}
+
+/** Read only one opaque CSS colour from the saved revision. */
+export async function webAppThemeColor(id: string, commit: string) {
+	const value = (await readAppDecoration(id, commit, 'theme-color.txt', 32))
+		?.toString('utf8')
+		.trim();
+	if (value && /^#[0-9a-f]{6}$/i.test(value)) return value.toLowerCase();
 }
 
 /** Read only the selected committed PNG, never a running app or a filesystem path. */
