@@ -1,72 +1,70 @@
-import { artifactLaunchPath } from '$lib/artifactLaunch';
+import { artifactLaunchPath, parseArtifactLaunch } from '$lib/artifactLaunch';
 import {
-	findWebApp,
-	selectedWebAppRunKey,
-	startWebApp,
-	webAppThemeColor
+	findWebAppLaunch,
+	resolveWebAppLaunchRunner,
+	startWebAppLaunch
 } from '$lib/server/artifacts/webapps';
 import { AUTH_COOKIE_NAME, isSessionValid } from '$lib/server/auth';
 import { passwordSignIn } from '$lib/server/passwordSignIn';
+import { launchTailscaleArtifact } from '$lib/server/tailscaleServiceRuntime';
 import { error, fail, redirect } from '@sveltejs/kit';
 import type { Actions, PageServerLoad } from './$types';
 
 export const trailingSlash = 'always';
 
-/** Reject invalid IDs before looking up any app. */
-function appPath(id: string) {
-	if (!/^[a-f0-9]{64}$/.test(id)) error(404, 'Web app not found.');
-	return artifactLaunchPath(id);
+/** Preserve the requested selector across sign-in, recovery, and retries. */
+function selection(id: string, url: URL) {
+	const launch = parseArtifactLaunch(url.searchParams.get('kind'), url.searchParams.get('ref'));
+	if (!/^[a-f0-9]{64}$/.test(id) || !launch) error(404, 'App or runner not found.');
+	const path = artifactLaunchPath(id, launch);
+	return { launch, path, query: new URL(path, url).searchParams.toString() };
 }
 
-/** Expose only sign-in until authenticated. Opening a launch URL never starts a runner. */
+/** Render only sign-in or a recovery screen. A running app is always its own document. */
 export const load: PageServerLoad = async ({ cookies, params, url, setHeaders }) => {
-	const path = appPath(params.id);
-	setHeaders({ 'cache-control': 'private, no-store' });
-	const install = url.searchParams.get('install') === '1';
-	if (!isSessionValid(cookies.get(AUTH_COOKIE_NAME))) return { app: null, path, install };
-	const app = await findWebApp(params.id);
-	if (!app) error(404, 'This web app is no longer installed on this host.');
-	return {
-		path,
-		install,
-		https: url.protocol === 'https:',
-		app: {
-			id: app.id,
-			name: app.name,
-			commit: app.commit,
-			themeColor: await webAppThemeColor(app.id, app.commit),
-			runKey: install ? null : await selectedWebAppRunKey(app)
-		}
-	};
+	const { launch, path, query } = selection(params.id, url);
+	setHeaders({ 'cache-control': 'private, no-store', 'referrer-policy': 'no-referrer' });
+	if (!isSessionValid(cookies.get(AUTH_COOKIE_NAME))) return { app: null, path, query };
+	const app = await findWebAppLaunch(params.id, launch);
+	if (!app) error(404, 'This app, branch, or version is no longer installed.');
+	const target = await launchTailscaleArtifact(app.id, launch).catch(() => null);
+	const label =
+		launch.kind === 'release'
+			? 'Selected installed release'
+			: launch.kind === 'branch'
+				? `Branch: ${launch.ref}`
+				: `Version: ${Object.entries(app.installedVersions ?? {}).find(([, commit]) => commit === launch.ref)?.[0] ?? launch.ref.slice(0, 12)}`;
+	if (target && url.searchParams.get('retry') !== '1') redirect(303, target);
+	const running = target
+		? Boolean(await resolveWebAppLaunchRunner(params.id, launch).catch(() => null))
+		: false;
+	return { app: { name: app.name, commit: app.commit, label }, path, query, target, running };
 };
 
 export const actions: Actions = {
-	/** Sign in without leaving the installed app's navigation scope. */
+	/** Collect the dashboard password only on the dashboard origin. */
 	signIn: async (event) => {
-		const path = appPath(event.params.id);
-		const form = await event.request.formData();
-		return passwordSignIn(
-			event,
-			form.get('password'),
-			form.get('install') === '1' ? `${path}?install=1` : path
-		);
+		const { path } = selection(event.params.id, event.url);
+		return passwordSignIn(event, (await event.request.formData()).get('password'), path);
 	},
-	/** Start only the current selected commit, after an explicit authenticated POST. */
-	start: async ({ params, cookies, request }) => {
-		const path = appPath(params.id);
+	/** Start only the requested runner, after an explicit authenticated POST. */
+	start: async ({ params, url, cookies, request }) => {
+		const { launch, path } = selection(params.id, url);
 		if (!isSessionValid(cookies.get(AUTH_COOKIE_NAME)))
-			return fail(401, { message: 'Sign in again to start the app.' });
-		const app = await findWebApp(params.id);
-		if (!app) error(404, 'This web app is no longer installed on this host.');
+			return fail(401, { message: 'Sign in again to start this runner.' });
+		const app = await findWebAppLaunch(params.id, launch);
+		if (!app) error(404, 'This app, branch, or version is no longer installed.');
 		const form = await request.formData();
-		if (form.get('commit') !== app.commit)
-			return fail(409, { message: 'The selected version changed. Try Start app again.' });
+		const commit = form.get('commit');
+		if (launch.kind === 'release' && commit !== app.commit)
+			return fail(409, { message: 'The selected release changed. Refresh and try again.' });
 		try {
-			await startWebApp(app.id, app.commit);
+			await launchTailscaleArtifact(params.id, launch);
+			await startWebAppLaunch(params.id, launch, app.commit);
 		} catch {
 			return fail(409, {
 				message:
-					'Could not start the app. Check its service connections in DevHarbour and try again.'
+					'Could not start this runner. Check its status and service connections in desktop Artifacts, then retry.'
 			});
 		}
 		redirect(303, path);

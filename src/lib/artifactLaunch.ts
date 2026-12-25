@@ -1,25 +1,24 @@
-/** The dashboard-owned launch URL is stable across installed versions and runner restarts. */
-export function artifactLaunchPath(id: string): `/artifact-app/${string}/` {
-	return `/artifact-app/${id}/`;
+/** A launch identity is independent of the runner that currently serves it. */
+export type ArtifactLaunch = { kind: 'release' } | { kind: 'branch' | 'version'; ref: string };
+
+/** Never interpret an invalid branch or version as the selected release. */
+export function parseArtifactLaunch(
+	kind: string | null,
+	ref: string | null
+): ArtifactLaunch | null {
+	if (kind === null || kind === 'release') return ref === null ? { kind: 'release' } : null;
+	if (kind === 'branch' && ref && /^[a-z0-9][a-z0-9-]{0,39}$/.test(ref)) return { kind, ref };
+	if (kind === 'version' && ref && /^[a-f0-9]{40}$/.test(ref)) return { kind, ref };
+	return null;
 }
 
-/** Use the same image for the manifest and the Apple touch icon. */
-export function artifactLaunchIconPath(id: string) {
-	return `${artifactLaunchPath(id)}icon.png`;
-}
-
-/** One install identity and navigation scope per installed artifact, never per runner. */
-export function artifactLaunchManifest(id: string, name: string) {
-	const path = artifactLaunchPath(id);
-	return {
-		id: path,
-		start_url: path,
-		scope: path,
-		name,
-		short_name: name,
-		display: 'standalone',
-		background_color: '#2e3440',
-		theme_color: '#2e3440',
-		icons: [{ src: artifactLaunchIconPath(id), sizes: '180x180', type: 'image/png' }]
-	};
+/** The dashboard route handles authorization and recovery; the app has its own origin. */
+export function artifactLaunchPath(
+	id: string,
+	launch: ArtifactLaunch = { kind: 'release' }
+): `/artifact-app/${string}/` | `/artifact-app/${string}/?${string}` {
+	const path = `/artifact-app/${id}/` as const;
+	return launch.kind === 'release'
+		? path
+		: `${path}?${new URLSearchParams({ kind: launch.kind, ref: launch.ref })}`;
 }

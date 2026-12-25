@@ -100,23 +100,13 @@
 			return;
 		composerFocusHeight = event.type === 'focusin' ? visualViewportState.height : 0;
 	}
-
-	const artifactTheme = $derived(
-		page.route.id === '/mobile/artifacts/view' ? page.data.artifactThemeColor : undefined
-	);
-	$effect(() => {
-		if (!artifactTheme) return;
-		const style = document.documentElement.style;
-		style.setProperty('--artifact-viewer-theme', artifactTheme);
-		return () => style.removeProperty('--artifact-viewer-theme');
-	});
 </script>
 
 <svelte:window onfocusin={trackComposerFocus} onfocusout={trackComposerFocus} />
 
 <svelte:head>
 	<title>DevHarbour</title>
-	<meta name="theme-color" content={artifactTheme ?? (dashboard.light ? '#eceff4' : '#2e3440')} />
+	<meta name="theme-color" content={dashboard.light ? '#eceff4' : '#2e3440'} />
 </svelte:head>
 
 <div
@@ -133,7 +123,6 @@
 	-->
 	<div
 		class="pointer-events-none fixed inset-x-0 top-0 z-30 bg-m-screen"
-		style:background-color={artifactTheme}
 		style:height="max(6px, var(--mobile-safe-area-top, env(safe-area-inset-top, 0px)))"
 		aria-hidden="true"
 		data-testid="mobile-top-safe-area"
