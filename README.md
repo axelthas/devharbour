@@ -92,6 +92,39 @@ separate `.localhost` hostname. The browser must support partitioned cookies on
 HTTP localhost subdomains (verified in Chromium). Do not use this mode with
 Tailscale, a reverse proxy, or a non-loopback bind address.
 
+## Open an installed web app on a phone
+
+Connect the phone to the private Tailscale network. In **Artifacts**, **Open**
+uses the selected installed release. **Copy app link** copies that same private
+HTTPS address without opening another tab. In **Details**, **Open** on a version
+pins its installed commit. **Open** or **Copy … link** on a branch uses only
+that branch, including `working-copy`. Starting a pinned version does not
+select it as the installed release. If a runner stops, the app link identifies
+the requested runner and offers a start or retry action. It never starts a
+runner on its own. Desktop web app previews still use their embedded viewer.
+Static Pages keep their sandboxed viewer on both layouts.
+
+Open the **release link** in Safari. Use **Share → Add to Home Screen** and turn
+on **Open as Web App**. Install from the app document, not from DevHarbour, a
+sign-in page, or a branch. An older shortcut created on DevHarbour's dashboard
+origin should be replaced with this shortcut. The app supplies its own viewport,
+safe-area styling, title, theme colour, manifest, and icons. For a root-hosted
+app, set the manifest `id`, `start_url`, and `scope` to `/`. Link the manifest
+with `crossorigin="use-credentials"` and serve the touch icon from the app itself.
+DevHarbour does not substitute its own metadata if an older release lacks these
+files. Safari and iOS control the toolbar and status area.
+
+The release address follows the selected release and survives runner replacement.
+It requires DevHarbour sign-in, stays on private Tailscale Serve, and separates
+app, branch, and pinned-version origins by HTTPS port. The proxy never sends the
+dashboard's session cookie to the app. The default durable port range is
+`8500-8599` (`TAILSCALE_APP_PORTS`), separate from `TAILSCALE_SERVE_PORTS`. Allow
+these ports in the tailnet access policy. Keep the Tailscale hostname, port range,
+and `TAILSCALE_STATE_FILE` journal to retain existing links. Ports for previously
+issued URLs stay reserved so an old shortcut cannot open a different app.
+A host without a usable private range, including an HTTP-only Local app viewing
+host, reports that stable HTTPS is unavailable instead of issuing a runner URL.
+
 ## Edit code in DevHarbour
 
 Configure these options in **Settings**. Settings shows the content of the JSON

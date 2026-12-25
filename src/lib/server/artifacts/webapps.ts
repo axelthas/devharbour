@@ -1,3 +1,4 @@
+import type { ArtifactLaunch } from '../../artifactLaunch.js';
 import type { InstalledRelease } from '../../artifactRelease.js';
 import { artifactCommitMessage } from './commitMessage.js';
 import { execFile } from 'node:child_process';
@@ -248,7 +249,12 @@ function viewBranch(stored: WebApp, branch?: string): WebApp {
 	const branches = stored.branches ?? (unnamed ? { [UNNAMED_BRANCH]: unnamed } : {});
 	const names = Object.keys(branches);
 	const name = branch ?? (names.length === 1 ? names[0] : undefined);
-	return { ...rest, branches, branch: name, draft: name ? branches[name] : undefined };
+	return {
+		...rest,
+		branches,
+		branch: name,
+		draft: name && Object.prototype.hasOwnProperty.call(branches, name) ? branches[name] : undefined
+	};
 }
 
 /** Write the viewed branch back into the stored branches. A view without a draft removes its branch. */
@@ -1909,13 +1915,85 @@ export async function webAppPreview(id: string) {
 export async function openWebApp(id: string, draft: boolean | string = false, commit?: string) {
 	const app = await findWebApp(id, typeof draft === 'string' ? draft : undefined);
 	if (!app || busy.has(id)) return;
+	const recorded = commit && commit !== app.commit ? app.runners?.[commit] : app.running;
 	const owned = draft
 		? app.draft?.active && (await inspectDraftApp(docker, id, app.draft))
-		: await ownedRunner(app, commit && commit !== app.commit ? app.runners?.[commit] : app.running);
+		: recorded && (await ownedRunner(app, recorded));
 	if (!owned || !owned.running || busy.has(id)) return;
 	await openArtifactBridge(owned.container.id);
 	if (!busy.has(id)) return owned.container.id;
 	await closeArtifactBridge(owned.container.id);
+}
+
+/** Resolve the requested launch identity without choosing another branch or version. */
+export async function findWebAppLaunch(id: string, launch: ArtifactLaunch) {
+	const app = await findWebApp(id, launch.kind === 'branch' ? launch.ref : undefined);
+	if (!app || (launch.kind === 'branch' && !app.draft)) return;
+	if (launch.kind === 'version' && app.commit !== launch.ref && !app.versions?.includes(launch.ref))
+		return;
+	return app;
+}
+
+/** Resolve the current bridge on each request. Opening a URL never starts a runner. */
+export async function resolveWebAppLaunchRunner(id: string, launch: ArtifactLaunch) {
+	if (!(await findWebAppLaunch(id, launch))) return;
+	return launch.kind === 'branch'
+		? openWebApp(id, launch.ref)
+		: openWebApp(id, false, launch.kind === 'version' ? launch.ref : undefined);
+}
+
+/** Start only the requested identity. Starting a historical version must not select it. */
+export async function startWebAppLaunch(
+	id: string,
+	launch: ArtifactLaunch,
+	expectedCommit: string
+) {
+	if (launch.kind === 'branch') return resumeWebAppBranch(id, launch.ref);
+	if (launch.kind === 'release') return startWebApp(id, expectedCommit);
+	const commit = launch.ref;
+	await exclusive(id, async () => {
+		const app = await requireWebApp(id);
+		const selected = app.commit === commit;
+		if (!selected && !app.versions?.includes(commit))
+			throw new Error('Version is no longer installed.');
+		const recorded = selected ? app.running : app.runners?.[commit];
+		if (recorded && (await ownedRunner(app, recorded))?.running) return;
+		if (!selected) {
+			const reviewed = await reviewAppCommit(
+				join(pathOf(id), 'repo.git'),
+				commit,
+				await template()
+			);
+			if (needsUpdateReview(app.manifest, reviewed.manifest))
+				throw new Error('This version needs a service connection review on desktop.');
+		}
+		const { build, plan, secrets } = await buildSelected({ ...app, commit });
+		try {
+			if (recorded) await removeRunner(app, recorded);
+			const runner = await startPublishedApp(
+				docker,
+				build,
+				runnerSlug(id, commit),
+				plan,
+				secrets,
+				app.networks ?? [],
+				app.internetConnected
+			);
+			try {
+				const running = { id: runner.id, build };
+				const next = selected
+					? { ...app, running }
+					: { ...app, runners: { ...app.runners, [commit]: running } };
+				await state(pathOf(id), 'webapp.json', next);
+			} catch (cause) {
+				await runner.remove({ force: true });
+				throw cause;
+			}
+		} catch (cause) {
+			await removeAppBuild(docker, build).catch(() => {});
+			throw cause;
+		}
+	});
 }
 
 /** Return serializable row data without Docker IDs, credentials or build paths. */
