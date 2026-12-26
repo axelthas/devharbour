@@ -25,6 +25,19 @@ const protectedName = (name: string) =>
 		normalized(name)
 	);
 
+const sourcePrefix = '# devharbour-compose-hosts source ';
+
+/** Read source metadata only from the managed section. Older imports have none. */
+export function composeHostsSource(text: string) {
+	const lines = text.split('\n');
+	const index = lines.indexOf(begin);
+	const line = lines[index + 1];
+	if (index < 0 || !line?.startsWith(sourcePrefix)) return null;
+	const [networkId, sourceId] = line.slice(sourcePrefix.length).split(' ');
+	const id = /^[a-f0-9]{64}$/;
+	return id.test(networkId) && id.test(sourceId) ? { networkId, sourceId } : null;
+}
+
 /** Restore only rows that the previous import changed. Refuse to undo an edited replacement. */
 export function restoreComposeHosts(text: string) {
 	const lines = text.split('\n');
@@ -60,12 +73,54 @@ export function restoreComposeHosts(text: string) {
 	return { text: lines.join('\n'), active: true };
 }
 
+/** Collect addresses in hosts-file order, without counting duplicate address records. */
+function addresses(rows: { ip: string; names: string[] }[]) {
+	const result = new Map<string, { name: string; ips: string[] }>();
+	for (const { ip, names } of rows) {
+		for (const name of names) {
+			const alias = normalized(name);
+			const entry = result.get(alias) ?? { name, ips: [] };
+			if (!entry.ips.includes(ip)) entry.ips.push(ip);
+			result.set(alias, entry);
+		}
+	}
+	return result;
+}
+
+/** Address order matters for aliases with more than one address. */
+function sameAddresses(before: string[], after: string[]) {
+	return before.length === after.length && before.every((value, index) => value === after[index]);
+}
+
+/** Compare the live file and the proposed file, including changes from replacing an active overlay. */
+export function reviewComposeHosts(current: string, next: string, eligible: string[]) {
+	const before = addresses(current.split('\n').flatMap((line) => record(line) ?? []));
+	const after = addresses(next.split('\n').flatMap((line) => record(line) ?? []));
+	const relevant = new Set(eligible.map(normalized));
+	const unchanged: { name: string; addresses: string[] }[] = [];
+	const additions: { name: string; addresses: string[] }[] = [];
+	const changes: { name: string; before: string[]; after: string[] }[] = [];
+	for (const alias of new Set([...after.keys(), ...before.keys()])) {
+		const current = before.get(alias);
+		const proposed = after.get(alias);
+		const name = proposed?.name ?? current?.name ?? alias;
+		const ips = proposed?.ips ?? [];
+		const prior = current?.ips ?? [];
+		if (sameAddresses(prior, ips)) {
+			if (relevant.has(alias)) unchanged.push({ name, addresses: ips });
+		} else if (prior.length) changes.push({ name, before: prior, after: ips });
+		else additions.push({ name, addresses: ips });
+	}
+	return { unchanged, additions, changes, noWrite: !additions.length && !changes.length };
+}
+
 /** One plan for preview and apply. Preserve donor order and distinct addresses for each alias. */
 export function planComposeHosts(input: {
 	target: string;
 	donor: string;
 	identityNames: string[];
 	foreignAddress: (ip: string) => boolean;
+	source?: { networkId: string; sourceId: string };
 }) {
 	const baseline = restoreComposeHosts(input.target).text;
 	const target = baseline.split('\n');
@@ -74,9 +129,8 @@ export function planComposeHosts(input: {
 		const row = record(line);
 		if (row && isLocal(row.ip)) row.names.forEach((name) => protectedAliases.add(normalized(name)));
 	}
-	const mappings: string[] = [];
+	const sourceRows: { ip: string; names: string[] }[] = [];
 	const skipped: string[] = [];
-	const imported = new Set<string>();
 	const seen = new Set<string>();
 	for (const line of input.donor.split('\n')) {
 		const row = record(line);
@@ -94,19 +148,38 @@ export function planComposeHosts(input: {
 			const key = `${row.ip} ${alias}`;
 			if (seen.has(key)) return false;
 			seen.add(key);
-			imported.add(alias);
 			return true;
 		});
-		if (fresh.length) mappings.push(`${row.ip}\t${fresh.join(' ')}`);
+		if (fresh.length) sourceRows.push({ ip: row.ip, names: fresh });
 	}
+	const before = addresses(target.flatMap((line) => record(line) ?? []));
+	const after = addresses(sourceRows);
+	const unchanged: { name: string; addresses: string[] }[] = [];
+	const additions: { name: string; addresses: string[] }[] = [];
+	const changes: { name: string; before: string[]; after: string[] }[] = [];
+	const written = new Set<string>();
+	for (const [alias, { name, ips }] of after) {
+		const prior = before.get(alias)?.ips ?? [];
+		if (sameAddresses(prior, ips)) {
+			unchanged.push({ name, addresses: ips });
+			continue;
+		}
+		written.add(alias);
+		if (prior.length) changes.push({ name, before: prior, after: ips });
+		else additions.push({ name, addresses: ips });
+	}
+	const mappings = sourceRows.flatMap(({ ip, names }) => {
+		const kept = names.filter((name) => written.has(normalized(name)));
+		return kept.length ? [`${ip}\t${kept.join(' ')}`] : [];
+	});
 	const conflicts: string[] = [];
 	const edited = target.flatMap((line) => {
 		const row = record(line);
 		if (!row) return [line];
-		const shadowed = row.names.filter((name) => imported.has(normalized(name)));
+		const shadowed = row.names.filter((name) => written.has(normalized(name)));
 		if (!shadowed.length) return [line];
 		conflicts.push(`${row.ip} ${shadowed.join(' ')}`);
-		const remaining = row.names.filter((name) => !imported.has(normalized(name)));
+		const remaining = row.names.filter((name) => !written.has(normalized(name)));
 		const comment = line.indexOf('#');
 		const suffix = comment < 0 ? '' : line.slice(comment);
 		const kept = remaining.length
@@ -120,7 +193,22 @@ export function planComposeHosts(input: {
 	return {
 		mappings,
 		conflicts,
+		additions,
+		changes,
+		unchanged,
 		skipped,
-		text: [...(mappings.length ? [begin, ...mappings, end] : []), ...edited].join('\n')
+		text: [
+			...(mappings.length
+				? [
+						begin,
+						...(input.source
+							? [`${sourcePrefix}${input.source.networkId} ${input.source.sourceId}`]
+							: []),
+						...mappings,
+						end
+					]
+				: []),
+			...edited
+		].join('\n')
 	};
 }

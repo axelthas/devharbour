@@ -78,7 +78,11 @@ describe('Network drawer', () => {
 	it.each(['collapsed', 'expanded', 'maximized'])(
 		'keeps Connect above the %s terminal with a long network list',
 		async (terminalState) => {
-			const fetch = vi.fn(async () => Response.json({ steps: [], networks: [] }));
+			const fetch = vi.fn(async (url: string) =>
+				Response.json(
+					url.includes('/compose-hosts') ? { sources: [] } : { steps: [], networks: [] }
+				)
+			);
 			vi.stubGlobal('fetch', fetch);
 			const networks = Array.from({ length: 20 }, (_, index) => ({
 				...sandbox,
@@ -164,8 +168,12 @@ describe('Network drawer', () => {
 	});
 
 	it('sends the connect request and reports success to the page', async () => {
-		const fetch = vi.fn(async () =>
-			Response.json({ steps: [], networks: [], hostname: { status: 'set' } })
+		const fetch = vi.fn(async (url: string) =>
+			Response.json(
+				url.includes('/compose-hosts')
+					? { sources: [] }
+					: { steps: [], networks: [], hostname: { status: 'set' } }
+			)
 		);
 		vi.stubGlobal('fetch', fetch);
 		const { onClose, onConnected } = drawer({
@@ -174,7 +182,9 @@ describe('Network drawer', () => {
 		});
 		await page.getByRole('button', { name: 'Connect as twr-fdd-1-sup' }).click();
 		await vi.waitFor(() => expect(onClose).toHaveBeenCalled());
-		const [url, init] = fetch.mock.calls[0] as unknown as [string, RequestInit];
+		const [url, init] = (fetch.mock.calls as unknown as [string, RequestInit][]).find(([url]) =>
+			url.endsWith('/networks')
+		)!;
 		expect(url).toBe('/api/containers/bbbbbbbbbbbb/networks');
 		expect(JSON.parse(String(init.body))).toEqual({
 			network: 'keflavik_oplan',
@@ -189,6 +199,66 @@ describe('Network drawer', () => {
 			true
 		);
 	});
+
+	it.each([false, true])(
+		'reviews hosts in the drawer after attach (changes: %s)',
+		async (changed) => {
+			const source = {
+				id: 'a'.repeat(64),
+				network: sandbox.name,
+				networkId: 'b'.repeat(64),
+				project: 'fixture',
+				service: 'api',
+				name: 'fixture-api-1'
+			};
+			const actions: unknown[] = [];
+			const fetch = vi.fn(async (url: string, options?: RequestInit) => {
+				if (url.endsWith('/networks')) {
+					actions.push('connect');
+					return Response.json({ steps: [], networks: [] });
+				}
+				if (!options?.method) return Response.json({ sources: [source], active: false });
+				const payload = JSON.parse(String(options.body));
+				actions.push(payload);
+				if (payload.action === 'preview')
+					return Response.json({
+						revision: 'fresh-preview',
+						noWrite: !changed,
+						additions: [],
+						skipped: [],
+						unchanged: changed ? [] : [{ name: 'api', addresses: ['192.0.2.2'] }],
+						changes: changed ? [{ name: 'api', before: ['192.0.2.1'], after: ['192.0.2.2'] }] : []
+					});
+				return Response.json({ active: true });
+			});
+			vi.stubGlobal('fetch', fetch);
+			const { onClose } = drawer({ network: sandbox.name });
+			await page
+				.getByRole('combobox', { name: 'Import hosts from Compose' })
+				.selectOptions(source.id);
+			await page.getByRole('button', { name: 'Connect and review hosts' }).click();
+			await expect.element(page.getByRole('heading', { name: /Review hosts for/ })).toBeVisible();
+			expect(onClose).not.toHaveBeenCalled();
+			if (!changed) {
+				await expect.element(page.getByText('No hosts changes to apply.')).toBeVisible();
+				await expect.element(page.getByRole('button', { name: /^Apply/ })).not.toBeInTheDocument();
+				expect(actions).toEqual([
+					'connect',
+					expect.objectContaining({ action: 'preview', source: source.id })
+				]);
+				return;
+			}
+			await expect.element(page.getByText('Current: 192.0.2.1')).toBeVisible();
+			expect(actions).toHaveLength(2);
+			await page.getByRole('button', { name: 'Apply 1 change' }).click();
+			await expect.element(page.getByText('Hosts mappings applied.')).toBeVisible();
+			expect(actions[2]).toMatchObject({
+				action: 'apply',
+				revision: 'fresh-preview',
+				replace: true
+			});
+		}
+	);
 
 	it('says so when no user-defined network exists', async () => {
 		drawer({ networks: [] });

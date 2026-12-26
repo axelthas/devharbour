@@ -12,6 +12,8 @@ export interface SavedConnection {
 	ip?: string;
 	alias?: string;
 	setHostname: boolean;
+	/** Exact Compose source to offer for a fresh review on reconnect. */
+	hosts?: { project: string; service: string; name: string };
 	/** ID of the container that had the connection */
 	containerId: string;
 }
@@ -39,6 +41,17 @@ function validConnection(entry: unknown): entry is SavedConnection {
 		return false;
 	if (fields.ip !== undefined && (typeof fields.ip !== 'string' || parseIPv4(fields.ip) === null))
 		return false;
+	if (fields.hosts !== undefined) {
+		if (!fields.hosts || typeof fields.hosts !== 'object') return false;
+		const source = fields.hosts as Record<string, unknown>;
+		if (
+			![source.project, source.service, source.name].every(
+				(value) => typeof value === 'string' && /^[a-zA-Z0-9_.-]{1,255}$/.test(value)
+			)
+		)
+			return false;
+	}
+
 	return (
 		fields.alias === undefined ||
 		(typeof fields.alias === 'string' && HOSTNAME_PATTERN.test(fields.alias))

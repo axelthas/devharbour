@@ -1,3 +1,6 @@
+import { serializeNetworkWrite } from './networkWrites';
+import { restoreHostsBeforeDisconnect } from './composeHostsStorage';
+import { isHttpError } from '@sveltejs/kit';
 /**
  * Docker network operations for devcontainers: list user-defined networks, connect a running
  * devcontainer, and disconnect it. The rules live in `$lib/networkRules`; this module
@@ -35,15 +38,6 @@ export class NetworkRequestError extends Error {
 const CONTAINER_ID_PATTERN = /^[0-9a-f]{12,64}$/;
 /** Upper bound for `hostname` in the container. */
 const HOSTNAME_TIMEOUT_MS = 10_000;
-
-let writes: Promise<unknown> = Promise.resolve();
-
-/** Run network writes one at a time, so two requests cannot claim the same address. */
-function serialized<T>(work: () => Promise<T>): Promise<T> {
-	const next = writes.then(work, work);
-	writes = next.catch(() => undefined);
-	return next;
-}
 
 /** List user-defined networks with every container on them. */
 export async function listNetworkData(): Promise<NetworkData[]> {
@@ -96,11 +90,20 @@ async function runSteps(id: string, name: string, steps: NetworkStep[]): Promise
 					}
 				});
 			} else {
+				if (!DEFAULT_NETWORKS.has(step.network)) {
+					const info = await docker.getContainer(id).inspect();
+					if (await restoreHostsBeforeDisconnect(info, step.network))
+						completed.push(`restore original hosts for ${step.network}`);
+				}
 				await network.disconnect({ Container: id, Force: false });
 			}
 			completed.push(command);
 		} catch (cause) {
-			const reason = cause instanceof Error ? cause.message.slice(0, 300) : 'Unknown Docker error';
+			const reason = isHttpError(cause)
+				? cause.body.message
+				: cause instanceof Error
+					? cause.message.slice(0, 300)
+					: 'Unknown Docker error';
 			const done = completed.length
 				? ` Completed before the failure: ${completed.join('; ')}.`
 				: ' Nothing changed.';
@@ -160,7 +163,7 @@ export function connectContainerNetwork(
 	id: string,
 	request: ConnectRequest
 ): Promise<NetworkChangeResult> {
-	return serialized(async () => {
+	return serializeNetworkWrite(async () => {
 		const info = await inspectDevcontainer(id);
 		if (!info.State?.Running) {
 			throw new NetworkRequestError(409, 'Start the container before you connect it to a network');
@@ -197,7 +200,7 @@ export function disconnectContainerNetwork(
 	id: string,
 	networkName: string
 ): Promise<NetworkChangeResult> {
-	return serialized(async () => {
+	return serializeNetworkWrite(async () => {
 		if (!NETWORK_NAME_PATTERN.test(networkName) || DEFAULT_NETWORKS.has(networkName)) {
 			throw new NetworkRequestError(400, 'The dashboard only disconnects user-defined networks');
 		}

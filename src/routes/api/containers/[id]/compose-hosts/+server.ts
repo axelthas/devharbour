@@ -1,61 +1,22 @@
 import { createHash } from 'node:crypto';
 import { BlockList, isIP } from 'node:net';
-import { PassThrough } from 'node:stream';
 import { error, json, isHttpError } from '@sveltejs/kit';
 import docker from '$lib/server/docker';
-import { planComposeHosts, restoreComposeHosts } from '$lib/server/composeHostsPlan';
-import { DEFAULT_NETWORKS } from '$lib/networkRules';
+import {
+	composeHostsSource,
+	planComposeHosts,
+	restoreComposeHosts,
+	reviewComposeHosts
+} from '$lib/server/composeHostsPlan';
+import { DEFAULT_NETWORKS, NETWORK_NAME_PATTERN } from '$lib/networkRules';
 import type { RequestHandler } from './$types';
 
+import { readHosts, supportsHosts, writeHosts } from '$lib/server/composeHostsStorage';
+import { serializeNetworkWrite } from '$lib/server/networkWrites';
+
 const idPattern = /^[0-9a-f]{12,64}$/;
-const limit = 48 * 1024;
 const composeProject = 'com.docker.compose.project';
 const composeService = 'com.docker.compose.service';
-let writes: Promise<unknown> = Promise.resolve();
-
-/** Run a fixed command with literal arguments. Never interpolate hosts content into shell code. */
-async function exec(id: string, command: string[], user?: string) {
-	const job = await docker.getContainer(id).exec({
-		Cmd: command,
-		...(user ? { User: user } : {}),
-		AttachStdout: true,
-		AttachStderr: true
-	});
-	const stream = await job.start({ hijack: true, stdin: false });
-	const stdout = new PassThrough();
-	const stderr = new PassThrough();
-	const chunks: Buffer[] = [];
-	let size = 0;
-	await new Promise<void>((resolve, reject) => {
-		const timer = setTimeout(() => stream.destroy(new Error('Hosts operation timed out')), 6000);
-		const finish = () => {
-			clearTimeout(timer);
-			resolve();
-		};
-		stdout.on('data', (chunk: Buffer) => {
-			size += chunk.length;
-			if (size > limit) stream.destroy(new Error('Hosts file exceeds the size limit'));
-			else chunks.push(chunk);
-		});
-		stderr.resume();
-		stream.once('error', (cause) => {
-			clearTimeout(timer);
-			reject(cause);
-		});
-		stream.once('end', finish);
-		stream.once('close', finish);
-		docker.modem.demuxStream(stream, stdout, stderr);
-	});
-	const { ExitCode } = await job.inspect();
-	if (ExitCode === 41) error(409, 'The devcontainer hosts file changed. Preview it again.');
-	if (ExitCode !== 0 || size > limit)
-		error(409, 'Could not safely read or update the container hosts file.');
-	const text = new TextDecoder('utf-8', { fatal: true }).decode(Buffer.concat(chunks));
-	if (text.includes('\0')) error(409, 'The hosts file is not supported text.');
-	return text;
-}
-
-const readHosts = (id: string) => exec(id, ['head', '-c', String(limit + 1), '/etc/hosts']);
 
 /** Refuse host/custom mounts and non-devcontainers before allowing writes. */
 async function destination(id: string) {
@@ -63,21 +24,16 @@ async function destination(id: string) {
 	const info = await docker.getContainer(id).inspect();
 	if (!info.State.Running || !info.Config.Labels?.['devcontainer.local_folder'])
 		error(409, 'Choose a running devcontainer.');
-	const mode = info.HostConfig.NetworkMode;
-	if (
-		mode === 'host' ||
-		mode === 'none' ||
-		mode?.startsWith('container:') ||
-		info.Mounts.some(({ Destination }) =>
-			['/', '/etc', '/etc/hosts'].includes(Destination.replace(/\/$/, '') || '/')
-		)
-	)
+	if (!supportsHosts(info))
 		error(409, 'This devcontainer does not have a supported Docker-managed hosts file.');
 	return info;
 }
 
 /** List running Compose donors on user-defined networks already shared with the target. */
-async function donors(target: Awaited<ReturnType<typeof destination>>) {
+async function donors(
+	target: Awaited<ReturnType<typeof destination>>,
+	prospectiveNetwork?: string
+) {
 	const networks = Object.values(target.NetworkSettings.Networks).map(
 		(network) => network.NetworkID
 	);
@@ -88,7 +44,9 @@ async function donors(target: Awaited<ReturnType<typeof destination>>) {
 	).flatMap((candidate) => {
 		if (candidate.Id === target.Id) return [];
 		return Object.entries(candidate.NetworkSettings.Networks).flatMap(([network, endpoint]) =>
-			networks.includes(endpoint.NetworkID) && !DEFAULT_NETWORKS.has(network)
+			(prospectiveNetwork
+				? network === prospectiveNetwork
+				: networks.includes(endpoint.NetworkID)) && !DEFAULT_NETWORKS.has(network)
 				? [
 						{
 							id: candidate.Id,
@@ -127,11 +85,25 @@ async function addressCheck(networkId: string) {
 	};
 }
 
-export const GET: RequestHandler = async ({ params }) => {
+export const GET: RequestHandler = async ({ params, url }) => {
 	try {
 		const target = await destination(params.id);
+		const prospectiveNetwork = url.searchParams.get('network');
+		if (prospectiveNetwork !== null) {
+			if (
+				!NETWORK_NAME_PATTERN.test(prospectiveNetwork) ||
+				DEFAULT_NETWORKS.has(prospectiveNetwork)
+			)
+				error(400, 'Choose an existing user-defined network.');
+			return json({ sources: await donors(target, prospectiveNetwork) });
+		}
 		const [sources, current] = await Promise.all([donors(target), readHosts(target.Id)]);
-		return json({ sources, active: restoreComposeHosts(current).active });
+		const active = restoreComposeHosts(current).active;
+		const importSource = composeHostsSource(current);
+		const activeNetwork = Object.entries(target.NetworkSettings.Networks).find(
+			([, entry]) => entry.NetworkID === importSource?.networkId
+		)?.[0];
+		return json({ sources, active, activeNetwork, importSource });
 	} catch (cause) {
 		if (isHttpError(cause)) throw cause;
 		throw error(503, 'Could not inspect hosts import for this devcontainer.');
@@ -172,51 +144,40 @@ export const POST: RequestHandler = async ({ params, request }) => {
 				container.Id,
 				container.Id.slice(0, 12)
 			]);
-			const { text, ...review } = planComposeHosts({
+			const { text, skipped, additions, unchanged, changes } = planComposeHosts({
 				target: current,
 				donor: source,
 				identityNames,
-				foreignAddress
+				foreignAddress,
+				source: { networkId: donor.networkId, sourceId: donor.id }
 			});
+			const review = {
+				...reviewComposeHosts(
+					current,
+					additions.length || unchanged.length || changes.length ? text : current,
+					[...unchanged, ...additions, ...changes].map(({ name }) => name)
+				),
+				skipped
+			};
 			const revision = createHash('sha256')
 				.update(
 					JSON.stringify([target.Id, donor.id, donor.networkId, current, source, text, review])
 				)
 				.digest('hex');
 			if (body.action === 'preview') return json({ ...review, revision });
-			if (!review.mappings.length) error(409, 'The source has no eligible host mappings.');
 			if (body.revision !== revision)
-				error(409, 'The source or devcontainer changed. Preview it again.');
-			if (review.conflicts.length && body.replace !== true)
+				error(409, 'The source or devcontainer changed. Check the source again.');
+			if (review.noWrite) return json({ active: restoreComposeHosts(current).active });
+			if (review.changes.length && body.replace !== true)
 				error(409, 'Approve the listed replacements first.');
 			next = text;
 		}
-		if (Buffer.byteLength(next) > limit)
-			error(409, 'The resulting hosts file exceeds the size limit.');
-		if (next !== current) {
-			// Docker bind-mounts this file. Rename cannot replace it. Compare before writing in place.
-			await exec(
-				target.Id,
-				[
-					'sh',
-					'-c',
-					'set -e; test -f /etc/hosts && test ! -L /etc/hosts || exit 1; [ "$(cat /etc/hosts && printf .)" = "$1." ] || exit 41; printf %s "$2" > /etc/hosts || { printf %s "$1" > /etc/hosts; exit 1; }',
-					'compose-hosts',
-					current,
-					next
-				],
-				'0'
-			);
-			if ((await readHosts(target.Id)) !== next)
-				error(409, 'The hosts file changed during verification. Review it before retrying.');
-		}
-		return json({ active: body.action !== 'remove' });
+		await writeHosts(target.Id, current, next);
+		return json({ active: restoreComposeHosts(next).active });
 	};
 	try {
 		if (body.action === 'preview') return await run();
-		const next = writes.then(run, run);
-		writes = next.catch(() => undefined);
-		return await next;
+		return await serializeNetworkWrite(run);
 	} catch (cause) {
 		if (isHttpError(cause)) throw cause;
 		throw error(
