@@ -5,8 +5,6 @@
 import { getContext, setContext } from 'svelte';
 import { SvelteSet } from 'svelte/reactivity';
 import type {
-	BrainAutoAccessRequest,
-	BrainAutoAccessView,
 	BrainBrowserGrantRequest,
 	BrainController,
 	BrainExecutionStatus,
@@ -80,16 +78,6 @@ export class BrainAccess {
 	/** Grant for a container, by the short ID that rows use. */
 	grantFor(containerId: string): BrainGrantView | undefined {
 		return this.status?.grants.find((grant) => grant.containerId === containerId);
-	}
-
-	/** Automatic access authorization for a container, by the short ID that rows use. */
-	autoAccessFor(containerId: string): BrainAutoAccessView | undefined {
-		return this.status?.autoAccess?.find((entry) => entry.containerId === containerId);
-	}
-
-	/** Every automatic access authorization, newest first. */
-	get autoAccess(): BrainAutoAccessView[] {
-		return this.status?.autoAccess ?? [];
 	}
 
 	/** Commands with a terminal tab, oldest first. A closed tab never stops its command. */
@@ -197,28 +185,6 @@ export class BrainAccess {
 		await this.refresh();
 	}
 
-	/** Let Brain grant itself access to the reviewed container until the chosen end. */
-	async authorizeAutoAccess(request: BrainAutoAccessRequest): Promise<void> {
-		await requestJson('/api/brain/auto-access', {
-			method: 'POST',
-			headers: { 'Content-Type': 'application/json' },
-			body: JSON.stringify(request)
-		});
-		await this.refresh();
-	}
-
-	/** Stop automatic access to one container. Brain's open grant to it ends too. */
-	async stopAutoAccess(id: string): Promise<void> {
-		await requestJson(`/api/brain/auto-access/${encodeURIComponent(id)}`, { method: 'DELETE' });
-		await this.refresh();
-	}
-
-	/** Stop every automatic access authorization and the grants that Brain opened with them. */
-	async stopAllAutoAccess(): Promise<void> {
-		await requestJson('/api/brain/auto-access', { method: 'DELETE' });
-		await this.refresh();
-	}
-
 	/** Open a signed-in DevHarbour browser for Brain. */
 	async grantBrowser(request: BrainBrowserGrantRequest): Promise<void> {
 		await requestJson('/api/brain/browser', {
@@ -291,15 +257,11 @@ export function useBrainAccess(): BrainAccess | undefined {
 	return getContext<BrainAccess | undefined>(CONTEXT_KEY);
 }
 
-/** Remaining grant time, compact: `2d 4h`, `3h 20m`, `47m`, or `<1m`. */
+/** Remaining grant time, compact: `3h 20m`, `47m`, or `<1m`. */
 export function formatRemaining(expiresAt: string, now: number): string {
 	const minutes = Math.floor((Date.parse(expiresAt) - now) / 60_000);
 	if (minutes < 1) return '<1m';
 	if (minutes < 60) return `${minutes}m`;
-	if (minutes >= 48 * 60) {
-		const hours = Math.floor(minutes / 60) % 24;
-		return hours ? `${Math.floor(minutes / 1440)}d ${hours}h` : `${Math.floor(minutes / 1440)}d`;
-	}
 	const rest = minutes % 60;
 	return rest ? `${Math.floor(minutes / 60)}h ${rest}m` : `${Math.floor(minutes / 60)}h`;
 }

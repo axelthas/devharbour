@@ -5,10 +5,6 @@
  *
  * Only the operator extends a grant. Brain can ask for more time with `request_more_time`;
  * the request is shown to the operator and changes nothing by itself.
- *
- * Exception: while the operator authorizes automatic access to a container (autoAccess.ts),
- * Brain opens, renews and releases its own grants to that container, never past the end of
- * the authorization.
  */
 import { randomBytes } from 'node:crypto';
 import {
@@ -22,7 +18,7 @@ import { AUDIT_LIMIT, brainDocker, brainState, recordAudit } from './state.js';
 import { browserSessionAlive, closeBrowserSession } from './browser.js';
 import { revokeDisplayRecordings } from './recordings.js';
 import { executionView, isActive, stopExecution } from './executions.js';
-import { autoAccessEntries, autoAccessView } from './autoAccess.js';
+import { autograntEnabled } from './autograntConfig.js';
 
 export const MAX_GRANTS = 16;
 
@@ -65,19 +61,24 @@ export function pruneExpiredGrants(now = Date.now()): void {
 		if (grant.expiresAt <= now) revokeGrant(grant.id, 'The grant expired', now);
 }
 
-/** Options of a grant that Brain opens from an automatic access authorization. */
-export interface BrainGrantOptions {
-	/** The grant ends no later than this time */
-	notAfter?: number;
-	autoAccessId?: string;
+/** Store a new grant for one reviewed container run. */
+/**
+ * End every automatic grant when Autogrant is off, so turning the setting off stops all
+ * self-granted access. Returns whether Autogrant is on.
+ */
+export function pruneAutomaticGrants(now = Date.now()): boolean {
+	const enabled = autograntEnabled();
+	if (!enabled)
+		for (const grant of [...brainState.grants.values()])
+			if (grant.automatic) revokeGrant(grant.id, 'Autogrant was turned off', now);
+	return enabled;
 }
 
-/** Store a new grant for one reviewed container run. */
 export function createGrant(
 	target: BrainGrantTarget,
 	minutes: BrainGrantMinutes,
 	now = Date.now(),
-	options: BrainGrantOptions = {}
+	automatic = false
 ): BrainGrant {
 	pruneExpiredGrants(now);
 	if (!BRAIN_GRANT_MINUTES.includes(minutes))
@@ -94,21 +95,18 @@ export function createGrant(
 		...target,
 		id: `g_${randomBytes(12).toString('base64url')}`,
 		createdAt: now,
-		expiresAt: Math.min(now + minutes * 60_000, options.notAfter ?? Infinity),
-		...(options.autoAccessId ? { autoAccessId: options.autoAccessId } : {})
+		expiresAt: now + minutes * 60_000,
+		...(automatic ? { automatic: true } : {})
 	};
-	if (grant.expiresAt <= now) throw new BrainAccessError('The authorization has ended.', 410);
 	brainState.grants.set(grant.id, grant);
 	recordAudit(
 		{
+			tool: automatic ? 'auto_grant' : 'grant',
 			target: grant.containerName,
-			...(grant.autoAccessId
-				? {
-						tool: 'auto_grant',
-						grantId: grant.id,
-						detail: `as ${grant.user}, ends ${new Date(grant.expiresAt).toISOString()}`
-					}
-				: { tool: 'grant', detail: `as ${grant.user} for ${minutes} minutes` }),
+			...(automatic ? { grantId: grant.id } : {}),
+			detail: automatic
+				? `as ${grant.user} for ${minutes} minutes, ends ${new Date(grant.expiresAt).toISOString()}`
+				: `as ${grant.user} for ${minutes} minutes`,
 			outcome: 'ok'
 		},
 		now
@@ -240,10 +238,10 @@ export function grantView(grant: BrainGrant): BrainGrantView {
 		artifactAgent: grant.artifactAgent,
 		artifactAgentName: grant.artifactAgentName,
 		artifactBranch: grant.artifactBranch,
+		...(grant.automatic ? { automatic: true } : {}),
 		...(grant.timeRequest?.status === 'pending'
 			? { timeRequest: { ...grant.timeRequest, at: new Date(grant.timeRequest.at).toISOString() } }
 			: {}),
-		...(grant.autoAccessId ? { autoAccessId: grant.autoAccessId } : {}),
 		containerId: grant.containerId.slice(0, 12),
 		containerName: grant.containerName,
 		kind: grant.kind,
@@ -266,12 +264,13 @@ export function grantView(grant: BrainGrant): BrainGrantView {
 /** Everything the dashboard shows, newest first. */
 export function brainStatus(now = Date.now()): BrainStatus {
 	pruneExpiredGrants(now);
+	const autogrant = pruneAutomaticGrants(now);
 	return {
 		enabled: Boolean(brainState.gateway),
+		autogrant,
 		publicUrl: brainState.gateway?.publicUrl,
 		localOnly: brainState.gateway?.localOnly ?? false,
 		grants: [...brainState.grants.values()].map(grantView),
-		autoAccess: autoAccessEntries(now).map(autoAccessView),
 		executions: [...brainState.executions.values()]
 			.sort((a, b) => b.startedAt - a.startedAt)
 			.slice(0, 30)

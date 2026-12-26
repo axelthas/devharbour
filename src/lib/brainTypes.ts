@@ -18,50 +18,6 @@ export type BrainTargetKind = 'devcontainer' | 'service' | 'browser';
 export const BRAIN_GRANT_MINUTES = [15, 60, 240] as const;
 export type BrainGrantMinutes = (typeof BRAIN_GRANT_MINUTES)[number];
 
-/**
- * How long an automatic access authorization lasts, in hours. While it lasts, Brain opens and
- * closes its own grants to one container without an operator prompt.
- */
-export const BRAIN_AUTO_ACCESS_HOURS = [8, 24, 168] as const;
-export type BrainAutoAccessHours = (typeof BRAIN_AUTO_ACCESS_HOURS)[number];
-
-/** Body of POST /api/brain/auto-access: let Brain grant itself access to one container. */
-export interface BrainAutoAccessRequest {
-	containerId: string;
-	/** The `startedAt` value that the operator reviewed */
-	startedAt: string;
-	hours: BrainAutoAccessHours;
-	/** Required when the preview lists a `danger` exposure */
-	acceptRisks: boolean;
-}
-
-/**
- * One operator decision: Brain may grant itself access to one container until `expiresAt`.
- * The authorization survives container restarts and DevHarbour restarts. A rebuild creates
- * a new container, so the authorization ends.
- */
-export interface BrainAutoAccessView {
-	id: string;
-	/** Short (12 character) container ID */
-	containerId: string;
-	containerName: string;
-	kind: BrainTargetKind;
-	user: string;
-	workdir?: string;
-	composeProject?: string;
-	composeService?: string;
-	localFolder?: string;
-	/** The reach that the operator reviewed and accepted */
-	exposure: BrainExposure[];
-	createdAt: string;
-	expiresAt: string;
-	/** The automatic grant that Brain holds now, when it holds one */
-	grantId?: string;
-	lastAcquiredAt?: string;
-	/** Why Brain cannot grant itself access now, for example new reach since the review */
-	blocked?: string;
-}
-
 /** The dashboard warns the operator this many minutes before a grant ends. */
 export const BRAIN_GRANT_WARNING_MINUTES = 5;
 
@@ -162,11 +118,11 @@ export interface BrainGrantView extends BrainTargetPreview {
 	intent?: string;
 	/** Brain's pending request for more time; a dismissed request is not shown */
 	timeRequest?: BrainTimeRequest;
-	/** Set when Brain granted itself this access from an automatic access authorization */
-	autoAccessId?: string;
 	createdAt: string;
 	expiresAt: string;
 	runningExecutions: number;
+	/** True when an AI agent granted itself this access with Autogrant */
+	automatic?: boolean;
 }
 
 /**
@@ -304,9 +260,9 @@ export interface BrainStatus {
 	publicUrl?: string;
 	/** Only the private built-in OpenCode listener is running. */
 	localOnly?: boolean;
+	/** True when the Autogrant setting lets AI agents grant themselves access */
+	autogrant?: boolean;
 	grants: BrainGrantView[];
-	/** Containers that Brain may grant itself access to, newest first */
-	autoAccess?: BrainAutoAccessView[];
 	executions: BrainExecutionView[];
 	audit: BrainAuditEntry[];
 }

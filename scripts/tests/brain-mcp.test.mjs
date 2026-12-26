@@ -50,12 +50,12 @@ test('the tool set is fixed and offers no Docker, host or authorization tools', 
 			'request_more_time'
 		]
 	);
-	// Brain opens access only by an operator authorization ID, never by a container name or ID.
+	// acquire_access takes a target and a duration; it has no options that widen a grant.
 	const acquire = reply.result.tools.find((tool) => tool.name === 'acquire_access');
 	assert.deepEqual(Object.keys(acquire.inputSchema.properties).sort(), [
-		'access_id',
 		'goal',
 		'minutes',
+		'target',
 		'work_id'
 	]);
 	for (const tool of reply.result.tools) assert.equal(tool.inputSchema.type, 'object');

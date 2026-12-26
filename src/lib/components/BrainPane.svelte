@@ -176,9 +176,10 @@
 						</p>
 						<p class="text-[#4c566a] dark:text-[#d8dee9]/60">
 							Brain cannot create or extend grants; it can only ask for more time. The exception is
-							automatic access: Brain opens and renews its own grants to the containers that you
-							authorized, until each authorization ends. Commands can reach everything available
-							inside a granted container, including its mounted sockets, credentials and networks.
+							Autogrant: when you turn it on in Settings, AI agents can grant themselves access to
+							your running containers and to a DevHarbour browser. Commands can reach everything
+							available inside a granted container, including its mounted sockets, credentials and
+							networks.
 						</p>
 					</div>
 				</details>

@@ -238,11 +238,10 @@ needs a reachable HTTPS endpoint.
 Select **Grant Brain** on each running container the agent may use. Agents can
 ask for more time, but only the operator can extend or revoke access.
 
-To let an agent start and finish a job without a prompt, select **Grant Brain**,
-then **Let Brain grant itself**, and choose 8 hours, 24 hours or 7 days. The agent
-then opens and closes its own access to that container. A banner on the dashboard
-lists every such container after each sign-in, with **Stop** and **Stop all**. A
-rebuild of the container or new dangerous reach ends or blocks the authorization.
+To let agents grant themselves access instead, turn on **Autogrant** in **Settings > AI and
+MCP**. Agents can then open any running container except DevHarbour itself, and a DevHarbour
+browser, without asking. A banner lists every automatic grant while Autogrant is on. Turning
+it off ends all automatic grants. Manual grants work either way.
 
 ![An agent works in a granted devcontainer while the operator watches each command](docs/screenshots/desktop-agent.png)
 

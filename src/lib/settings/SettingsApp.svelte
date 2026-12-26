@@ -173,6 +173,7 @@
 			for (const key of [
 				'brain-port',
 				'brain-token-file',
+				'brain-autogrant',
 				'brain-funnel',
 				'brain-funnel-port',
 				'brain-public-screenshots',

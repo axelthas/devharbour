@@ -10,7 +10,7 @@
 	import { trackVisualViewport, visualViewportState } from '$lib/visualViewport.svelte';
 	import { provideMobileDashboard, type MobileInitialData } from '$lib/mobile/dashboard.svelte';
 	import SettingsBanner from '$lib/settings/SettingsBanner.svelte';
-	import BrainAutoAccessBanner from '$lib/components/BrainAutoAccessBanner.svelte';
+	import BrainAutograntBanner from '$lib/components/BrainAutograntBanner.svelte';
 	import { goto } from '$app/navigation';
 	import { resolve } from '$app/paths';
 	import MHostSheet from '$lib/components/mobile/MHostSheet.svelte';
@@ -145,12 +145,12 @@
 				<div class:brimi-chrome={brimi}>
 					<SettingsBanner />
 					{#if section !== 'brain'}
-						<BrainAutoAccessBanner
+						<BrainAutograntBanner
 							access={brain}
 							onManage={() => void goto(resolve('/mobile/brain'))}
 						/>
 					{:else}
-						<BrainAutoAccessBanner access={brain} />
+						<BrainAutograntBanner access={brain} />
 					{/if}
 				</div>
 			{/if}

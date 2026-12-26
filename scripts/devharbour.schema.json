@@ -105,6 +105,14 @@
 					"maximum": 65535,
 					"default": 3100
 				},
+				"brain-autogrant": {
+					"type": "boolean",
+					"title": "Autogrant",
+					"description": "Let AI agents on the MCP endpoint grant themselves access to any running container that DevHarbour can grant, except DevHarbour itself, and to a DevHarbour browser that acts as you. Every automatic grant shows in DevHarbour. Turning this off ends all automatic grants. Manual grants work either way.",
+					"x-section": "ai",
+					"x-apply": "live",
+					"default": false
+				},
 				"brain-public-screenshots": {
 					"type": "boolean",
 					"title": "One-time public screenshot links",

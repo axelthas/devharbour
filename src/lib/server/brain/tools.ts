@@ -1,13 +1,13 @@
 /**
  * The MCP tools that Brain sees. The tool set is fixed: grants change which targets
  * `list_targets` returns, never which tools exist. There are no tools for Docker, networks
- * or the host, and Brain cannot widen its own access. `request_more_time` only asks the
- * operator for an extension, except on a grant that Brain opened with automatic access.
+ * or the host. `request_more_time` only asks the operator for an extension, except on an
+ * automatic grant.
  *
- * Automatic access: `list_targets` also lists the containers that the operator authorized
- * for automatic access. `acquire_access` opens a grant to one of them, within the
- * authorization; `release_access` ends a grant. Brain cannot add a container or move the end
- * of an authorization.
+ * Autogrant: when the operator turned on the global `brain-autogrant` setting, `list_targets`
+ * also lists every running container that DevHarbour can grant, and `acquire_access` opens a
+ * grant to one of them or to the DevHarbour browser. `release_access` ends a grant. Brain
+ * cannot change the setting.
  *
  * `open_shell` starts a persistent shell; `execute` with its `shell_id` types a command into
  * it. Without `shell_id`, `execute` starts one process per call, as before.
@@ -34,11 +34,12 @@ import { publicRecordingOrigin, RECORDING_LIMITS, recordingScope } from './recor
 import type { BrainExecution, BrainGrant } from './state.js';
 import { GOAL_LIMIT, brainDocker, brainState, recordAudit } from './state.js';
 import {
-	acquireAutoAccess,
-	autoAccessEntries,
-	autoAccessOf,
-	renewAutoGrant
-} from './autoAccess.js';
+	acquireAccess,
+	AUTOGRANT_BROWSER,
+	autograntCandidates,
+	extendAutomaticGrant
+} from './autogrant.js';
+import { autograntEnabled } from './autograntConfig.js';
 import {
 	publicScreenshotScope,
 	screenshotDashboardOrigin,
@@ -146,7 +147,7 @@ const TOOL_DEFINITIONS: ToolDefinition[] = [
 		name: 'list_targets',
 		title: 'List granted containers',
 		description:
-			'List the containers that the operator granted to you. Only these targets accept commands. Grants expire, and they end when a container stops, restarts or is rebuilt; call this tool again when a target_id is rejected. Choose the target that matches the task. If more than one target could match, ask the user which one to use. available lists containers that the operator authorized for automatic access: open one with acquire_access when the task needs it.',
+			'List the containers that the operator granted to you. Only these targets accept commands. Grants expire, and they end when a container stops, restarts or is rebuilt; call this tool again when a target_id is rejected. Choose the target that matches the task. If more than one target could match, ask the user which one to use. When the operator turned on Autogrant, autogrant is true and available lists the running containers, and the DevHarbour browser, that you can open with acquire_access when the task needs them.',
 		inputSchema: { type: 'object', properties: {}, additionalProperties: false },
 		annotations: { readOnlyHint: true, openWorldHint: false }
 	},
@@ -485,21 +486,26 @@ const TOOL_DEFINITIONS: ToolDefinition[] = [
 	},
 	{
 		name: 'acquire_access',
-		title: 'Open automatic access',
+		title: 'Grant yourself access',
 		description:
-			'Open your own grant to a container that the operator authorized for automatic access (available in list_targets), and receive its target_id. The operator sees every automatic grant. The grant ends no later than the authorization, and when the container stops, restarts or is rebuilt. Open access only for the task that the user gave you. Work only inside the container and its workspace: do not use a mounted Docker socket, host folders outside the workspace, or forwarded credentials to act outside the container, even when the container can reach them. If the task needs that, stop and ask the user. Call release_access when the task is done.',
+			'When Autogrant is on, grant yourself access to a running container from available in list_targets (by name or id), or to the DevHarbour browser with target browser, and receive its target_id. The operator sees every automatic grant. The grant ends after minutes, when its container stops, restarts or is rebuilt, and when the operator turns Autogrant off. Open access only for the task that the user gave you. Work only inside the container and its workspace: do not use a mounted Docker socket, host folders outside the workspace, or forwarded credentials to act outside the container, even when the container can reach them. If the task needs that, stop and ask the user. Call release_access when the task is done.',
 		inputSchema: {
 			type: 'object',
 			properties: {
-				access_id: { ...id, description: 'access_id from available in list_targets' },
+				target: {
+					type: 'string',
+					minLength: 1,
+					maxLength: 128,
+					description: 'Container name or id from available in list_targets, or browser'
+				},
 				minutes: {
 					type: 'integer',
 					enum: [...BRAIN_GRANT_MINUTES],
 					default: 60,
-					description: 'How long the grant lasts, capped by the end of the authorization'
+					description: 'How long the grant lasts'
 				}
 			},
-			required: ['access_id'],
+			required: ['target'],
 			additionalProperties: false
 		},
 		annotations: { destructiveHint: false, idempotentHint: true, openWorldHint: false }
@@ -508,7 +514,7 @@ const TOOL_DEFINITIONS: ToolDefinition[] = [
 		name: 'release_access',
 		title: 'Release access',
 		description:
-			'End your grant to one target when the task is done. Its running commands and shells stop. An automatic access authorization stays, so you can open access again later with acquire_access.',
+			'End your grant to one target when the task is done. Its running commands and shells stop. With Autogrant on, you can open access again later with acquire_access.',
 		inputSchema: {
 			type: 'object',
 			properties: { target_id: { ...id, description: 'target_id from list_targets' } },
@@ -521,7 +527,7 @@ const TOOL_DEFINITIONS: ToolDefinition[] = [
 		name: 'request_more_time',
 		title: 'Ask for more time',
 		description:
-			'Ask the operator to extend your access to one target before it expires, for example when a long build or test run would stop at the end of the grant. Give the minutes that you need and one short sentence that tells the operator why. On a grant that you opened with acquire_access, the grant is extended at once, up to the end of the authorization (status extended). Otherwise this only sends a request: your access does not change until the operator extends the grant, and the operator can dismiss it. A new request replaces your earlier request for the same target. list_targets reports expires_at, seconds_left and time_request with status pending or dismissed; after an extension, expires_at is later and time_request is gone.',
+			'Ask the operator to extend your access to one target before it expires, for example when a long build or test run would stop at the end of the grant. Give the minutes that you need and one short sentence that tells the operator why. On a grant that you opened with acquire_access, the grant is extended at once while Autogrant is on (status extended). Otherwise this only sends a request: your access does not change until the operator extends the grant, and the operator can dismiss it. A new request replaces your earlier request for the same target. list_targets reports expires_at, seconds_left and time_request with status pending or dismissed; after an extension, expires_at is later and time_request is gone.',
 		inputSchema: {
 			type: 'object',
 			properties: {
@@ -1243,7 +1249,7 @@ async function runTool(
 					...(view.intent ? { intent: view.intent } : {}),
 					...(view.workdir ? { workdir: view.workdir } : {}),
 					...(grant.kind === 'browser' ? { location: browserLocation(grant.id) } : {}),
-					...(grant.autoAccessId ? { automatic: true, access_id: grant.autoAccessId } : {}),
+					...(grant.automatic ? { automatic: true } : {}),
 					expires_at: view.expiresAt,
 					seconds_left: secondsLeft(grant),
 					...timeRequestResult(grant),
@@ -1261,50 +1267,46 @@ async function runTool(
 					})
 				};
 			});
-		const held = new Set([...brainState.grants.values()].map((grant) => grant.containerId));
-		const available = autoAccessEntries()
-			.filter((entry) => !held.has(entry.target.containerId))
-			.map(({ id: accessId, target, expiresAt, blocked }) => ({
-				access_id: accessId,
-				name: target.containerName,
-				kind: target.kind,
-				...(target.composeProject ? { compose_project: target.composeProject } : {}),
-				...(target.composeService ? { compose_service: target.composeService } : {}),
-				...(target.localFolder ? { workspace: target.localFolder } : {}),
-				user: target.user,
-				...(target.workdir ? { workdir: target.workdir } : {}),
-				authorized_until: new Date(expiresAt).toISOString(),
-				...(blocked ? { blocked } : {})
-			}));
+		const autogrant = autograntEnabled();
+		const browserHeld = [...brainState.grants.values()].some((grant) => grant.kind === 'browser');
+		const available = autogrant
+			? [
+					...(await autograntCandidates()).map((candidate) => ({
+						id: candidate.id,
+						name: candidate.name,
+						kind: candidate.kind,
+						...(candidate.workspace ? { workspace: candidate.workspace } : {}),
+						...(candidate.composeProject ? { compose_project: candidate.composeProject } : {}),
+						...(candidate.composeService ? { compose_service: candidate.composeService } : {})
+					})),
+					...(brainState.gateway && !browserHeld
+						? [{ id: AUTOGRANT_BROWSER, name: 'DevHarbour browser', kind: 'browser' }]
+						: [])
+				]
+			: [];
 		describe(undefined, `${targets.length} targets, ${available.length} available`);
-		return success({ targets, ...(available.length ? { available } : {}) });
+		return success({ targets, autogrant, ...(autogrant ? { available } : {}) });
 	}
 	if (name === 'acquire_access') {
-		const args = argumentsOf(input, ['access_id', 'minutes']);
-		const accessId = text(args, 'access_id', true, 64);
+		const args = argumentsOf(input, ['target', 'minutes']);
+		const ref = text(args, 'target', true, 128);
 		const minutes = args.minutes ?? 60;
-		const entry = brainState.autoAccess.get(accessId);
-		describe(
-			entry?.target.containerName ?? accessId,
-			`automatic access for ${String(minutes)} minutes`
-		);
+		describe(ref, `automatic access for ${String(minutes)} minutes`);
 		if (!BRAIN_GRANT_MINUTES.includes(minutes as BrainGrantMinutes))
 			throw new ToolInputError(`minutes must be one of ${BRAIN_GRANT_MINUTES.join(', ')}`);
-		const grant = await acquireAutoAccess(accessId, minutes as BrainGrantMinutes);
+		const grant = await acquireAccess(ref, minutes as BrainGrantMinutes);
 		links.grantId = grant.id;
 		return success({
 			target_id: grant.id,
 			name: grant.containerName,
+			kind: grant.kind,
 			user: grant.user,
 			...(grant.workdir ? { workdir: grant.workdir } : {}),
-			...(grant.autoAccessId ? { automatic: true } : {}),
+			...(grant.automatic ? { automatic: true } : {}),
 			expires_at: new Date(grant.expiresAt).toISOString(),
 			seconds_left: secondsLeft(grant),
-			...(autoAccessOf(grant)
-				? { authorized_until: new Date(autoAccessOf(grant)!.expiresAt).toISOString() }
-				: {}),
 			message:
-				'Work only inside this container for the user task. Do not act on the host or other containers through its sockets, mounts or credentials. Call release_access when done.'
+				'Work only inside this target for the user task. Do not act on the host or other containers through its sockets, mounts or credentials. Call release_access when done.'
 		});
 	}
 	if (name === 'release_access') {
@@ -1319,7 +1321,7 @@ async function runTool(
 		return success({
 			target_id: grant.id,
 			released: true,
-			...(grant.autoAccessId ? { access_id: grant.autoAccessId } : {})
+			...(grant.automatic ? { automatic: true } : {})
 		});
 	}
 	if (name === 'open_shell') {
@@ -1465,14 +1467,14 @@ async function runTool(
 			);
 		const grant = await liveGrant(targetId);
 		links.grantId = grant.id;
-		if (renewAutoGrant(grant, minutes as BrainGrantMinutes))
+		if (extendAutomaticGrant(grant, minutes as BrainGrantMinutes))
 			return success({
 				target_id: grant.id,
 				status: 'extended',
 				minutes,
 				expires_at: new Date(grant.expiresAt).toISOString(),
 				seconds_left: secondsLeft(grant),
-				message: 'Automatic access extended the grant, up to the end of the authorization.'
+				message: 'Autogrant extended the grant.'
 			});
 		requestTime(grant, minutes as BrainGrantMinutes, reason);
 		return success({
