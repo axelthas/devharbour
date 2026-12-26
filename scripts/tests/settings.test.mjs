@@ -433,6 +433,18 @@ test('environment edits replace every duplicate assignment of the updated key', 
 	assert.match(content, /# retained/);
 });
 
+test('Autogrant needs explicit approval and saves as a live setting', (t) => {
+	const f = fixture(t);
+	const before = read(f);
+	f.config.settings['brain-autogrant'] = true;
+	const payload = { operation: 'save', revision: before.revision, config: f.config };
+	const refused = request(f, payload);
+	assert.equal(refused.status, 409);
+	assert.match(refused.message ?? JSON.stringify(refused), /remote-access approval/);
+	assert.equal(request(f, { ...payload, allowExposure: true }).ok, true);
+	assert.equal(JSON.parse(readFileSync(f.path, 'utf8')).settings['brain-autogrant'], true);
+});
+
 test('one-time public recording links are a separate managed exposure setting', (t) => {
 	const f = fixture(t);
 	const before = read(f);
