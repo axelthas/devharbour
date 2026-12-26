@@ -238,6 +238,11 @@ needs a reachable HTTPS endpoint.
 Select **Grant Brain** on each running container the agent may use. Agents can
 ask for more time, but only the operator can extend or revoke access.
 
+To let agents grant themselves access instead, turn on **Autogrant** in **Settings > AI and
+MCP**. Agents can then open any running container except DevHarbour itself, and a DevHarbour
+browser, without asking. A banner lists every automatic grant while Autogrant is on. Turning
+it off ends all automatic grants. Manual grants work either way.
+
 ![An agent works in a granted devcontainer while the operator watches each command](docs/screenshots/desktop-agent.png)
 
 DevHarbour has Docker access, and anyone who can sign in has operator access.

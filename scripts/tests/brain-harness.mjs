@@ -21,6 +21,8 @@ const BRAIN_MODULES = [
 	'browserScripts',
 	'browserPage',
 	'access',
+	'autograntConfig',
+	'autogrant',
 	'screenshotFiles',
 	'recordings',
 	'tools',
@@ -38,6 +40,8 @@ async function copyStripped(source, target) {
 
 /** Build the temporary tree once per test file and import every module. */
 export async function loadBrain() {
+	// Tests never read or write the real automatic access file; a test sets its own path.
+	process.env.BRAIN_AUTO_ACCESS_FILE ??= '';
 	const root = await mkdtemp(join(tmpdir(), 'ddash-brain-'));
 	await mkdir(join(root, 'server/brain'), { recursive: true });
 	await writeFile(join(root, 'server/docker.js'), 'export default {};\n');

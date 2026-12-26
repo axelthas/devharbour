@@ -6,7 +6,7 @@ The dashboard can give an MCP client, ClickUp Brain, shell access to individual 
 
 - A grant gives arbitrary commands as the container user. It also gives everything that the container reaches: mounts, credentials, networks and sockets.
 - A container with the Docker socket mounted can control every container on the host. The grant dialog marks this as a danger. The operator must accept it explicitly.
-- Brain cannot create, extend or widen grants. The MCP endpoint has no tools for grants, Docker, networks or the host. Brain can ask for more time with `request_more_time`; only the operator extends a grant.
+- Brain cannot create, extend or widen grants. The MCP endpoint has no tools for grants, Docker, networks or the host. Brain can ask for more time with `request_more_time`; only the operator extends a grant. Exception: when the operator turns on [Autogrant](#autogrant), AI agents grant themselves access.
 - The MCP endpoint has its own listener and its own bearer token. Publishing it does not publish the dashboard UI, its cookies or its other routes.
 - The dashboard password does not give MCP access, and the MCP token does not give dashboard access.
 
@@ -31,6 +31,9 @@ Operator browser
 | `src/lib/server/brain/mcp.ts`                 | JSON-RPC: `initialize`, `ping`, `tools/list`, `tools/call`             |
 | `src/lib/server/brain/tools.ts`               | The seven tools, argument validation and the audit log entries         |
 | `src/lib/server/brain/access.ts`              | Grant lifecycle, expiry, revocation and container-run checks           |
+| `src/lib/server/brain/autogrant.ts`           | Autogrant: available targets, self-grants, extension                   |
+| `src/lib/server/brain/autograntConfig.ts`     | Reads the `brain-autogrant` setting                                    |
+| `src/lib/server/brain/browserGrant.ts`        | Opens a browser grant for the operator route and Autogrant             |
 | `src/lib/server/brain/executions.ts`          | Docker exec runtime, output retention, stdin and verified cancellation |
 | `src/lib/server/brain/shells.ts`              | Persistent shells: start script, prompt markers, typed commands        |
 | `src/lib/server/brain/viewers.ts`             | Terminal viewer protocol: replay, live output, operator input          |
@@ -193,15 +196,17 @@ The browser asks for permission only after an operator action: **Grant Brain**, 
 
 ## Tools
 
-| Tool                | Purpose                                                                               |
-| ------------------- | ------------------------------------------------------------------------------------- |
-| `list_targets`      | List granted containers with name, kind, Compose service, workspace, user and expiry  |
-| `open_shell`        | Start a persistent shell in one target and wait for its first prompt                  |
-| `execute`           | Run a command in a shell, or start one process. Wait up to `wait_seconds` (20, ≤60).  |
-| `read_output`       | Read output from an absolute cursor, optionally after waiting for new output          |
-| `write_stdin`       | Write to an interactive command, optionally followed by end-of-file                   |
-| `cancel_execution`  | Stop a command or close a shell, and report whether the stop was confirmed            |
-| `request_more_time` | Ask the operator to extend a grant, with minutes and a reason. Changes nothing itself |
+| Tool                | Purpose                                                                                   |
+| ------------------- | ----------------------------------------------------------------------------------------- |
+| `list_targets`      | List granted containers with name, kind, Compose service, workspace, user and expiry      |
+| `open_shell`        | Start a persistent shell in one target and wait for its first prompt                      |
+| `execute`           | Run a command in a shell, or start one process. Wait up to `wait_seconds` (20, ≤60).      |
+| `read_output`       | Read output from an absolute cursor, optionally after waiting for new output              |
+| `write_stdin`       | Write to an interactive command, optionally followed by end-of-file                       |
+| `cancel_execution`  | Stop a command or close a shell, and report whether the stop was confirmed                |
+| `request_more_time` | Ask the operator to extend a grant, with minutes and a reason. Changes nothing itself     |
+| `acquire_access`    | With Autogrant on, grant yourself access to a running container or the DevHarbour browser |
+| `release_access`    | End a grant when the task is done                                                         |
 
 `list_targets` also lists the open shells of each target: `shell_id`, name, `ready`, `busy`, controller and working directory. It also returns `seconds_left` and, after a `request_more_time` call, `time_request`.
 
@@ -229,6 +234,31 @@ metadata only. It does not prove agent identity or change any grant,
 authorization, or terminal takeover rule. Do not include secrets in names or
 goals. Work sessions are bounded and process-local. Start a new one after a
 server restart or when the server no longer recognizes its ID.
+
+## Autogrant
+
+Autogrant is one global setting, `brain-autogrant` in **Settings > AI and MCP**. It is off by default. Manual grants work the same with Autogrant on or off.
+
+With Autogrant on:
+
+- `list_targets` returns `autogrant: true` and `available`: every running container that DevHarbour can grant, and the DevHarbour browser (`id: browser`) when no browser grant exists.
+- `acquire_access` with `target` (a container name, an ID prefix of at least 12 characters, or `browser`) and `minutes` (15, 60 or 240, default 60) opens a grant. A container grant uses the same inspection, user and start directory as a manual grant, also for containers with host reach. The browser grant allows clicks and typing, like a manual browser grant with input.
+- When a live grant to the target exists, `acquire_access` returns it.
+- `request_more_time` on an automatic grant extends it at once (status `extended`). On a manual grant it still sends a request to the operator.
+- `release_access` ends a grant.
+
+Rules:
+
+- Autogrant never covers the DevHarbour container itself. An agent cannot change its own access controls through a shell.
+- Only the operator turns Autogrant on. The Brain browser cannot change `brain-autogrant` or set `BRAIN_AUTOGRANT` through Settings (403). The Brain browser still cannot use `/api/brain/`.
+- An automatic grant ends like any grant: at expiry, on revocation, and when its container stops, restarts or is rebuilt.
+- Turning Autogrant off ends every automatic grant at the next status poll or MCP call.
+- Every automatic grant is marked `automatic` and recorded as `auto_grant` and `auto_extend` in the audit log.
+- `acquire_access` results tell the agent to work only inside the target and not to act on the host or other containers through its sockets, mounts or credentials. That is an instruction, not isolation.
+
+Visibility: while Autogrant is on, a banner shows on the desktop home and on every phone tab except Brain. It cannot be dismissed. It lists every automatic grant with its user, current task and time left, and offers **Manage**, **Settings** and **Revoke automatic grants**. Container rows show **Brain auto**.
+
+The setting is read from the managed configuration on every check, so a change applies at once. `BRAIN_AUTOGRANT=1` turns it on for a direct deployment without a managed configuration.
 
 ## Persistent shells
 

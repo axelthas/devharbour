@@ -34,14 +34,14 @@
 			onclick={showGrant}
 			title={ending
 				? `Brain access ends soon. Show its work and extend access.`
-				: `Brain has shell access as ${grant.user}. Show its work.`}
+				: `${grant.automatic ? 'An AI agent granted itself' : 'Brain has'} shell access as ${grant.user}. Show its work.`}
 			class="flex items-center gap-1.5 rounded-lg px-2 py-1 text-xs font-medium whitespace-nowrap text-[#2e3440] transition-opacity hover:opacity-90 {ending
 				? 'bg-[#ebcb8b]'
 				: 'bg-[#b48ead]'}"
 			data-ending={ending ? '' : undefined}
 		>
 			{#if ending}<Clock size={12} />{:else}<BrainCircuit size={12} />{/if}
-			Brain · {formatRemaining(grant.expiresAt, access.now)}
+			Brain{grant.automatic ? ' auto' : ''} · {formatRemaining(grant.expiresAt, access.now)}
 		</button>
 	{:else}
 		<button

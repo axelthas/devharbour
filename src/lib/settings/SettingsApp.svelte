@@ -114,6 +114,10 @@
 	);
 	const anyDirty = $derived(dirty || environmentDirty || !!password || !!repeat);
 	const selected = $derived(SECTIONS.find((item) => item.id === section)!);
+	/**
+	 * Settings that widen access. The host refuses a save that changes one of them without
+	 * explicit approval, so these changes always go through the review, also when they are live.
+	 */
 	const newExposure = $derived(
 		changes.some((key) =>
 			[
@@ -123,10 +127,12 @@
 				'brain-funnel',
 				'brain-public-screenshots',
 				'brain-public-recordings',
+				'brain-autogrant',
 				'tailscale-allow-wildcard-bindings'
 			].includes(key)
 		)
 	);
+	const autograntChange = $derived(changes.includes('brain-autogrant'));
 	const json = $derived(draft ? JSON.stringify(draft, null, 2) : '');
 	const savedLines = $derived(
 		new Set(snapshot ? JSON.stringify(snapshot.config, null, 2).split('\n') : [])
@@ -173,6 +179,7 @@
 			for (const key of [
 				'brain-port',
 				'brain-token-file',
+				'brain-autogrant',
 				'brain-funnel',
 				'brain-funnel-port',
 				'brain-public-screenshots',
@@ -680,9 +687,10 @@ devharbour reset-password</pre>
 			<button type="button" onclick={discard} disabled={busy}>Discard</button>
 			{#if liveOnly}<button
 					type="button"
-					onclick={applyLive}
+					onclick={() => (newExposure ? reviewSave() : applyLive())}
 					class="primary"
-					disabled={busy || environmentDirty}>{busy ? 'Applying…' : 'Apply now'}</button
+					disabled={busy || environmentDirty}
+					>{busy ? 'Applying…' : newExposure ? 'Review and apply' : 'Apply now'}</button
 				>{:else}<button
 					type="button"
 					onclick={() => reviewSave()}
@@ -728,9 +736,11 @@ devharbour reset-password</pre>
 				</li>{/each}
 		</ul>
 		{#if newExposure}<label class="approval"
-				><input type="checkbox" bind:checked={allowExposure} /> I approve these remote-access / host-network
-				settings. The shared password grants full operator access. Public MCP uses its separate bearer
-				token.</label
+				><input type="checkbox" bind:checked={allowExposure} /> I approve these remote-access /
+				host-network settings. The shared password grants full operator access. Public MCP uses its
+				separate bearer token.{#if autograntChange}
+					Autogrant lets AI agents grant themselves access to your running containers, except
+					DevHarbour itself, and to a DevHarbour browser that acts as you.{/if}</label
 			>{/if}
 		{#if error}<p role="alert" class="notice error">{error}</p>{/if}
 		<div class="dialog-actions">

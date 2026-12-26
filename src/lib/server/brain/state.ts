@@ -23,6 +23,8 @@ export interface BrainGrant {
 	containerId: string;
 	containerName: string;
 	kind: BrainTargetKind;
+	/** True when an AI agent granted itself this access with Autogrant */
+	automatic?: boolean;
 	/** Docker `State.StartedAt` of the run that the operator reviewed */
 	startedAt: string;
 	/** `docker exec --user` value. Undefined: the container's default user. */

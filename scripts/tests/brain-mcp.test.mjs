@@ -25,7 +25,7 @@ test('initialize negotiates a supported protocol version and announces tools onl
 	assert.equal(future.result.protocolVersion, brain.mcp.SUPPORTED_PROTOCOL_VERSIONS[0]);
 });
 
-test('the tool set is fixed and offers no grant, Docker or host tools', async () => {
+test('the tool set is fixed and offers no Docker, host or authorization tools', async () => {
 	const reply = await brain.mcp.handleMcpMessage(request('tools/list'));
 	assert.deepEqual(
 		reply.result.tools.map((tool) => tool.name),
@@ -45,9 +45,19 @@ test('the tool set is fixed and offers no grant, Docker or host tools', async ()
 			'read_output',
 			'write_stdin',
 			'cancel_execution',
+			'acquire_access',
+			'release_access',
 			'request_more_time'
 		]
 	);
+	// acquire_access takes a target and a duration; it has no options that widen a grant.
+	const acquire = reply.result.tools.find((tool) => tool.name === 'acquire_access');
+	assert.deepEqual(Object.keys(acquire.inputSchema.properties).sort(), [
+		'goal',
+		'minutes',
+		'target',
+		'work_id'
+	]);
 	for (const tool of reply.result.tools) assert.equal(tool.inputSchema.type, 'object');
 	// The dashboard shows each command under the goal that Brain gives for it.
 	const execute = reply.result.tools.find((tool) => tool.name === 'execute');

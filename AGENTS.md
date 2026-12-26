@@ -104,7 +104,7 @@ npm run test             # deployment + unit + e2e combined
 - Runtime startup fails when `DASHBOARD_PASSWORD` is empty. Sessions are in memory and end on logout, browser close, or process restart.
 - Keep `DASHBOARD_PASSWORD` excluded from terminal child-process environments in [src/lib/server/terminal.ts](src/lib/server/terminal.ts).
 - The service gateway is disabled unless `SERVICE_PROXY_ENABLED=1`. When enabled, [src/routes/service/+page.server.ts](src/routes/service/+page.server.ts) is the authoritative viewer contract: the server validates the container/port and picks the iframe target. Keep the client-side `src/lib/serviceTargets.ts` free of server imports.
-- The Brain MCP endpoint is disabled unless `BRAIN_MCP_TOKEN` or `BRAIN_MCP_TOKEN_FILE` is set. `src/server.ts` reads the token, removes `BRAIN_MCP_TOKEN` from its environment, and starts a separate listener; never route MCP requests through the dashboard listener. Only dashboard routes create grants, and the MCP tool set never includes grant, Docker, network or host operations.
+- The Brain MCP endpoint is disabled unless `BRAIN_MCP_TOKEN` or `BRAIN_MCP_TOKEN_FILE` is set. `src/server.ts` reads the token, removes `BRAIN_MCP_TOKEN` from its environment, and starts a separate listener; never route MCP requests through the dashboard listener. Only dashboard routes create grants, except Autogrant: when the operator turns on the `brain-autogrant` setting, `acquire_access` (`src/lib/server/brain/autogrant.ts`) opens automatic grants with the same inspection as a manual grant, never to the DevHarbour container itself. The Brain browser cannot turn Autogrant on. The MCP tool set never includes Docker, network, host or settings operations.
 - Brain modules that `src/server.ts` imports (`src/lib/server/brain/` except `targets.ts` and `http.ts`) use relative `.js` imports only. Grants and executions live on `globalThis`, shared by both server bundles.
 - Container startup also fails if `/var/run/docker.sock` is missing, inaccessible, or group setup fails. Do not change host socket permissions.
 - `/healthz` is a public production-only application readiness probe with no sensitive state. It does not check Docker daemon availability.
@@ -188,6 +188,9 @@ npm run test             # deployment + unit + e2e combined
 | `src/lib/brainTypes.ts`                   | Client-safe Brain access shapes: previews, grants, executions, audit entries                   |
 | `src/lib/server/brain/gateway.ts`         | Brain MCP listener: configuration, bearer authentication, request limits                       |
 | `src/lib/server/brain/access.ts`          | Brain grant lifecycle: expiry, extension, time requests, revocation, container-run checks      |
+| `src/lib/server/brain/autogrant.ts`       | Autogrant: available targets, self-grants to containers and the browser, extension             |
+| `src/lib/server/brain/autograntConfig.ts` | Reads the global `brain-autogrant` setting                                                     |
+| `src/lib/server/brain/browserGrant.ts`    | Opens a browser grant for the operator route and Autogrant                                     |
 | `src/lib/server/brain/executions.ts`      | Brain commands in a Docker exec PTY: output, stdin, input control, verified cancellation       |
 | `src/lib/server/brain/viewers.ts`         | Brain terminal viewer protocol: replay, live output, operator input and PTY size               |
 | `src/lib/server/brainTerminal.ts`         | WebSocket transport for Brain terminal tabs on the dashboard listener                          |
