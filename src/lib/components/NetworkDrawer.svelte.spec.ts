@@ -279,6 +279,130 @@ describe('Network drawer', () => {
 		}
 	);
 
+	it('keeps an open hosts review unchanged during repeated container polling', async () => {
+		const source = {
+			id: 'a'.repeat(64),
+			network: sandbox.name,
+			networkId: 'b'.repeat(64),
+			project: 'fixture',
+			service: 'api',
+			name: 'fixture-api-1'
+		};
+		const responses: string[] = [];
+		const fetch = vi.fn(async (url: string, options?: RequestInit) => {
+			if (url.endsWith('/networks')) return Response.json({ steps: [], networks: [] });
+			if (!options?.method) {
+				responses.push('status');
+				return Response.json({ sources: [source], active: false });
+			}
+			const body = JSON.parse(String(options.body));
+			responses.push(body.action);
+			return Response.json({
+				revision: 'reviewed',
+				noWrite: true,
+				additions: [],
+				skipped: [],
+				unchanged: [{ name: 'api', addresses: ['192.0.2.2'] }],
+				changes: []
+			});
+		});
+		vi.stubGlobal('fetch', fetch);
+		const snapshot = writable(container);
+		drawer({ network: sandbox.name, liveContainer: fromStore(snapshot) });
+		await page
+			.getByRole('combobox', { name: 'Import hosts from Compose' })
+			.selectOptions(source.id);
+		await page.getByRole('button', { name: 'Connect and review hosts' }).click();
+		await expect.element(page.getByText('No hosts changes to apply.')).toBeVisible();
+		await page.getByText('Matching mappings (1)').click();
+		const select = document.querySelector<HTMLSelectElement>('select');
+		const details = document.querySelector<HTMLDetailsElement>('details');
+		expect(select).not.toBeNull();
+		expect(details?.open).toBe(true);
+		select?.focus();
+		for (let poll = 0; poll < 3; poll++) {
+			flushSync(() => snapshot.set(structuredClone(container)));
+			await new Promise((resolve) => setTimeout(resolve, 50));
+			expect(document.querySelector('select')).toBe(select);
+			expect(document.querySelector('details')).toBe(details);
+			expect(details?.open).toBe(true);
+			expect(document.activeElement).toBe(select);
+			expect(select?.value).toBe(source.id);
+		}
+		expect(responses).toEqual(['status', 'status', 'preview']);
+	});
+
+	it('keeps the attached-network hosts dialog stable and still allows intentional refresh', async () => {
+		const first = {
+			id: 'a'.repeat(64),
+			network: sandbox.name,
+			networkId: 'b'.repeat(64),
+			project: 'fixture',
+			service: 'api',
+			name: 'fixture-api-1'
+		};
+		const second = { ...first, id: 'c'.repeat(64), service: 'db', name: 'fixture-db-1' };
+		const previewed: string[] = [];
+		const fetch = vi.fn(async (_url: string, options?: RequestInit) => {
+			if (!options?.method) return Response.json({ sources: [first, second], active: false });
+			const body = JSON.parse(String(options.body));
+			previewed.push(body.source);
+			return Response.json({
+				revision: 'reviewed',
+				noWrite: true,
+				additions: [],
+				skipped: [],
+				unchanged: [{ name: 'api', addresses: ['192.0.2.2'] }],
+				changes: []
+			});
+		});
+		vi.stubGlobal('fetch', fetch);
+		const connected: ContainerData = {
+			...container,
+			networks: [{ name: sandbox.name, ip: '192.0.2.2', aliases: [] }]
+		};
+		const snapshot = writable(connected);
+		const live = fromStore(snapshot);
+		const target = document.createElement('div');
+		document.body.append(target);
+		targets.push(target);
+		const actions = new NetworkActions(() => ({
+			container: live.current,
+			onRefresh: async () => {}
+		}));
+		mounted.push(
+			mount(NetworkChips, {
+				target,
+				props: {
+					get container() {
+						return live.current;
+					},
+					actions
+				}
+			}) as unknown as ReturnType<typeof mount>
+		);
+		await page.getByRole('button', { name: /Network keflavik_oplan:/ }).click();
+		await page.getByRole('menuitem', { name: 'Import hosts from Compose…' }).click();
+		const picker = page.getByRole('combobox', { name: /Source container/ });
+		await picker.selectOptions(first.id);
+		await expect.element(page.getByText('No hosts changes to apply.')).toBeVisible();
+		await page.getByText('Matching mappings (1)').click();
+		const select = target.querySelector<HTMLSelectElement>('select');
+		const details = target.querySelector<HTMLDetailsElement>('details');
+		select?.focus();
+		flushSync(() => snapshot.set(structuredClone(connected)));
+		await new Promise((resolve) => setTimeout(resolve, 100));
+		expect(target.querySelector('select')).toBe(select);
+		expect(target.querySelector('details')).toBe(details);
+		expect(details?.open).toBe(true);
+		expect(document.activeElement).toBe(select);
+		expect(previewed).toEqual([first.id]);
+		await picker.selectOptions(second.id);
+		await vi.waitFor(() => expect(previewed).toEqual([first.id, second.id]));
+		await page.getByRole('button', { name: 'Check source again' }).click();
+		await vi.waitFor(() => expect(previewed).toEqual([first.id, second.id, second.id]));
+	});
+
 	it('keeps the chosen source and button label through container polling', async () => {
 		const source = {
 			id: 'a'.repeat(64),

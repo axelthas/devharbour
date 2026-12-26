@@ -379,7 +379,7 @@
 						Connected to <code>{hostsReview.network}</code>. {hostnameWarning}
 					</p>
 					<ComposeHostsReview
-						id={container.id}
+						id={containerId ?? ''}
 						network={hostsReview.network}
 						initialSource={hostsReview.source}
 						bind:writing={hostsWriting}
