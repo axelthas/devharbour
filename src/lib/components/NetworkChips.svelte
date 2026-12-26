@@ -10,6 +10,7 @@
 	import { networkMemory } from '$lib/networkMemory.svelte';
 	import type { NetworkActions } from '$lib/networkActions.svelte';
 	import RowMenu from './RowMenu.svelte';
+	import ComposeHostsImport from './ComposeHostsImport.svelte';
 
 	interface Props {
 		container: ContainerData;
@@ -17,6 +18,7 @@
 		onConnectNetwork?: (container: ContainerData, network?: string, seatIp?: string) => void;
 	}
 	let { container, actions, onConnectNetwork }: Props = $props();
+	let hostsNetwork = $state('');
 
 	const running = $derived(container.state === 'running');
 	const attached = $derived(userNetworks(container));
@@ -37,7 +39,7 @@
 		menuLabel={`Network ${network.name}`}
 		title={address || 'No address while the container is stopped'}
 		width={248}
-		height={112}
+		height={146}
 		triggerClass="{chip} border-[#8fbcbb]/40 bg-[#8fbcbb]/15 text-[#4f8584] hover:bg-[#8fbcbb]/25 aria-expanded:bg-[#8fbcbb]/25 dark:text-[#8fbcbb]"
 	>
 		{#snippet trigger()}
@@ -64,6 +66,18 @@
 			>
 				<Network size={14} />Change address or alias…
 			</button>
+			<button
+				role="menuitem"
+				tabindex="-1"
+				type="button"
+				disabled={!running || Boolean(actions.working)}
+				onclick={() => {
+					close();
+					hostsNetwork = network.name;
+				}}
+			>
+				<Network size={14} />Import hosts from Compose…
+			</button>
 			<div class="menu-divider" role="separator"></div>
 			<button
 				role="menuitem"
@@ -80,6 +94,12 @@
 		{/snippet}
 	</RowMenu>
 {/each}
+
+{#if hostsNetwork}
+	{#key container.id}
+		<ComposeHostsImport id={container.id} network={hostsNetwork} onClose={() => (hostsNetwork = '')} />
+	{/key}
+{/if}
 
 {#each pending as saved (saved.network)}
 	<button
