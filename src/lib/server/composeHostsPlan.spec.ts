@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import { planComposeHosts, restoreComposeHosts } from './composeHostsPlan';
 
-const target = '127.0.0.1 localhost\n10.10.0.20 dev\n10.10.0.2 api local-alias # keep\n# local note\n';
+const target =
+	'127.0.0.1 localhost\n10.10.0.20 dev\n10.10.0.2 api local-alias # keep\n# local note\n';
 
 function plan(donor: string, current = target) {
 	return planComposeHosts({

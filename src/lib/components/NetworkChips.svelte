@@ -97,7 +97,11 @@
 
 {#if hostsNetwork}
 	{#key container.id}
-		<ComposeHostsImport id={container.id} network={hostsNetwork} onClose={() => (hostsNetwork = '')} />
+		<ComposeHostsImport
+			id={container.id}
+			network={hostsNetwork}
+			onClose={() => (hostsNetwork = '')}
+		/>
 	{/key}
 {/if}
 

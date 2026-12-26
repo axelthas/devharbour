@@ -20,7 +20,10 @@ local.addAddress('0.0.0.0');
 local.addAddress('::', 'ipv6');
 local.addAddress('::1', 'ipv6');
 const isLocal = (ip: string) => local.check(ip, isIP(ip) === 6 ? 'ipv6' : 'ipv4');
-const protectedName = (name: string) => /^(?:localhost(?:[.-].*)?|ip6-.*|host\.docker\.internal|gateway\.docker\.internal)$/.test(normalized(name));
+const protectedName = (name: string) =>
+	/^(?:localhost(?:[.-].*)?|ip6-.*|host\.docker\.internal|gateway\.docker\.internal)$/.test(
+		normalized(name)
+	);
 
 /** Restore only rows that the previous import changed. Refuse to undo an edited replacement. */
 export function restoreComposeHosts(text: string) {
@@ -29,14 +32,29 @@ export function restoreComposeHosts(text: string) {
 	const last = lines.indexOf(end);
 	if (first === -1 && last === -1 && !lines.some((line) => line.startsWith(original)))
 		return { text, active: false };
-	if (first < 0 || last < first || lines.lastIndexOf(begin) !== first || lines.lastIndexOf(end) !== last)
-		throw new Error('The managed hosts section is incomplete. Inspect /etc/hosts before editing it.');
+	if (
+		first < 0 ||
+		last < first ||
+		lines.lastIndexOf(begin) !== first ||
+		lines.lastIndexOf(end) !== last
+	)
+		throw new Error(
+			'The managed hosts section is incomplete. Inspect /etc/hosts before editing it.'
+		);
 	lines.splice(first, last - first + 1);
 	for (let i = 0; i < lines.length; i++) {
 		if (!lines[i].startsWith(original)) continue;
 		const pair = JSON.parse(Buffer.from(lines[i].slice(original.length), 'base64url').toString());
-		if (!Array.isArray(pair) || pair.length !== 2 || !pair.every((line) => typeof line === 'string' && !line.includes('\n')) || !record(pair[0]) || (pair[1] && lines[i + 1] !== pair[1]))
-			throw new Error('A managed hosts entry changed outside DevHarbour. Inspect /etc/hosts before editing it.');
+		if (
+			!Array.isArray(pair) ||
+			pair.length !== 2 ||
+			!pair.every((line) => typeof line === 'string' && !line.includes('\n')) ||
+			!record(pair[0]) ||
+			(pair[1] && lines[i + 1] !== pair[1])
+		)
+			throw new Error(
+				'A managed hosts entry changed outside DevHarbour. Inspect /etc/hosts before editing it.'
+			);
 		lines.splice(i, pair[1] ? 2 : 1, pair[0]);
 	}
 	return { text: lines.join('\n'), active: true };
@@ -63,7 +81,9 @@ export function planComposeHosts(input: {
 	for (const line of input.donor.split('\n')) {
 		const row = record(line);
 		if (!row || isLocal(row.ip)) continue;
-		const names = row.names.filter((name) => !protectedName(name) && !protectedAliases.has(normalized(name)));
+		const names = row.names.filter(
+			(name) => !protectedName(name) && !protectedAliases.has(normalized(name))
+		);
 		if (!names.length) continue;
 		if (input.foreignAddress(row.ip)) {
 			skipped.push(`${row.ip} ${names.join(' ')} (another Docker network)`);
@@ -89,8 +109,18 @@ export function planComposeHosts(input: {
 		const remaining = row.names.filter((name) => !imported.has(normalized(name)));
 		const comment = line.indexOf('#');
 		const suffix = comment < 0 ? '' : line.slice(comment);
-		const kept = remaining.length ? `${row.ip}\t${remaining.join(' ')}${suffix ? ` ${suffix}` : ''}` : suffix;
-		return [original + Buffer.from(JSON.stringify([line, kept])).toString('base64url'), ...(kept ? [kept] : [])];
+		const kept = remaining.length
+			? `${row.ip}\t${remaining.join(' ')}${suffix ? ` ${suffix}` : ''}`
+			: suffix;
+		return [
+			original + Buffer.from(JSON.stringify([line, kept])).toString('base64url'),
+			...(kept ? [kept] : [])
+		];
 	});
-	return { mappings, conflicts, skipped, text: [...(mappings.length ? [begin, ...mappings, end] : []), ...edited].join('\n') };
+	return {
+		mappings,
+		conflicts,
+		skipped,
+		text: [...(mappings.length ? [begin, ...mappings, end] : []), ...edited].join('\n')
+	};
 }
