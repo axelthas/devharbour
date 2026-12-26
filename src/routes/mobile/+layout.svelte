@@ -10,6 +10,9 @@
 	import { trackVisualViewport, visualViewportState } from '$lib/visualViewport.svelte';
 	import { provideMobileDashboard, type MobileInitialData } from '$lib/mobile/dashboard.svelte';
 	import SettingsBanner from '$lib/settings/SettingsBanner.svelte';
+	import BrainAutoAccessBanner from '$lib/components/BrainAutoAccessBanner.svelte';
+	import { goto } from '$app/navigation';
+	import { resolve } from '$app/paths';
 	import MHostSheet from '$lib/components/mobile/MHostSheet.svelte';
 	import MTabBar from '$lib/components/mobile/MTabBar.svelte';
 	import MBrainStrip from '$lib/components/mobile/MBrainStrip.svelte';
@@ -139,7 +142,17 @@
 			style:padding-right="env(safe-area-inset-right)"
 		>
 			{#if !fullscreen}
-				<div class:brimi-chrome={brimi}><SettingsBanner /></div>
+				<div class:brimi-chrome={brimi}>
+					<SettingsBanner />
+					{#if section !== 'brain'}
+						<BrainAutoAccessBanner
+							access={brain}
+							onManage={() => void goto(resolve('/mobile/brain'))}
+						/>
+					{:else}
+						<BrainAutoAccessBanner access={brain} />
+					{/if}
+				</div>
 			{/if}
 			{@render children()}
 		</div>

@@ -104,7 +104,7 @@ npm run test             # deployment + unit + e2e combined
 - Runtime startup fails when `DASHBOARD_PASSWORD` is empty. Sessions are in memory and end on logout, browser close, or process restart.
 - Keep `DASHBOARD_PASSWORD` excluded from terminal child-process environments in [src/lib/server/terminal.ts](src/lib/server/terminal.ts).
 - The service gateway is disabled unless `SERVICE_PROXY_ENABLED=1`. When enabled, [src/routes/service/+page.server.ts](src/routes/service/+page.server.ts) is the authoritative viewer contract: the server validates the container/port and picks the iframe target. Keep the client-side `src/lib/serviceTargets.ts` free of server imports.
-- The Brain MCP endpoint is disabled unless `BRAIN_MCP_TOKEN` or `BRAIN_MCP_TOKEN_FILE` is set. `src/server.ts` reads the token, removes `BRAIN_MCP_TOKEN` from its environment, and starts a separate listener; never route MCP requests through the dashboard listener. Only dashboard routes create grants, and the MCP tool set never includes grant, Docker, network or host operations.
+- The Brain MCP endpoint is disabled unless `BRAIN_MCP_TOKEN` or `BRAIN_MCP_TOKEN_FILE` is set. `src/server.ts` reads the token, removes `BRAIN_MCP_TOKEN` from its environment, and starts a separate listener; never route MCP requests through the dashboard listener. Only dashboard routes create grants and automatic access authorizations. Brain opens its own grants only with `acquire_access` within an operator authorization (`src/lib/server/brain/autoAccess.ts`), and the MCP tool set never includes authorization, Docker, network or host operations.
 - Brain modules that `src/server.ts` imports (`src/lib/server/brain/` except `targets.ts` and `http.ts`) use relative `.js` imports only. Grants and executions live on `globalThis`, shared by both server bundles.
 - Container startup also fails if `/var/run/docker.sock` is missing, inaccessible, or group setup fails. Do not change host socket permissions.
 - `/healthz` is a public production-only application readiness probe with no sensitive state. It does not check Docker daemon availability.
@@ -158,6 +158,8 @@ npm run test             # deployment + unit + e2e combined
 | `/api/brain/grants` (POST, DELETE)                     | Grants one reviewed container run, or revokes every grant                                         |
 | `/api/brain/grants/[id]` (DELETE, PATCH)               | Revokes one grant and stops its commands, or extends it by `minutes` from its current end         |
 | `/api/brain/grants/[id]/time-request` (DELETE)         | Dismisses Brain's pending request for more time                                                   |
+| `/api/brain/auto-access` (POST, DELETE)                | Lets Brain grant itself access to one reviewed container, or stops every authorization            |
+| `/api/brain/auto-access/[id]` (DELETE)                 | Stops one automatic access authorization and the grants that Brain opened with it                 |
 | `/api/brain/executions/[id]` (GET, DELETE)             | Reads retained output from a cursor, or stops the command                                         |
 | `/api/brain/executions/[id]` (PATCH)                   | Gives terminal input to the operator (`controller: "operator"`) or back to Brain                  |
 | `/api/brain/terminal` (WebSocket)                      | Live output of one Brain command for its drawer tab; operator keys after Take over                |
@@ -188,6 +190,7 @@ npm run test             # deployment + unit + e2e combined
 | `src/lib/brainTypes.ts`                   | Client-safe Brain access shapes: previews, grants, executions, audit entries                   |
 | `src/lib/server/brain/gateway.ts`         | Brain MCP listener: configuration, bearer authentication, request limits                       |
 | `src/lib/server/brain/access.ts`          | Brain grant lifecycle: expiry, extension, time requests, revocation, container-run checks      |
+| `src/lib/server/brain/autoAccess.ts`      | Automatic access: operator authorizations, persistence, Brain self-grants and renewal          |
 | `src/lib/server/brain/executions.ts`      | Brain commands in a Docker exec PTY: output, stdin, input control, verified cancellation       |
 | `src/lib/server/brain/viewers.ts`         | Brain terminal viewer protocol: replay, live output, operator input and PTY size               |
 | `src/lib/server/brainTerminal.ts`         | WebSocket transport for Brain terminal tabs on the dashboard listener                          |

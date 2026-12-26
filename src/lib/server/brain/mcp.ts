@@ -12,7 +12,7 @@ export const SERVER_INFO = {
 	version: '0.1.0'
 };
 const INSTRUCTIONS =
-	'Call set_session at the start of each task with your agent name, optional chat name, and overall goal. Pass its work_id to later calls. Do not reuse a work_id for a different chat. Before using a target, call list_targets and use only operator-granted targets. Acting tools require a short goal for each call. Read-only tools accept an optional goal. Keep secrets out of goals and names.';
+	'Call set_session at the start of each task with your agent name, optional chat name, and overall goal. Pass its work_id to later calls. Do not reuse a work_id for a different chat. Before using a target, call list_targets and use only operator-granted targets. When list_targets lists available containers, open one with acquire_access only for the user task, work only inside that container, and call release_access when done. Acting tools require a short goal for each call. Read-only tools accept an optional goal. Keep secrets out of goals and names.';
 
 type JsonRpcId = string | number | null;
 

@@ -54,6 +54,23 @@ export interface BrainGrant {
 	intent?: string;
 	/** Brain's latest request for more time. An extension clears it. */
 	timeRequest?: Omit<BrainTimeRequest, 'at'> & { at: number };
+	/** The automatic access authorization that Brain used to open this grant */
+	autoAccessId?: string;
+}
+
+/**
+ * One operator authorization: Brain may open grants to one container by itself until
+ * `expiresAt`. `target` is the reviewed target without a run, because each grant binds to
+ * the run that is current when Brain opens it.
+ */
+export interface BrainAutoAccess {
+	id: string;
+	target: Omit<BrainGrant, 'id' | 'createdAt' | 'expiresAt' | 'startedAt'>;
+	createdAt: number;
+	expiresAt: number;
+	lastAcquiredAt?: number;
+	/** Why Brain cannot open a grant now. Only a new operator review clears it. */
+	blocked?: string;
 }
 
 /** One command that Brain typed into a shell. Cursors are absolute output offsets. */
@@ -141,6 +158,10 @@ export interface BrainExecution {
 
 interface BrainState {
 	grants: Map<string, BrainGrant>;
+	/** Automatic access authorizations, persisted by autoAccess.ts */
+	autoAccess: Map<string, BrainAutoAccess>;
+	/** True after autoAccess.ts read its file in this process */
+	autoAccessLoaded?: boolean;
 	executions: Map<string, BrainExecution>;
 	audit: BrainAuditEntry[];
 	/** Set while the MCP listener runs in this process */
@@ -152,9 +173,12 @@ interface BrainState {
 const globalBrain = globalThis as typeof globalThis & { __devcontainerDashboardBrain?: BrainState };
 export const brainState: BrainState = (globalBrain.__devcontainerDashboardBrain ??= {
 	grants: new Map(),
+	autoAccess: new Map(),
 	executions: new Map(),
 	audit: []
 });
+// A process that loaded an older bundle keeps its state object; add the new map to it.
+brainState.autoAccess ??= new Map();
 
 export const AUDIT_LIMIT = 200;
 /** Longest goal that Brain can give with a command */
@@ -198,6 +222,9 @@ export function notify(execution: BrainExecution, text?: string): void {
 /** Reset process-local test state. */
 export function resetBrainStateForTesting(client?: Dockerode): void {
 	brainState.grants.clear();
+	brainState.autoAccess.clear();
+	// Tests start without a file; autoAccess.ts reads one only when a test sets the path.
+	brainState.autoAccessLoaded = false;
 	brainState.executions.clear();
 	brainState.audit.length = 0;
 	brainState.gateway = undefined;

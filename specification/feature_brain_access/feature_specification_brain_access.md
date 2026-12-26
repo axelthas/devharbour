@@ -6,7 +6,8 @@ The dashboard can give an MCP client, ClickUp Brain, shell access to individual 
 
 - A grant gives arbitrary commands as the container user. It also gives everything that the container reaches: mounts, credentials, networks and sockets.
 - A container with the Docker socket mounted can control every container on the host. The grant dialog marks this as a danger. The operator must accept it explicitly.
-- Brain cannot create, extend or widen grants. The MCP endpoint has no tools for grants, Docker, networks or the host. Brain can ask for more time with `request_more_time`; only the operator extends a grant.
+- Brain cannot create, extend or widen grants on its own decision. The MCP endpoint has no tools for Docker, networks or the host. Brain can ask for more time with `request_more_time`; only the operator extends a grant.
+- Exception: the operator can authorize [automatic access](#automatic-access) to a container for a bounded time. Brain then opens, renews and releases its own grants to that container, never past the end of the authorization. Brain cannot authorize a container, widen the accepted reach or move the end of an authorization.
 - The MCP endpoint has its own listener and its own bearer token. Publishing it does not publish the dashboard UI, its cookies or its other routes.
 - The dashboard password does not give MCP access, and the MCP token does not give dashboard access.
 
@@ -25,29 +26,31 @@ Operator browser
   -> live output of one command or shell; keystrokes only after "Take over"
 ```
 
-| Module                                        | Purpose                                                                |
-| --------------------------------------------- | ---------------------------------------------------------------------- |
-| `src/lib/server/brain/gateway.ts`             | Configuration, listener, bearer authentication and request limits      |
-| `src/lib/server/brain/mcp.ts`                 | JSON-RPC: `initialize`, `ping`, `tools/list`, `tools/call`             |
-| `src/lib/server/brain/tools.ts`               | The seven tools, argument validation and the audit log entries         |
-| `src/lib/server/brain/access.ts`              | Grant lifecycle, expiry, revocation and container-run checks           |
-| `src/lib/server/brain/executions.ts`          | Docker exec runtime, output retention, stdin and verified cancellation |
-| `src/lib/server/brain/shells.ts`              | Persistent shells: start script, prompt markers, typed commands        |
-| `src/lib/server/brain/viewers.ts`             | Terminal viewer protocol: replay, live output, operator input          |
-| `src/lib/server/brainTerminal.ts`             | WebSocket transport for terminal tabs, on the dashboard listener       |
-| `src/lib/server/brain/exposure.ts`            | Reach analysis for the grant dialog                                    |
-| `src/lib/server/brain/targets.ts`             | Live target inspection for SvelteKit routes (user, directory, reach)   |
-| `src/lib/server/brain/state.ts`               | Process-wide state on `globalThis`, shared by both server bundles      |
-| `src/lib/brainAccess.svelte.ts`               | Browser state, provided as context by the dashboard page               |
-| `src/lib/components/BrainAccessButton.svelte` | Grant control on devcontainer rows, cards and service rows             |
-| `src/lib/brainActivity.ts`                    | Group retained commands and calls by container                         |
-| `src/lib/brainAlerts.ts`                      | Ending-grant and time-request rules for warnings and notifications     |
-| `src/lib/components/BrainPane.svelte`         | Desktop split pane: endpoint, grants and Brain activity                |
-| `src/lib/components/BrainActivity.svelte`     | Container groups and their command timelines in the desktop pane       |
-| `src/routes/mobile/brain/+page.svelte`        | Mobile Brain tab: native grouped list of commands, newest first        |
-| `src/routes/mobile/brain/[id]/+page.svelte`   | Mobile command screen: goal, command, output, Open in terminal         |
-| `src/lib/components/BrainTerminalTab.svelte`  | Terminal view of one command or shell, with Take over and Stop         |
-| `src/lib/components/TerminalManager.svelte`   | Drawer: one Brain tab per container, with a list of its shells         |
+| Module                                            | Purpose                                                                |
+| ------------------------------------------------- | ---------------------------------------------------------------------- |
+| `src/lib/server/brain/gateway.ts`                 | Configuration, listener, bearer authentication and request limits      |
+| `src/lib/server/brain/mcp.ts`                     | JSON-RPC: `initialize`, `ping`, `tools/list`, `tools/call`             |
+| `src/lib/server/brain/tools.ts`                   | The tools, argument validation and the audit log entries               |
+| `src/lib/server/brain/access.ts`                  | Grant lifecycle, expiry, revocation and container-run checks           |
+| `src/lib/server/brain/autoAccess.ts`              | Automatic access: authorizations, persistence, self-grants, renewal    |
+| `src/lib/components/BrainAutoAccessBanner.svelte` | Persistent list of automatically granted containers after login        |
+| `src/lib/server/brain/executions.ts`              | Docker exec runtime, output retention, stdin and verified cancellation |
+| `src/lib/server/brain/shells.ts`                  | Persistent shells: start script, prompt markers, typed commands        |
+| `src/lib/server/brain/viewers.ts`                 | Terminal viewer protocol: replay, live output, operator input          |
+| `src/lib/server/brainTerminal.ts`                 | WebSocket transport for terminal tabs, on the dashboard listener       |
+| `src/lib/server/brain/exposure.ts`                | Reach analysis for the grant dialog                                    |
+| `src/lib/server/brain/targets.ts`                 | Live target inspection for SvelteKit routes (user, directory, reach)   |
+| `src/lib/server/brain/state.ts`                   | Process-wide state on `globalThis`, shared by both server bundles      |
+| `src/lib/brainAccess.svelte.ts`                   | Browser state, provided as context by the dashboard page               |
+| `src/lib/components/BrainAccessButton.svelte`     | Grant control on devcontainer rows, cards and service rows             |
+| `src/lib/brainActivity.ts`                        | Group retained commands and calls by container                         |
+| `src/lib/brainAlerts.ts`                          | Ending-grant and time-request rules for warnings and notifications     |
+| `src/lib/components/BrainPane.svelte`             | Desktop split pane: endpoint, grants and Brain activity                |
+| `src/lib/components/BrainActivity.svelte`         | Container groups and their command timelines in the desktop pane       |
+| `src/routes/mobile/brain/+page.svelte`            | Mobile Brain tab: native grouped list of commands, newest first        |
+| `src/routes/mobile/brain/[id]/+page.svelte`       | Mobile command screen: goal, command, output, Open in terminal         |
+| `src/lib/components/BrainTerminalTab.svelte`      | Terminal view of one command or shell, with Take over and Stop         |
+| `src/lib/components/TerminalManager.svelte`       | Drawer: one Brain tab per container, with a list of its shells         |
 
 The modules that the custom server imports use relative imports only, because `tsconfig.server.json` compiles them without SvelteKit aliases. `targets.ts` and `http.ts` are SvelteKit-only.
 
@@ -191,17 +194,59 @@ Brain calls `request_more_time` with `target_id`, `minutes` (15, 60 or 240) and 
 
 The browser asks for permission only after an operator action: **Grant Brain**, **Extend**, or **Notify me** in the Brain pane header. The header shows **On** or **Blocked** after the decision. Notifications need a secure context (HTTPS or `localhost`). Without the Notification API, the button does not show and the dashboard warnings remain. A click on a notification focuses the dashboard and the container group. Notification state is per page session: a reload can show a warning again.
 
+## Automatic access
+
+The operator can let Brain grant itself access to a container, so that Brain can start and finish a job without an operator prompt in the middle.
+
+1. The operator selects **Grant Brain** on a running container, then **Let Brain grant itself**.
+2. The dialog shows the same review as a regular grant: user, start directory and reach. When the reach contains a danger, the operator accepts it explicitly. Host reach does not prevent automatic access.
+3. The operator selects how long the authorization lasts: 8 hours, 24 hours or 7 days.
+4. `POST /api/brain/auto-access` with `{ containerId, startedAt, hours, acceptRisks }` inspects the container again and refuses a restarted container (409). A new review of the same container replaces its authorization and clears a block.
+
+While the authorization lasts:
+
+- `list_targets` returns the container in `available` with `access_id`, name, user, workdir and `authorized_until`, until Brain holds a grant to it.
+- `acquire_access` with `access_id` and `minutes` (15, 60 or 240, default 60) opens a grant to the current container run. The grant ends no later than the authorization. The grant is marked `automatic`. When Brain already holds a grant to the container, the call returns it.
+- `request_more_time` on an automatic grant extends it at once, up to the end of the authorization, and returns `status: "extended"`. At the end of the authorization it stores a normal request for the operator.
+- `release_access` ends a grant, as a revocation does. The authorization stays.
+
+Every `acquire_access` call inspects the container:
+
+- A restart keeps the container ID. The previous grant ends; Brain can open a new grant for the new run.
+- A stopped container is refused (409). Automatic access never starts a container.
+- A removed or rebuilt container ends the authorization (410). The operator must authorize the new container.
+- A dangerous reach that the operator did not accept blocks the authorization (403). Only a new operator review clears the block.
+
+The tool results tell Brain to work only inside the container and its workspace, and not to use a mounted Docker socket, host folders or forwarded credentials to act outside it. This is an operating rule for the agent, not isolation: an automatic grant has the same reach as a regular grant.
+
+### Operator visibility
+
+- The home dashboard and every phone tab show a banner while an authorization lasts. It cannot be dismissed. It lists each container with its user, its state (**In use now** with the reported intent, **Not in use**, or **Needs a new review**), **Host reach accepted** when the review accepted a danger, and the remaining time. **Stop** ends one authorization; **Stop all** ends every authorization.
+- The container row shows **Brain auto** with the remaining authorization time, or **Brain auto** with the grant time while Brain holds an automatic grant.
+- The tool history records `auto_grant` and `auto_extend` as grant events. The audit log also records `auto_access`, `auto_access_block` and `auto_access_end`.
+- Stopping automatic access ends the grants that Brain opened with it, and their commands receive TERM, then KILL.
+
+### Persistence
+
+Authorizations persist in `/data/brain-auto-access.json` (mode 0600, atomic replace), so they survive a DevHarbour restart or recreation that keeps the data volume. `BRAIN_AUTO_ACCESS_FILE` overrides the path; an empty value keeps authorizations in memory. Without `/data` they stay in memory. Grants remain process-local. The file holds container IDs, names, users, directories and reach messages, never commands, output or credentials.
+
+The request hook refuses `/api/brain/auto-access` from the dashboard session of a Brain browser, as for every `/api/brain/` route, so the browser cannot authorize itself.
+
+Automatic access applies to every client of the Brain MCP endpoints, including the local OpenCode listener; the work ID is display metadata, not an identity.
+
 ## Tools
 
-| Tool                | Purpose                                                                               |
-| ------------------- | ------------------------------------------------------------------------------------- |
-| `list_targets`      | List granted containers with name, kind, Compose service, workspace, user and expiry  |
-| `open_shell`        | Start a persistent shell in one target and wait for its first prompt                  |
-| `execute`           | Run a command in a shell, or start one process. Wait up to `wait_seconds` (20, ≤60).  |
-| `read_output`       | Read output from an absolute cursor, optionally after waiting for new output          |
-| `write_stdin`       | Write to an interactive command, optionally followed by end-of-file                   |
-| `cancel_execution`  | Stop a command or close a shell, and report whether the stop was confirmed            |
-| `request_more_time` | Ask the operator to extend a grant, with minutes and a reason. Changes nothing itself |
+| Tool                | Purpose                                                                                 |
+| ------------------- | --------------------------------------------------------------------------------------- |
+| `list_targets`      | List granted containers with name, kind, Compose service, workspace, user and expiry    |
+| `open_shell`        | Start a persistent shell in one target and wait for its first prompt                    |
+| `execute`           | Run a command in a shell, or start one process. Wait up to `wait_seconds` (20, ≤60).    |
+| `read_output`       | Read output from an absolute cursor, optionally after waiting for new output            |
+| `write_stdin`       | Write to an interactive command, optionally followed by end-of-file                     |
+| `cancel_execution`  | Stop a command or close a shell, and report whether the stop was confirmed              |
+| `request_more_time` | Ask the operator to extend a grant; extends an automatic grant within its authorization |
+| `acquire_access`    | Open a grant to a container that the operator authorized for automatic access           |
+| `release_access`    | End a grant when the task is done; an automatic access authorization stays              |
 
 `list_targets` also lists the open shells of each target: `shell_id`, name, `ready`, `busy`, controller and working directory. It also returns `seconds_left` and, after a `request_more_time` call, `time_request`.
 

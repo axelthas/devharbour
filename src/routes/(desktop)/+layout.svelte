@@ -56,6 +56,7 @@
 	import { serviceActions, serviceGraphic } from '$lib/servicePresentation';
 	import BrainAccessButton from '$lib/components/BrainAccessButton.svelte';
 	import SettingsBanner from '$lib/settings/SettingsBanner.svelte';
+	import BrainAutoAccessBanner from '$lib/components/BrainAutoAccessBanner.svelte';
 	import { untrack, type Snippet, setContext } from 'svelte';
 	import brandIcon from '$lib/assets/favicon.svg';
 	import brimiIcon from '$lib/assets/brimi.svg';
@@ -1902,6 +1903,7 @@
 						>
 							<!-- Settings shows its own banner, so this one is absent on that route. -->
 							{#if !settingsRoute}<SettingsBanner />{/if}
+							<BrainAutoAccessBanner access={brainAccess} onManage={() => (brainPaneOpen = true)} />
 							<main
 								class="mx-auto mt-8 max-w-7xl min-w-0 space-y-12 px-6 pb-8"
 								aria-label="Home dashboard"

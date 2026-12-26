@@ -1,9 +1,12 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
-	import { BrainCircuit, Info, Loader2, ShieldAlert, TriangleAlert, X } from 'lucide-svelte';
+	import { BrainCircuit, Info, Loader2, ShieldAlert, TriangleAlert, X, Zap } from 'lucide-svelte';
 	import type { ContainerData } from '$lib/types';
 	import {
+		BRAIN_AUTO_ACCESS_HOURS,
 		BRAIN_GRANT_MINUTES,
+		type BrainAutoAccessHours,
+		type BrainAutoAccessView,
 		type BrainExposureLevel,
 		type BrainGrantMinutes,
 		type BrainGrantView,
@@ -17,10 +20,12 @@
 		container: Pick<ContainerData, 'id' | 'projectName'>;
 		/** Present when Brain already has access: the dialog shows it and offers revocation */
 		grant?: BrainGrantView;
+		/** Present when Brain may grant itself access to this container */
+		autoAccess?: BrainAutoAccessView;
 		onClose: () => void;
 	}
 
-	let { access, container, grant, onClose }: Props = $props();
+	let { access, container, grant, autoAccess, onClose }: Props = $props();
 
 	const uid = $props.id();
 	const LEVEL_CLASS: Record<BrainExposureLevel, string> = {
@@ -36,6 +41,9 @@
 	let failure = $state('');
 	let minutes = $state<BrainGrantMinutes>(60);
 	let acceptRisks = $state(false);
+	/** `now`: one grant that the operator opens. `auto`: Brain opens its own grants. */
+	let mode = $state<'now' | 'auto'>('now');
+	let hours = $state<BrainAutoAccessHours>(8);
 
 	const shown = $derived<BrainTargetPreview | BrainGrantView | null>(grant ?? preview);
 	const needsAcceptance = $derived(
@@ -47,6 +55,8 @@
 
 	onMount(() => {
 		dialog?.showModal();
+		// A container with automatic access opens on renewal, the likely next decision.
+		if (autoAccess) mode = 'auto';
 		if (!grant) void loadPreview();
 	});
 
@@ -85,6 +95,47 @@
 		}
 	}
 
+	/** Let Brain grant itself access to the reviewed container until the chosen end. */
+	async function confirmAutoAccess() {
+		if (!preview || !canGrant) return;
+		working = true;
+		failure = '';
+		void access.enableNotifications();
+		try {
+			await access.authorizeAutoAccess({
+				containerId: container.id,
+				startedAt: preview.startedAt,
+				hours,
+				acceptRisks
+			});
+			dialog?.close();
+		} catch (cause) {
+			failure = errorMessage(cause);
+		} finally {
+			working = false;
+		}
+	}
+
+	/** Stop automatic access; Brain's open grant to this container ends too. */
+	async function stopAutoAccess() {
+		if (!autoAccess || working) return;
+		working = true;
+		failure = '';
+		try {
+			await access.stopAutoAccess(autoAccess.id);
+			dialog?.close();
+		} catch (cause) {
+			failure = errorMessage(cause);
+		} finally {
+			working = false;
+		}
+	}
+
+	/** `8 hours`, `24 hours`, `7 days`. */
+	function hoursLabel(value: number): string {
+		return value >= 48 ? `${value / 24} days` : `${value} hours`;
+	}
+
 	/** End the grant; its running commands receive TERM, then KILL. */
 	async function revoke() {
 		if (!grant || working) return;
@@ -118,7 +169,7 @@
 	>
 		<h2 id={`${uid}-title`} class="flex items-center gap-2 text-base font-bold">
 			<BrainCircuit size={18} class="text-[#b48ead]" />
-			{grant ? 'Brain has access' : 'Grant Brain access'}
+			{grant ? 'Brain has access' : autoAccess ? 'Automatic Brain access' : 'Grant Brain access'}
 		</h2>
 		<button
 			type="button"
@@ -137,6 +188,24 @@
 				Inspecting {container.projectName}…
 			</p>
 		{:else if shown}
+			{#if autoAccess}
+				<p
+					class="flex items-start gap-2 rounded-lg border border-[#b48ead]/50 bg-[#b48ead]/10 p-3 text-xs"
+					data-testid="brain-auto-access-note"
+				>
+					<Zap size={14} class="mt-px shrink-0 text-[#b48ead]" />
+					<span>
+						Brain can grant itself access to this container for another
+						{formatRemaining(autoAccess.expiresAt, access.now)}.
+						{#if autoAccess.blocked}
+							<strong class="text-[#bf616a]">Blocked:</strong>
+							{autoAccess.blocked} Review the container again to continue.
+						{:else if grant?.autoAccessId}
+							Brain opened the current access itself.
+						{/if}
+					</span>
+				</p>
+			{/if}
 			<p>
 				Brain can run any command in
 				<span class="font-mono">{shown.containerName}</span>
@@ -216,6 +285,53 @@
 				</p>
 			{/if}
 			{#if !grant}
+				<div
+					role="radiogroup"
+					aria-label="Kind of access"
+					class="grid grid-cols-2 gap-1 rounded-lg border border-[#d8dee9] p-1 text-xs dark:border-[#4c566a]"
+				>
+					{#each [['now', 'Grant now'], ['auto', 'Let Brain grant itself']] as [value, label] (value)}
+						<label
+							class="cursor-pointer rounded-md px-2 py-1.5 text-center font-medium transition-colors has-focus-visible:ring-2 has-focus-visible:ring-[#88c0d0] {mode ===
+							value
+								? 'bg-[#b48ead]/20 text-[#2e3440] dark:text-[#eceff4]'
+								: 'text-[#4c566a] hover:bg-[#e5e9f0] dark:text-[#d8dee9]/70 dark:hover:bg-[#434c5e]'}"
+						>
+							<input type="radio" name={`${uid}-mode`} {value} bind:group={mode} class="sr-only" />
+							{label}
+						</label>
+					{/each}
+				</div>
+			{/if}
+			{#if !grant && mode === 'auto'}
+				<fieldset>
+					<legend class="mb-1 text-xs font-semibold">Brain may grant itself access for</legend>
+					<div class="flex gap-1">
+						{#each BRAIN_AUTO_ACCESS_HOURS as option (option)}
+							<label
+								class="cursor-pointer rounded-lg border px-3 py-1 text-xs font-medium transition-colors has-focus-visible:ring-2 has-focus-visible:ring-[#88c0d0] {hours ===
+								option
+									? 'border-[#b48ead] bg-[#b48ead]/15 text-[#2e3440] dark:text-[#eceff4]'
+									: 'border-[#d8dee9] text-[#4c566a] hover:bg-[#e5e9f0] dark:border-[#4c566a] dark:text-[#d8dee9]/70 dark:hover:bg-[#434c5e]'}"
+							>
+								<input
+									type="radio"
+									name={`${uid}-hours`}
+									value={option}
+									bind:group={hours}
+									class="sr-only"
+								/>
+								{hoursLabel(option)}
+							</label>
+						{/each}
+					</div>
+					<p class="mt-1 text-xs text-[#4c566a] dark:text-[#d8dee9]/60">
+						Brain opens and closes its own access when a task needs this container, also after a
+						restart. The dashboard lists it after every login until it ends. A rebuild, new
+						dangerous reach, or Stop ends it.
+					</p>
+				</fieldset>
+			{:else if !grant}
 				<fieldset>
 					<legend class="mb-1 text-xs font-semibold">Expires after</legend>
 					<div class="flex gap-1">
@@ -257,6 +373,16 @@
 		>
 			{grant ? 'Close' : 'Cancel'}
 		</button>
+		{#if autoAccess}
+			<button
+				type="button"
+				disabled={working}
+				onclick={() => void stopAutoAccess()}
+				class="mr-auto flex items-center gap-1.5 rounded-lg border border-[#bf616a]/60 px-3 py-1.5 text-xs font-medium text-[#bf616a] transition-colors hover:bg-[#bf616a]/10 disabled:cursor-not-allowed disabled:opacity-50"
+			>
+				Stop automatic access
+			</button>
+		{/if}
 		{#if grant}
 			<button
 				type="button"
@@ -271,15 +397,19 @@
 			<button
 				type="button"
 				disabled={!canGrant}
-				onclick={() => void confirmGrant()}
+				onclick={() => void (mode === 'auto' ? confirmAutoAccess() : confirmGrant())}
 				class="flex items-center gap-1.5 rounded-lg bg-[#b48ead] px-3 py-1.5 text-xs font-medium text-[#2e3440] transition-opacity hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-50"
 			>
 				{#if working}
 					<Loader2 size={12} class="animate-spin" />
+				{:else if mode === 'auto'}
+					<Zap size={12} />
 				{:else}
 					<BrainCircuit size={12} />
 				{/if}
-				Grant for {durationLabel(minutes)}
+				{mode === 'auto'
+					? `${autoAccess ? 'Renew' : 'Allow'} for ${hoursLabel(hours)}`
+					: `Grant for ${durationLabel(minutes)}`}
 			</button>
 		{/if}
 	</div>

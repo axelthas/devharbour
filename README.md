@@ -238,6 +238,12 @@ needs a reachable HTTPS endpoint.
 Select **Grant Brain** on each running container the agent may use. Agents can
 ask for more time, but only the operator can extend or revoke access.
 
+To let an agent start and finish a job without a prompt, select **Grant Brain**,
+then **Let Brain grant itself**, and choose 8 hours, 24 hours or 7 days. The agent
+then opens and closes its own access to that container. A banner on the dashboard
+lists every such container after each sign-in, with **Stop** and **Stop all**. A
+rebuild of the container or new dangerous reach ends or blocks the authorization.
+
 ![An agent works in a granted devcontainer while the operator watches each command](docs/screenshots/desktop-agent.png)
 
 DevHarbour has Docker access, and anyone who can sign in has operator access.
