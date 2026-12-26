@@ -23,6 +23,7 @@
 	let hostsNetwork = $state('');
 	let activeNetwork = $state('');
 	const hostsRequest = latestRequest();
+	const containerId = $derived(container.id);
 	const running = $derived(container.state === 'running');
 	const attached = $derived(userNetworks(container));
 	const attachedKey = $derived(
@@ -32,8 +33,9 @@
 			.join('|')
 	);
 
+	// Ignore replacement snapshots for the same running container and attachments.
 	$effect(() => {
-		const id = container.id;
+		const id = containerId;
 		activeNetwork = '';
 		if (!running || !attachedKey) return;
 		const refresh = () =>

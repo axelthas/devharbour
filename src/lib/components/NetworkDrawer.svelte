@@ -88,6 +88,7 @@
 	]);
 	const selected = $derived(networks.find((entry) => entry.name === networkName));
 	const composeNetwork = $derived(selected?.projects.length ? selected.name : '');
+	const containerId = $derived(container?.id);
 	const seats = $derived(selected ? networkSeats(selected, container?.networkPresets) : []);
 	const attached = $derived(container ? userNetworks(container) : []);
 	const containerName = $derived(container?.name.replace(/^\//, '') ?? '');
@@ -126,8 +127,9 @@
 			untrack(() => selectNetwork(sortedNetworks[0].name));
 	});
 
+	// Polling replaces the container object; reload only when the target or network changes.
 	$effect(() => {
-		const id = container?.id;
+		const id = containerId;
 		const name = composeNetwork;
 		const remembered = untrack(
 			() =>

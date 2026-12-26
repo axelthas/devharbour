@@ -1,7 +1,10 @@
 /** Browser regressions for the network drawer: choices, preview, and the connect request. */
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { page } from 'vitest/browser';
-import { mount, unmount } from 'svelte';
+import { flushSync, mount, unmount } from 'svelte';
+import { fromStore, writable } from 'svelte/store';
+import { NetworkActions } from '$lib/networkActions.svelte';
+import NetworkChips from './NetworkChips.svelte';
 import NetworkDrawer from './NetworkDrawer.svelte';
 import TerminalManager from './TerminalManager.svelte';
 import type { ContainerData, NetworkData } from '$lib/types';
@@ -52,16 +55,32 @@ const mounted: ReturnType<typeof mount>[] = [];
 const targets: HTMLElement[] = [];
 
 /** Mount the drawer open on the test container. */
-function drawer(props: { network?: string; seatIp?: string; networks?: NetworkData[] } = {}) {
+function drawer(
+	props: {
+		network?: string;
+		seatIp?: string;
+		networks?: NetworkData[];
+		liveContainer?: { readonly current: ContainerData };
+	} = {}
+) {
 	const target = document.createElement('div');
 	document.body.append(target);
 	targets.push(target);
 	const onClose = vi.fn();
 	const onConnected = vi.fn(async () => {});
+	const { liveContainer, ...initial } = props;
 	mounted.push(
 		mount(NetworkDrawer, {
 			target,
-			props: { container, networks: [sandbox], onClose, onConnected, ...props }
+			props: {
+				get container() {
+					return liveContainer?.current ?? container;
+				},
+				networks: [sandbox],
+				onClose,
+				onConnected,
+				...initial
+			}
 		})
 	);
 	return { onClose, onConnected };
@@ -259,6 +278,70 @@ describe('Network drawer', () => {
 			});
 		}
 	);
+
+	it('keeps the chosen source and button label through container polling', async () => {
+		const source = {
+			id: 'a'.repeat(64),
+			network: sandbox.name,
+			networkId: 'b'.repeat(64),
+			project: 'fixture',
+			service: 'api',
+			name: 'fixture-api-1'
+		};
+		const fetch = vi.fn(async () => Response.json({ sources: [source] }));
+		vi.stubGlobal('fetch', fetch);
+		const snapshot = writable(container);
+		drawer({ network: sandbox.name, liveContainer: fromStore(snapshot) });
+		const picker = page.getByRole('combobox', { name: 'Import hosts from Compose' });
+		await picker.selectOptions(source.id);
+		await expect.element(picker).toHaveValue(source.id);
+
+		for (let poll = 0; poll < 3; poll++) {
+			flushSync(() => snapshot.set(structuredClone(container)));
+			await expect.element(picker).toBeEnabled();
+			await expect.element(picker).toHaveValue(source.id);
+			await expect
+				.element(page.getByRole('button', { name: 'Connect and review hosts' }))
+				.toBeVisible();
+		}
+		expect(fetch).toHaveBeenCalledOnce();
+	});
+
+	it('does not clear or refetch the Hosts badge on an unchanged poll', async () => {
+		const connected: ContainerData = {
+			...container,
+			networks: [{ name: sandbox.name, ip: '192.0.2.2', aliases: [] }]
+		};
+		const snapshot = writable(connected);
+		const live = fromStore(snapshot);
+		const fetch = vi.fn(async () =>
+			Response.json({ active: true, activeNetwork: sandbox.name, sources: [] })
+		);
+		vi.stubGlobal('fetch', fetch);
+		const target = document.createElement('div');
+		document.body.append(target);
+		targets.push(target);
+		const actions = new NetworkActions(() => ({
+			container: live.current,
+			onRefresh: async () => {}
+		}));
+		mounted.push(
+			mount(NetworkChips, {
+				target,
+				props: {
+					get container() {
+						return live.current;
+					},
+					actions
+				}
+			}) as unknown as ReturnType<typeof mount>
+		);
+		await expect.element(page.getByText('Hosts', { exact: true })).toBeVisible();
+
+		flushSync(() => snapshot.set(structuredClone(connected)));
+		expect(target.textContent).toContain('Hosts');
+		expect(fetch).toHaveBeenCalledOnce();
+	});
 
 	it('says so when no user-defined network exists', async () => {
 		drawer({ networks: [] });
