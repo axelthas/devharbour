@@ -885,6 +885,22 @@ test('dashboard policy refuses service-origin writes and reads while allowing lo
 			"import { browserAuthTokens } from '$lib/server/brain/browser';",
 			'const browserAuthTokens: Set<string> = ((globalThis as any).__hookTestBrowserTokens ??= new Set());'
 		],
+				[
+								"import { registerAutograntHandlers } from '$lib/server/brain/autogrant';",
+								'const registerAutograntHandlers = () => {};'
+							],
+				[
+								"import { AUTOGRANT_SETTING, autograntEnabled } from '$lib/server/brain/autograntConfig';",
+								"const AUTOGRANT_SETTING = 'brain-autogrant'; const autograntEnabled = () => false;"
+							],
+				[
+								"import { openBrowserGrant } from '$lib/server/brain/browserGrant';",
+								"const openBrowserGrant = () => { throw new Error('Unexpected browser grant'); };"
+							],
+				[
+								"import { inspectBrainTarget } from '$lib/server/brain/targets';",
+								"const inspectBrainTarget = () => { throw new Error('Unexpected target inspection'); };"
+							],
 		[
 			"import { sameOrigin } from '$lib/server/requestPolicy';",
 			`import { sameOrigin } from ${JSON.stringify(
