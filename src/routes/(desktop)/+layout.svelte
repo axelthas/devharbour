@@ -432,6 +432,7 @@
 		}
 		return [...groups.entries()];
 	});
+	const firstDevcontainerKey = $derived(dockGroups.find(([, group]) => !group.promoted)?.[0]);
 	const firstPromotedKey = $derived(dockGroups.find(([, group]) => group.promoted)?.[0]);
 
 	/** Remove a Docker container from the dock. Its app views close and its Terminal sessions end. */
@@ -1026,53 +1027,50 @@
 					><img src={brimiIcon} alt="" width="22" height="19" />{#if dockExpanded}<span>Brimi</span
 						>{/if}</a
 				>
-				<div class="min-h-0 flex-1 overflow-auto">
-					<div class="dock-group space-y-1 border-t border-[#d8dee9] py-2 dark:border-[#434c5e]">
-						{#if dockExpanded}<p class="dock-section-label px-2">DevHarbour apps</p>{/if}
-						<a
-							href={resolve('/apps/devharbour/terminal')}
-							class="dock-control"
-							class:dock-app={dockExpanded}
-							aria-current={localTerminalRoute ? 'page' : undefined}
-							title="Terminal in the DevHarbour container"
-							aria-label="DevHarbour Terminal"
-							><Terminal size={17} />{#if dockExpanded}<span>Terminal</span>{/if}</a
-						>
-						<a
-							href={resolve('/apps/devharbour/editor')}
-							class="dock-control"
-							class:dock-app={dockExpanded}
-							aria-current={workspaceEditorRoute ? 'page' : undefined}
-							title="Editor for the local workspaces"
-							aria-label="Workspace Editor"
-							data-sveltekit-noscroll
-							><Files size={17} />{#if dockExpanded}<span>Editor</span>{/if}</a
-						>
-						<a
-							href={resolve('/apps/devharbour/artifacts')}
-							class="dock-control"
-							class:dock-app={dockExpanded}
-							aria-current={artifactsRoute ? 'page' : undefined}
-							title="Artifacts"
-							aria-label="Artifacts"
-							><Layers size={17} />{#if dockExpanded}<span>Artifacts</span
-								>{/if}{#if editingArtifacts}<span
-									class="ml-auto rounded-full bg-[#ebcb8b]/25 px-1.5 text-xs tabular-nums"
-									aria-label={`${editingArtifacts} artifacts with agent access`}
-									>{editingArtifacts}</span
-								>{/if}</a
-						>
-						<a
-							href={resolve('/apps/devharbour/activity')}
-							class="dock-control"
-							class:dock-app={dockExpanded}
-							aria-current={activityRoute ? 'page' : undefined}
-							title="Activity"
-							aria-label="Activity"
-							><ListChecks size={17} />{#if dockExpanded}<span>Activity</span>{/if}</a
-						>
-					</div>
+				<!-- Built-in apps stay at the top; only container groups scroll. -->
+				<a
+					href={resolve('/apps/devharbour/terminal')}
+					class="dock-control"
+					aria-current={localTerminalRoute ? 'page' : undefined}
+					title="Terminal in the DevHarbour container"
+					aria-label="DevHarbour Terminal"
+					><Terminal size={19} />{#if dockExpanded}<span>Terminal</span>{/if}</a
+				>
+				<a
+					href={resolve('/apps/devharbour/editor')}
+					class="dock-control"
+					aria-current={workspaceEditorRoute ? 'page' : undefined}
+					title="Editor for the local workspaces"
+					aria-label="Workspace Editor"
+					data-sveltekit-noscroll
+					><Files size={19} />{#if dockExpanded}<span>Editor</span>{/if}</a
+				>
+				<a
+					href={resolve('/apps/devharbour/artifacts')}
+					class="dock-control"
+					aria-current={artifactsRoute ? 'page' : undefined}
+					title="Artifacts"
+					aria-label="Artifacts"
+					><Layers size={19} />{#if dockExpanded}<span>Artifacts</span
+						>{/if}{#if editingArtifacts}<span
+							class="ml-auto rounded-full bg-[#ebcb8b]/25 px-1.5 text-xs tabular-nums"
+							aria-label={`${editingArtifacts} artifacts with agent access`}
+							>{editingArtifacts}</span
+						>{/if}</a
+				>
+				<a
+					href={resolve('/apps/devharbour/activity')}
+					class="dock-control"
+					aria-current={activityRoute ? 'page' : undefined}
+					title="Activity"
+					aria-label="Activity"
+					><ListChecks size={19} />{#if dockExpanded}<span>Activity</span>{/if}</a
+				>
+				<div class="min-h-0 flex-1 overflow-auto" data-dock-groups>
 					{#each dockGroups as [key, group] (key)}
+						{#if dockExpanded && key === firstDevcontainerKey}<p class="dock-section-label">
+								Devcontainers
+							</p>{/if}
 						{#if group.promoted && key === firstPromotedKey && dockExpanded}<p
 								class="dock-section-label"
 							>
@@ -1200,7 +1198,7 @@
 									>
 										<graphic.icon size={17} class={graphic.accent} />{#if dockExpanded}<span
 												class="min-w-0 flex-1 truncate">{graphic.name}</span
-											><span class="text-xs opacity-60">{service.port}</span>{/if}
+											><span class="dock-app-port">{service.port}</span>{/if}
 										{#if loaded}<span
 												aria-hidden="true"
 												class="absolute right-1 bottom-1 size-1.5 rounded-full bg-[#a3be8c]"
@@ -1923,8 +1921,24 @@
 	.dock-control:active {
 		transform: scale(0.98);
 	}
+	/* Apps inside an open container group: a compact list under the group header. */
 	.dock-app {
+		min-height: 1.875rem;
+		gap: 0.55rem;
+		margin-block: 0;
+		border-radius: 0.5rem;
 		padding-left: 1.6rem;
+		font-size: 0.8125rem;
+	}
+	.dock-app :global(svg) {
+		width: 15px;
+		height: 15px;
+		flex-shrink: 0;
+	}
+	.dock-app-port {
+		font-size: 0.6875rem;
+		font-variant-numeric: tabular-nums;
+		opacity: 0.55;
 	}
 	.dock-resize {
 		position: absolute;

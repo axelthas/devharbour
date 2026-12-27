@@ -278,6 +278,61 @@ test('resizes the dock and shows the solution and the design selection', async (
 	await page.screenshot({ path: 'test-results/app-shell-dock.png' });
 });
 
+test('keeps the built-in apps above the scrolling devcontainer and container groups', async ({
+	page
+}) => {
+	await page.setViewportSize({ width: 1440, height: 900 });
+	await setup(page);
+	/** A standalone Docker container that the operator added to the dock. */
+	const grafana: ContainerData = {
+		id: 'ccddeeff0011',
+		name: '/grafana',
+		projectName: 'grafana',
+		state: 'running',
+		isDevcontainer: false,
+		isPromoted: true,
+		image: 'grafana/grafana:11.3.0',
+		ports: { '3333': '43000' },
+		portBindings: [
+			{ containerPort: '3333', hostPort: '43000', hostIp: '127.0.0.1', protocol: 'tcp' }
+		],
+		serviceDockRefs: { '3333': 'c'.repeat(64) },
+		serviceAppProtocols: { '3333': 'http' }
+	};
+	await page.route('**/api/containers', (route) => route.fulfill({ json: [fixture(), grafana] }));
+	const dock = page.locator('#devharbour-app-dock');
+	const groups = dock.locator('[data-dock-groups]');
+	await expect(groups.getByText('Docker containers', { exact: true })).toBeVisible({
+		timeout: 12000
+	});
+	await expect(groups.getByText('Devcontainers', { exact: true })).toBeVisible();
+	await expect(dock.getByText('DevHarbour apps', { exact: true })).toHaveCount(0);
+
+	// The built-in apps follow Brimi outside the scrolling area, in this order.
+	const builtIn = [
+		'Home',
+		'Brimi',
+		'DevHarbour Terminal',
+		'Workspace Editor',
+		'Artifacts',
+		'Activity'
+	];
+	const labels = await dock
+		.locator(':scope > a')
+		.evaluateAll((links) => links.map((link) => link.getAttribute('aria-label')));
+	expect(labels).toEqual(builtIn);
+	for (const name of builtIn) await expect(groups.getByRole('link', { name })).toHaveCount(0);
+
+	// Apps in an open group are more compact than the group header.
+	const header = await page.getByRole('button', { name: 'Apps in fixture-project' }).boundingBox();
+	const app = await page.getByRole('link', { name: 'Terminal: fixture-project' }).boundingBox();
+	expect(header).not.toBeNull();
+	expect(app).not.toBeNull();
+	expect(app!.height).toBeLessThan(header!.height);
+	expect(app!.height).toBeLessThanOrEqual(32);
+	await dock.screenshot({ path: 'test-results/dock-built-in-apps.png' });
+});
+
 test('adds a Docker container to the dock with a Terminal app and removes it again', async ({
 	page
 }) => {
