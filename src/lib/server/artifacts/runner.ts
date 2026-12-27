@@ -108,8 +108,9 @@ export async function appNetwork(docker: Docker, ref: string) {
 	const network = await docker
 		.getNetwork(ref)
 		.inspect()
-		.catch(() => {
-			throw new Error('Network not found.');
+		.catch((cause: { statusCode?: number }) => {
+			if (cause.statusCode === 404) throw new MissingAppNetwork();
+			throw cause;
 		});
 	if (
 		BLOCKED_NETWORKS.has(network.Name) ||
@@ -120,30 +121,69 @@ export async function appNetwork(docker: Docker, ref: string) {
 	return network;
 }
 
-/** Choose the Docker startup network without relying on endpoint map order. */
-async function primaryAppNetwork(
-	docker: Docker,
-	extraNetworks: readonly string[],
-	internetConnected: boolean
-) {
-	if (internetConnected) return appsNetwork(docker);
-	if (!extraNetworks[0])
-		throw new Error('The app needs another network while the internet network is disconnected.');
-	return appNetwork(docker, extraNetworks[0]);
+/** Distinguish deleted attachments from permissions, invalid settings and daemon failures. */
+class MissingAppNetwork extends Error {
+	constructor() {
+		super('Network not found.');
+	}
 }
 
-/** Join the app's extra networks before start, so the app can reach them on its first request. */
-async function joinNetworks(
+/** Resolve saved attachments by identity, never by a replacement network's name. */
+export async function savedAppNetworks(docker: Docker, ids: readonly string[]) {
+	const resolved = await Promise.all(
+		[...new Set(ids)].map(async (id) => {
+			requireId(id);
+			try {
+				const network = await appNetwork(docker, id);
+				if (network.Id !== id) throw new Error('Saved app network identity changed.');
+				return network;
+			} catch (cause) {
+				if (!(cause instanceof MissingAppNetwork)) throw cause;
+			}
+		})
+	);
+	return resolved.filter((network) => network !== undefined);
+}
+
+/** Select an approved primary network, or use Docker's `none` mode to preserve Internet off. */
+async function appNetworkPlan(
 	docker: Docker,
-	container: Docker.Container,
-	networkIds: readonly string[],
-	skip: ReadonlySet<string>
+	ids: readonly string[],
+	internetConnected: boolean,
+	bindings: Awaited<ReturnType<Docker.Network['inspect']>>[] = []
 ) {
-	for (const id of networkIds) {
-		if (skip.has(id)) continue;
-		const network = await appNetwork(docker, id);
-		await docker.getNetwork(network.Id).connect({ Container: container.id });
+	const saved = (await savedAppNetworks(docker, ids)).filter(({ Name }) => Name !== APPS_NETWORK);
+	const internet = internetConnected ? [await appsNetwork(docker)] : [];
+	const initial = [
+		...new Map(
+			[
+				...internet,
+				...(internetConnected ? [] : saved.slice(0, 1)),
+				...bindings.filter(({ Name }) => internetConnected || Name !== APPS_NETWORK)
+			].map((network) => [network.Id, network])
+		).values()
+	];
+	const initialIds = new Set(initial.map(({ Id }) => Id));
+	return {
+		primary: initial[0],
+		initial,
+		extra: saved.filter(({ Id }) => !initialIds.has(Id)).map(({ Id }) => Id)
+	};
+}
+
+/** Attach extra networks before the app starts. Ignore networks deleted after planning only. */
+async function joinNetworks(docker: Docker, container: Docker.Container, ids: readonly string[]) {
+	const joined: string[] = [];
+	for (const id of ids) {
+		try {
+			await docker.getNetwork(id).connect({ Container: container.id });
+			joined.push(id);
+		} catch (cause) {
+			if ((cause as { statusCode?: number }).statusCode !== 404) throw cause;
+			if ((await savedAppNetworks(docker, [id])).length) throw cause;
+		}
 	}
+	return joined;
 }
 
 /** Accept only a complete internal identifier. */
@@ -337,14 +377,12 @@ export async function startPublishedApp(
 			return network;
 		})
 	);
-	const primary = await primaryAppNetwork(docker, extraNetworks, internetConnected);
-	const initial = [
-		...new Map(
-			[primary, ...networks.filter(({ Name }) => internetConnected || Name !== APPS_NETWORK)].map(
-				(network) => [network.Id, network]
-			)
-		).values()
-	];
+	const { primary, initial, extra } = await appNetworkPlan(
+		docker,
+		extraNetworks,
+		internetConnected,
+		networks
+	);
 	await mountSecrets(docker, build, secrets);
 	const container = await docker.createContainer({
 		name: `devharbour-app-${slug}`,
@@ -364,7 +402,7 @@ export async function startPublishedApp(
 			[BUILD_LABEL]: build.output
 		},
 		HostConfig: {
-			...isolatedHost(primary.Name),
+			...isolatedHost(primary?.Name ?? 'none'),
 			Mounts: [
 				mount(build.output, '/output', true),
 				...(build.secrets ? [mount(build.secrets, APP_SECRET_DIR, true)] : [])
@@ -374,12 +412,10 @@ export async function startPublishedApp(
 			EndpointsConfig: Object.fromEntries(initial.map(({ Id, Name }) => [Name, { NetworkID: Id }]))
 		}
 	});
-	const initialIds = new Set(initial.map(({ Id }) => Id));
-	const expected = [...new Set([...initialIds, ...extraNetworks])];
 	try {
-		await joinNetworks(docker, container, extraNetworks, initialIds);
+		const joined = await joinNetworks(docker, container, extra);
 		await container.start();
-		await ready(container, expected);
+		await ready(container, [...initial.map(({ Id }) => Id), ...joined]);
 		return container;
 	} catch (cause) {
 		await container.remove({ force: true }).catch(() => {});
@@ -387,20 +423,24 @@ export async function startPublishedApp(
 	}
 }
 
+/** Verify exact membership, including runners intentionally started with no network. */
+function hasExpectedNetworks(info: Docker.ContainerInspectInfo, expected: readonly string[]) {
+	const networks = info.NetworkSettings.Networks;
+	return expected.length
+		? Object.values(networks)
+				.map(({ NetworkID }) => NetworkID)
+				.sort()
+				.join(',') === [...expected].sort().join(',')
+		: info.HostConfig.NetworkMode === 'none' &&
+				Object.keys(networks).every((key) => key === 'none');
+}
+
 /** Verify the runner has only the expected network reach and is listening on its private socket. */
 async function ready(container: Docker.Container, expectedNetworks: readonly string[]) {
 	for (let attempt = 0; attempt < 25; attempt++) {
 		const info = await container.inspect();
 		if (!info.State.Running) throw new Error('App exited before opening its socket.');
-		const networks = info.NetworkSettings.Networks;
-		const actual = Object.values(networks)
-			.map(({ NetworkID }) => NetworkID)
-			.sort();
-		if (
-			expectedNetworks.length
-				? actual.join(',') !== [...expectedNetworks].sort().join(',')
-				: Object.keys(networks).some((key) => key !== 'none')
-		) {
+		if (!hasExpectedNetworks(info, expectedNetworks)) {
 			throw new Error('Docker did not apply the approved app networks.');
 		}
 		const probe = await execCapture(container.id, ['node', '-e', ALIVE], { timeoutMs: 1000 }).catch(
@@ -500,7 +540,7 @@ export async function startDraftApp(
 		throw new Error('Invalid draft workspace.');
 	const pinned = await runnerImage(docker, image);
 	if (!/^sha256:[a-f0-9]{64}$/.test(pinned.Id)) throw new Error('Could not pin the runner image.');
-	const primary = await primaryAppNetwork(docker, networkIds, internetConnected);
+	const { primary, extra } = await appNetworkPlan(docker, networkIds, internetConnected);
 	const name = workspace ?? `devharbour-artifact-draft-${randomUUID()}`;
 	if (!checkout) {
 		if (workspace) await draftVolume(docker, artifact, workspace);
@@ -517,7 +557,7 @@ export async function startDraftApp(
 				pinned.Id,
 				name,
 				`devharbour-app-${slug}-draft`,
-				primary.Id,
+				primary?.Id ?? 'none',
 				artifact,
 				launch,
 				draftHost ?? '',
@@ -539,13 +579,10 @@ export async function startDraftApp(
 			launch,
 			checkout
 		});
-		if (
-			Object.values(info.NetworkSettings.Networks)
-				.map(({ NetworkID }) => NetworkID)
-				.join() !== primary.Id
-		)
+		const expected = primary ? [primary.Id] : [];
+		if (!hasExpectedNetworks(info, expected))
 			throw new Error('Docker did not apply the primary branch network.');
-		await joinNetworks(docker, container, networkIds, new Set([primary.Id]));
+		const joined = await joinNetworks(docker, container, extra);
 		if (source) await container.putArchive(source, { path: '/app', copyUIDGID: '1' });
 		const preview = await container.exec({
 			User: 'node',
@@ -553,7 +590,7 @@ export async function startDraftApp(
 			Cmd: ['/bin/sh', '-ec', DRAFT_COMMAND]
 		});
 		await preview.start({ Detach: true });
-		await ready(container, [...new Set([primary.Id, ...networkIds])]);
+		await ready(container, [...expected, ...joined]);
 		return {
 			container: container.id,
 			workspace: name,

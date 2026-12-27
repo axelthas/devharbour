@@ -56,7 +56,8 @@ import {
 	type AppBuild,
 	APPS_NETWORK,
 	appNetwork,
-	appsNetwork
+	appsNetwork,
+	savedAppNetworks
 } from './runner.js';
 
 const exec = promisify(execFile);
@@ -155,6 +156,8 @@ interface WebApp extends Review {
 	createdAt?: string;
 	/** Docker network IDs that both runners join, besides the managed internet network. */
 	networks?: string[];
+	/** Last known names for saved network IDs, for warnings after Docker removes a network. */
+	networkNames?: Record<string, string>;
 	/** Defaults to true for apps created before the managed bridge was optional. */
 	internetConnected?: boolean;
 	updatedAt?: string;
@@ -2214,6 +2217,27 @@ function liveRunners(app: WebApp) {
 	].filter((value): value is string => Boolean(value));
 }
 
+/** Return saved attachments whose original Docker IDs no longer exist. */
+function missingNetworks(app: WebApp, all: NetworkInfo[]) {
+	const existing = new Set(all.map(({ Id }) => Id));
+	return [...new Set(app.networks ?? [])]
+		.filter((id) => !existing.has(id))
+		.map((id) => ({
+			id,
+			name: app.networkNames?.[id] ?? id.slice(0, 12)
+		}));
+}
+
+/** Check for missing attachments without creating a Docker network. */
+export async function missingWebAppNetworks(app: WebApp) {
+	return app.networks?.length ? missingNetworks(app, await docker.listNetworks()) : [];
+}
+
+/** Docker cannot attach a live runner started in `none` mode; its next start uses saved settings. */
+async function runnerCanJoin(id: string) {
+	return (await docker.getContainer(id).inspect()).HostConfig.NetworkMode !== 'none';
+}
+
 /** List the managed internet network, the app's networks, and the networks it can join. */
 export async function webAppNetworks(id: string) {
 	const app = await requireWebApp(id);
@@ -2227,6 +2251,7 @@ export async function webAppNetworks(id: string) {
 		network.Id !== internet.Id;
 	return {
 		internet: { ...networkView(internet), connected: app.internetConnected !== false },
+		missing: missingNetworks(app, all),
 		attached: all.filter(({ Id }) => Id !== internet.Id && attached.has(Id)).map(networkView),
 		available: all
 			.filter((network) => joinable(network) && !attached.has(network.Id))
@@ -2242,7 +2267,8 @@ export async function connectWebAppNetwork(id: string, ref: string) {
 		const network = await appNetwork(docker, ref);
 		if (network.Name === APPS_NETWORK)
 			throw new Error('Use the Internet control in the Inspector.');
-		for (const container of liveRunners(app))
+		for (const container of liveRunners(app)) {
+			if (!(await runnerCanJoin(container))) continue;
 			await docker
 				.getNetwork(network.Id)
 				.connect({ Container: container })
@@ -2250,8 +2276,10 @@ export async function connectWebAppNetwork(id: string, ref: string) {
 					// Docker reports an existing endpoint as an error; the result is the same.
 					if (!/already exists|already attached/i.test(String(cause?.message))) throw cause;
 				});
+		}
 		const networks = [...new Set([...(app.networks ?? []), network.Id])];
-		await state(pathOf(id), 'webapp.json', { ...app, networks });
+		const networkNames = { ...app.networkNames, [network.Id]: network.Name };
+		await state(pathOf(id), 'webapp.json', { ...app, networks, networkNames });
 		console.info(`[artifacts] connected ${app.name} to network ${network.Name}`);
 		return networkView(network);
 	});
@@ -2264,15 +2292,31 @@ export async function disconnectWebAppNetwork(id: string, ref: string) {
 		const network = await docker
 			.getNetwork(ref)
 			.inspect()
-			.catch(() => {
-				throw new Error('Network not found.');
+			.catch((cause: { statusCode?: number }) => {
+				if (cause.statusCode !== 404) throw cause;
 			});
+		if (!network) {
+			if (!(app.networks ?? []).includes(ref)) throw new Error('Network not found.');
+			const networkNames = { ...app.networkNames };
+			delete networkNames[ref];
+			await state(pathOf(id), 'webapp.json', {
+				...app,
+				networks: app.networks?.filter((value) => value !== ref),
+				networkNames
+			});
+			return {
+				id: ref,
+				name: app.networkNames?.[ref] ?? ref.slice(0, 12),
+				driver: '',
+				subnets: []
+			};
+		}
 		if (network.Name === APPS_NETWORK)
 			throw new Error('Use the Internet control in the Inspector.');
 		if (!(app.networks ?? []).includes(network.Id))
 			throw new Error('The app is not connected to that network.');
 		const networks = (app.networks ?? []).filter((value) => value !== network.Id);
-		if (!networks.length && app.internetConnected === false)
+		if (app.internetConnected === false && !(await savedAppNetworks(docker, networks)).length)
 			throw new Error(
 				'Reconnect the internet network before disconnecting the last other network.'
 			);
@@ -2285,7 +2329,9 @@ export async function disconnectWebAppNetwork(id: string, ref: string) {
 						throw cause;
 				});
 
-		await state(pathOf(id), 'webapp.json', { ...app, networks });
+		const networkNames = { ...app.networkNames };
+		delete networkNames[network.Id];
+		await state(pathOf(id), 'webapp.json', { ...app, networks, networkNames });
 		console.info(`[artifacts] disconnected ${app.name} from network ${network.Name}`);
 		return networkView(network);
 	});
@@ -2298,9 +2344,9 @@ export async function setWebAppInternetNetwork(id: string, connected: boolean) {
 		const internet = await appsNetwork(docker);
 		// Older Agent tools could also record the managed bridge as an extra network.
 		const networks = (app.networks ?? []).filter((ref) => ref !== internet.Id);
-		if (!connected && !networks.length)
+		const available = connected ? [] : await savedAppNetworks(docker, networks);
+		if (!connected && !available.length)
 			throw new Error('Connect another network before disconnecting the internet network.');
-		if (!connected) await Promise.all(networks.map((ref) => appNetwork(docker, ref)));
 		const network = docker.getNetwork(internet.Id);
 		const changed: string[] = [];
 		try {
@@ -2311,10 +2357,13 @@ export async function setWebAppInternetNetwork(id: string, connected: boolean) {
 					.catch((cause: { statusCode?: number }) => {
 						if (cause.statusCode !== 404) throw cause;
 					});
-				if (!info) continue;
+				if (!info || info.HostConfig.NetworkMode === 'none') continue;
 				const attached = Object.values(info.NetworkSettings.Networks);
 				if (attached.some(({ NetworkID }) => NetworkID === internet.Id) === connected) continue;
-				if (!connected && !attached.some(({ NetworkID }) => networks.includes(NetworkID)))
+				if (
+					!connected &&
+					!attached.some(({ NetworkID }) => available.some(({ Id }) => Id === NetworkID))
+				)
 					throw new Error(
 						'A runner is missing its other network. Reconnect that network and try again.'
 					);

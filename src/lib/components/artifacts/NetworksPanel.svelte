@@ -18,6 +18,7 @@
 		networks: {
 			internet: { name: string; connected: boolean };
 			attached: Network[];
+			missing: Pick<Network, 'id' | 'name'>[];
 			available: Network[];
 		};
 		pending: boolean;
@@ -87,6 +88,28 @@
 			<p class="text-xs opacity-60">No other networks yet.</p>
 		{/each}
 	</section>
+	{#if networks.missing.length}
+		<section class="space-y-2">
+			<h4 class={heading}>No longer available</h4>
+			{#each networks.missing as network (network.id)}
+				<form
+					method="POST"
+					action={`?/disconnectNetwork${suffix}`}
+					use:enhance={submit}
+					class="flex items-center gap-2"
+				>
+					<input type="hidden" name="id" value={appId} />
+					<input type="hidden" name="network" value={network.id} />
+					<code class="min-w-0 flex-1 truncate">{network.name}</code>
+					<button class={btn} disabled={pending}>Forget</button>
+				</form>
+			{/each}
+			<p>Connect another network below to restore access to its services.</p>
+		</section>
+	{/if}
+	<p class="text-xs opacity-60">
+		If a runner started with no network, restart it after reconnecting.
+	</p>
 	{#if networks.available.length}
 		<form method="POST" action={`?/connectNetwork${suffix}`} use:enhance={submit} class="space-y-2">
 			<input type="hidden" name="id" value={appId} />

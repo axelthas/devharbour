@@ -1,6 +1,7 @@
 import { artifactLaunchPath, parseArtifactLaunch } from '$lib/artifactLaunch';
 import {
 	findWebAppLaunch,
+	missingWebAppNetworks,
 	resolveWebAppLaunchRunner,
 	startWebAppLaunch
 } from '$lib/server/artifacts/webapps';
@@ -38,7 +39,15 @@ export const load: PageServerLoad = async ({ cookies, params, url, setHeaders })
 	const running = target
 		? Boolean(await resolveWebAppLaunchRunner(params.id, launch).catch(() => null))
 		: false;
-	return { app: { name: app.name, commit: app.commit, label }, path, query, target, running };
+	const missingNetworks = await missingWebAppNetworks(app).catch(() => []);
+	return {
+		app: { name: app.name, commit: app.commit, label },
+		path,
+		query,
+		target,
+		running,
+		missingNetworks
+	};
 };
 
 export const actions: Actions = {
@@ -67,6 +76,7 @@ export const actions: Actions = {
 					'Could not start this runner. Check its status and service connections in desktop Artifacts, then retry.'
 			});
 		}
-		redirect(303, path);
+		const missing = await missingWebAppNetworks(app).catch(() => []);
+		redirect(303, missing.length ? `${path}${path.includes('?') ? '&' : '?'}retry=1` : path);
 	}
 };
