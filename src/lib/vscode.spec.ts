@@ -37,6 +37,20 @@ describe('buildAttachedContainerUri', () => {
 		);
 	});
 
+	it('opens a folder in the attached container', () => {
+		const authority =
+			'attached-container+7b22636f6e7461696e65724e616d65223a222f73616e64626f782d64656d6f227d';
+		expect(buildAttachedContainerUri('sandbox-demo', '', '/app')).toBe(
+			`vscode://vscode-remote/${authority}/app?windowId=_blank`
+		);
+		expect(buildAttachedContainerUri('sandbox-demo', 'devbox', '/my app')).toBe(
+			`vscode://vscode-remote/${authority}@ssh-remote+devbox/my%20app?windowId=_blank`
+		);
+		expect(buildAttachedContainerUri('sandbox-demo', '', 'relative')).toBe(
+			`vscode://vscode-remote/${authority}?windowId=_blank`
+		);
+	});
+
 	it('normalizes container names without a leading slash', () => {
 		// Container names from Docker may or may not have a leading slash;
 		// the builder always prepends one for consistency.

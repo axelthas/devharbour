@@ -64,7 +64,12 @@ describe.skipIf(!image)('isolated artifact runner (Docker)', () => {
 			const info = await docker.getContainer(draft.container).inspect();
 			expect(Object.keys(info.NetworkSettings.Networks)).toEqual(['devharbour-apps']);
 			expect(info.Config.User).toBe('node');
-			expect(info.Mounts.map(({ Destination }) => Destination)).toEqual(['/app']);
+			expect(info.Mounts.map(({ Destination }) => Destination).sort()).toEqual([
+				'/app',
+				'/opt/devharbour/editor'
+			]);
+			expect(info.Config.Labels['devharbour.artifact.devcontainer']).toBe('1');
+			expect(info.HostConfig.ReadonlyRootfs).toBe(true);
 			const before = await execCapture(draft.container, [
 				'node',
 				'-e',
@@ -93,7 +98,7 @@ describe.skipIf(!image)('isolated artifact runner (Docker)', () => {
 			await stopDraftApp(docker, app, draft).catch(() => {});
 			await removeDraftWorkspace(docker, app, draft.workspace);
 		}
-	}, 180_000);
+	}, 450_000);
 
 	it('builds offline and serves real sibling data over a private Unix socket', async () => {
 		const name = `artifact-smoke-${randomUUID()}`;

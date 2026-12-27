@@ -43,6 +43,8 @@ export interface EditorSpec {
 	/** Full 64-character Docker ID. */
 	containerId: string;
 	containerName: string;
+	/** Artifact processes and agents share this development container. */
+	artifactBranch?: boolean;
 	title: string;
 	/** Exec user. Undefined: the container's default user. */
 	user?: string;

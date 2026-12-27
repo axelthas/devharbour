@@ -12,3 +12,15 @@ node scripts/tests/artifact-branch-devcontainer-smoke.mjs --interactive
 4. Return to the script and press Enter. It replaces the container and checks that the file kept its contents and the private preview answers again.
 
 Omit `--interactive` to run the checks without an editor. The script checks the Docker settings, writable home, Unix-socket preview and data retention. It does not test the dashboard, code-server or vscode.dev. The test network is intentionally disabled. If desktop VS Code cannot provision its remote server without container egress, record the error rather than loosening the profile.
+
+## Test the dashboard integration
+
+Run the source build from a Docker host using the test-instance command in the [launcher guide](../../scripts/README.md#the-launcher). Give it a fresh name, port and `--ai-state-volume` so it does not open the production Artifacts library. Enable existing local app viewing, or configure the isolated HTTPS service origins, before testing code-server.
+
+1. Create a disposable Web App and start a branch. The first start builds a development image and needs access to the Debian package mirror. Wait for the branch preview.
+2. In the branch header, open **Open with → Editor**. Edit a source file under `/app` and verify that the preview updates and **Commit changes** shows the edit.
+3. Open the same branch with **Open with → VS Code**. Verify it opens `/app`, not a release or another branch. Use the SSH target setting if the Docker daemon is remote.
+4. Pause and resume the branch while an uncommitted edit is present. Verify the edit is still there. An old active branch only switches to the new runner on pause and resume; its source volume is retained.
+5. Commit the edit and release it. Verify that the release page runs with the normal fixed runner and remains unchanged when you edit the branch again.
+
+vscode.dev is not enabled for artifact branches. Its current tunnel implementation stores sign-in state in a home directory shared with branch processes and agents. This does not change vscode.dev for regular devcontainers.

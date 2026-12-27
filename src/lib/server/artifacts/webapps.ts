@@ -2078,6 +2078,7 @@ export function appSummary({
 			? {
 					id: draft.active ? draft.container.slice(0, 12) : undefined,
 					name: `devharbour-app-${branchSlug(id, branch)}-draft`,
+					devcontainer: Boolean(draft.previewExec),
 					saved: draft.saved,
 					base: draft.base,
 					reviewNeeded: draft.reviewNeeded,

@@ -1726,7 +1726,7 @@
 					{/if}
 					<div class="min-w-2 flex-1"></div>
 					{#if activeContainer}<BrainAccessButton container={activeContainer} />{/if}
-					{#if containerEditorRoute && vscodeDev.status.enabled && page.params.id}<a
+					{#if containerEditorRoute && editorContainer && vscodeDev.status.enabled && page.params.id}<a
 							class="dock-action"
 							href={resolve('/(desktop)/containers/[id]/[app]', {
 								id: page.params.id,
