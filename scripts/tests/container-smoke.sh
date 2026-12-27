@@ -98,6 +98,13 @@ start_dashboard() {
   [[ "$ADDRESS" == 127.0.0.1:* && "$ADDRESS" != *$'\n'* ]] || fail "Unexpected publication address: $ADDRESS"
 }
 
+# Verify capture using the baked browser as an unprivileged user with no fixture credentials.
+check_runtime_browser() {
+  docker exec --user nobody "$CID" env -i HOME=/tmp PATH=/usr/local/bin:/usr/bin:/bin \
+    PLAYWRIGHT_BROWSERS_PATH=/opt/devharbour/browsers \
+    node /app/scripts/tests/runtime-browser-smoke.mjs
+}
+
 # Build a sibling with openssh-client and an explicit non-root, host-matching UID.
 # Compare the exact public identity and request a real signature through each hop.
 check_dashboard_build() {
@@ -166,6 +173,7 @@ main() {
   prepare_fixture
   start_dashboard
   check_dashboard_build
+  check_runtime_browser
   check_fail_closed
   echo 'PASS: operator identity, fixture-agent listing/signing across both hops, trust mount, production terminal and fail-closed startup'
 }
