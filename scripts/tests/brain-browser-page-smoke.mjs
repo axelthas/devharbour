@@ -2,12 +2,15 @@
  * Real Chromium check of page reading and ref actions: a fixture stage page with a Maximize
  * button and a cross-origin app frame. It reads both documents, clicks Maximize, fills and
  * submits a field inside the frame, and checks the drawn pointer, the live JPEG and the log.
+ * The frame also opens a WebSocket the way noVNC does: it must get a native socket to its own
+ * origin, and a socket to another port or host must be refused.
  * Run inside the built runtime image as root from /app:
  *   node scripts/tests/brain-browser-page-smoke.mjs
  */
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
 import { setTimeout as sleep } from 'node:timers/promises';
+import { WebSocketServer } from 'ws';
 import * as browser from '../../build/lib/server/brain/browser.js';
 import * as page from '../../build/lib/server/brain/browserPage.js';
 
@@ -19,6 +22,8 @@ async function serve(html) {
 		response.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
 		response.end(html(request));
 	});
+	// Accept WebSockets too, for the socket guard check.
+	new WebSocketServer({ server });
 	await new Promise((resolve) => server.listen(0, resolve));
 	return { server, port: server.address().port };
 }
@@ -38,7 +43,21 @@ async function main() {
 		() => `<!doctype html><title>Board</title><h2>Departures</h2>
 <label>Search <input id="q"></label>
 <button onclick="document.getElementById('out').textContent = 'Found ' + q.value">Find</button>
-<p id="out"></p>`
+<p id="out"></p><p id="socket"></p><p id="refused"></p>
+<script>
+	// noVNC accepts a socket only when these properties are on the object or its prototype.
+	const socket = new WebSocket('ws://' + location.host + '/');
+	const names = [...Object.keys(socket), ...Object.getOwnPropertyNames(Object.getPrototypeOf(socket))];
+	const native = ['send', 'close', 'binaryType', 'onopen', 'onmessage', 'protocol', 'readyState'].every((name) => names.includes(name));
+	socket.onopen = () => (document.getElementById('socket').textContent = 'native ' + native + ', open');
+	const refusal = (url) => { try { new WebSocket(url); return 'created'; } catch (cause) { return cause.name; } };
+	document.getElementById('refused').textContent = [
+		refusal('ws://127.0.0.1:' + location.port + '/'),
+		refusal('wss://example.com/'),
+		refusal('ws://192.0.2.1:9/'),
+		(() => { try { new socket.constructor('wss://example.com/'); return 'created'; } catch (cause) { return cause.name; } })()
+	].join(' ');
+</script>`
 	);
 	const stage = await serve(
 		() => `<!doctype html><title>Stage</title><h1>Stage</h1>
@@ -82,6 +101,14 @@ async function main() {
 		const frame = session.page.frames().find((item) => item.url().includes('board.localhost'));
 		assert.equal(await frame.evaluate(`document.getElementById('out').textContent`), 'Found LHR');
 		assert.equal(
+			await frame.evaluate(`document.getElementById('socket').textContent`),
+			'native true, open'
+		);
+		assert.equal(
+			await frame.evaluate(`document.getElementById('refused').textContent`),
+			'SecurityError SecurityError SecurityError SecurityError'
+		);
+		assert.equal(
 			await session.page.evaluate(`Boolean(document.getElementById('__devharbour_brain_pointer'))`),
 			true
 		);
@@ -98,7 +125,7 @@ async function main() {
 			/not in the latest page read/
 		);
 		console.log(
-			'PASS: read the stage and its app frame, clicked Maximize, searched in the frame, drew the pointer'
+			'PASS: read the stage and its app frame, clicked Maximize, searched in the frame, drew the pointer, kept native sockets and refused other addresses'
 		);
 	} finally {
 		await browser.closeBrowserSession(GRANT);

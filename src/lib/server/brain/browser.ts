@@ -173,6 +173,53 @@ export function browserMayLoad(url: string, origin: URL): boolean {
 	return loopback && target.hostname.endsWith('.localhost');
 }
 
+/**
+ * Chromium host rules for the browser process: only the hosts that `browserMayLoad` can accept
+ * resolve. This also holds for workers and for a page that works around the socket guard.
+ * Schemes and ports are checked by `browserMayLoad` and by the socket guard.
+ */
+export function browserHostRules(origin: URL): string {
+	const hosts = [origin.hostname];
+	const suffix = tailnetSuffix(origin);
+	if (suffix) hosts.push(`*.${suffix}`);
+	else if (['127.0.0.1', 'localhost', '[::1]'].includes(origin.hostname))
+		hosts.push('localhost', '*.localhost');
+	return ['MAP * ~NOTFOUND', ...[...new Set(hosts)].map((host) => `EXCLUDE ${host}`)].join(', ');
+}
+
+/**
+ * Page script that checks the address of every WebSocket when the page creates it. It keeps
+ * the native WebSocket object: a replacement object breaks clients that inspect their socket,
+ * such as noVNC. It is source text, so no bundler can change it; it mirrors `browserMayLoad`.
+ */
+const SOCKET_GUARD = `(policy) => {
+	const Native = window.WebSocket;
+	if (!Native) return;
+	const allowed = (value) => {
+		let target;
+		try {
+			target = new URL(String(value), location.href);
+		} catch {
+			return true; // The native constructor reports an invalid address.
+		}
+		const protocol =
+			target.protocol === 'ws:' ? 'http:' : target.protocol === 'wss:' ? 'https:' : target.protocol;
+		if (protocol !== 'http:' && protocol !== 'https:') return true; // Refused by the native constructor.
+		if (protocol + '//' + target.host === policy.origin) return true;
+		if (policy.suffix) return protocol === 'https:' && target.hostname.endsWith('.' + policy.suffix);
+		return policy.loopback && target.hostname.endsWith('.localhost');
+	};
+	const guarded = new Proxy(Native, {
+		construct(target, args, newTarget) {
+			if (!allowed(args[0])) throw new DOMException('Blocked by DevHarbour', 'SecurityError');
+			return Reflect.construct(target, args, newTarget);
+		}
+	});
+	// A socket must not lead back to the unguarded constructor.
+	Object.defineProperty(Native.prototype, 'constructor', { value: guarded, writable: true, configurable: true });
+	window.WebSocket = guarded;
+}`;
+
 /** Resolve a dashboard path such as `/apps/devharbour/settings`; refuse other origins. */
 export function dashboardUrl(path: unknown, origin: URL): URL {
 	const invalid =
@@ -239,9 +286,13 @@ function endpointOf(child: ChildProcess): Promise<string> {
 /**
  * Start the browser host with a private HOME and only the variables that Chromium needs, so
  * no dashboard password or token reaches it. As root, it runs as an unprivileged user; libuv
- * also drops the supplementary groups, including the Docker socket group.
+ * also drops the supplementary groups, including the Docker socket group. `hostRules` limits
+ * the hosts that Chromium resolves.
  */
-async function startHost(home: string): Promise<{ child: ChildProcess; endpoint: string }> {
+async function startHost(
+	home: string,
+	hostRules: string
+): Promise<{ child: ChildProcess; endpoint: string }> {
 	const root = process.getuid?.() === 0;
 	const browsers = process.env.PLAYWRIGHT_BROWSERS_PATH;
 	const child = spawn(process.execPath, [hostScript()], {
@@ -251,6 +302,7 @@ async function startHost(home: string): Promise<{ child: ChildProcess; endpoint:
 			HOME: home,
 			TMPDIR: home,
 			LANG: 'en_US.UTF-8',
+			DEVHARBOUR_BROWSER_HOST_RULES: hostRules,
 			...(browsers ? { PLAYWRIGHT_BROWSERS_PATH: browsers } : {})
 		},
 		stdio: ['pipe', 'pipe', 'pipe'],
@@ -273,17 +325,22 @@ async function startHost(home: string): Promise<{ child: ChildProcess; endpoint:
 	}
 }
 
-/** Block every request and WebSocket outside the allowed origins. */
+/**
+ * Block every request and WebSocket outside the allowed origins. Requests are checked on the
+ * network route. Sockets are checked in the page, so an allowed socket stays a native one.
+ */
 async function guardNetwork(context: BrowserContext, origin: URL): Promise<void> {
 	await context.route('**/*', (route) =>
 		browserMayLoad(route.request().url(), origin)
 			? route.continue()
 			: route.abort('blockedbyclient')
 	);
-	await context.routeWebSocket(/.*/, (socket) => {
-		if (browserMayLoad(socket.url(), origin)) socket.connectToServer();
-		else void socket.close({ code: 1008, reason: 'Blocked by DevHarbour' });
-	});
+	const policy = {
+		origin: origin.origin,
+		suffix: tailnetSuffix(origin),
+		loopback: ['127.0.0.1', 'localhost', '[::1]'].includes(origin.hostname)
+	};
+	await context.addInitScript(`(${SOCKET_GUARD})(${JSON.stringify(policy)})`);
 }
 
 /** Stop the browser and its host, revoke its dashboard session and remove its files. */
@@ -314,7 +371,7 @@ export async function openBrowserSession(options: BrowserSessionOptions): Promis
 	let session: BrowserSession | undefined;
 	try {
 		if (process.getuid?.() === 0) await chown(home, UNPRIVILEGED_ID, UNPRIVILEGED_ID);
-		const { child, endpoint } = await startHost(home);
+		const { child, endpoint } = await startHost(home, browserHostRules(origin));
 		session = {
 			origin,
 			startedAt: Date.now(),

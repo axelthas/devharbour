@@ -90,6 +90,26 @@ test('the browser loads only the dashboard and DevHarbour services next to it', 
 	assert.equal(browserMayLoad('https://example.com/', loopback), false);
 });
 
+test('the browser process resolves only the hosts of the allowed origins', () => {
+	const { browserHostRules } = brain.browser;
+	assert.equal(
+		browserHostRules(new URL('https://dash.example.ts.net')),
+		'MAP * ~NOTFOUND, EXCLUDE dash.example.ts.net, EXCLUDE *.example.ts.net'
+	);
+	assert.equal(
+		browserHostRules(new URL('http://127.0.0.1:3000')),
+		'MAP * ~NOTFOUND, EXCLUDE 127.0.0.1, EXCLUDE localhost, EXCLUDE *.localhost'
+	);
+	assert.equal(
+		browserHostRules(new URL('http://localhost:3000')),
+		'MAP * ~NOTFOUND, EXCLUDE localhost, EXCLUDE *.localhost'
+	);
+	assert.equal(
+		browserHostRules(new URL('https://dash.example.com')),
+		'MAP * ~NOTFOUND, EXCLUDE dash.example.com'
+	);
+});
+
 test('navigation accepts only dashboard paths', () => {
 	const { dashboardUrl } = brain.browser;
 	const origin = new URL('https://dash.example.ts.net');
