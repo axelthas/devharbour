@@ -415,3 +415,90 @@ test('adds a Docker container to the dock with a Terminal app and removes it aga
 			});
 	}
 });
+
+test('lists running artifacts in the dock and opens a runner on the Stage', async ({ page }) => {
+	await page.setViewportSize({ width: 1440, height: 900 });
+	const board = 'd'.repeat(64);
+	const list = 'e'.repeat(64);
+	const v1 = '1'.repeat(40);
+	const v2 = '2'.repeat(40);
+	let artifacts = [
+		{
+			id: board,
+			name: 'Flight Board',
+			runners: [
+				{ kind: 'version', ref: v2, label: 'v2', tag: 'v2', viewed: true },
+				{ kind: 'version', ref: v1, label: 'v1', tag: 'v1', viewed: false },
+				{ kind: 'branch', ref: 'map', label: 'map', viewed: false }
+			]
+		},
+		{
+			id: list,
+			name: 'Flight List',
+			runners: [{ kind: 'version', ref: v2, label: 'v3', tag: 'v3', viewed: true }]
+		}
+	];
+	await page.route('**/api/artifacts/running', (route) => route.fulfill({ json: artifacts }));
+	await page.route(/\/api\/artifacts\/[a-f0-9]{64}\/frame/, (route) =>
+		route.fulfill({ contentType: 'text/html', body: '<h1>Runner fixture</h1>' })
+	);
+	await setup(page);
+	const dock = page.locator('#devharbour-app-dock');
+	const groups = dock.locator('[data-dock-groups]');
+	const banner = page.getByRole('banner', { name: 'App header' });
+
+	// The section is above the devcontainers. An artifact with one runner is one row.
+	const title = groups.getByText('Running artifacts', { exact: true });
+	await expect(title).toBeVisible({ timeout: 12000 });
+	const titleBox = await title.boundingBox();
+	const devcontainers = await groups.getByText('Devcontainers', { exact: true }).boundingBox();
+	expect(titleBox!.y).toBeLessThan(devcontainers!.y);
+	await expect(dock.getByRole('link', { name: 'Flight List: v3' })).toBeVisible();
+
+	// An artifact with more runners is a group. A runner opens on the Stage.
+	const group = dock.getByRole('button', { name: 'Runners of Flight Board' });
+	await expect(group).toHaveAttribute('aria-expanded', 'false');
+	await group.click();
+	await dock.getByRole('link', { name: 'Flight Board: v1' }).click();
+	await expect(page).toHaveURL(
+		new RegExp(`/apps/devharbour/artifacts/run/${board}/version/${v1}$`)
+	);
+	await expect(banner.getByRole('heading', { name: 'Flight Board' })).toBeVisible();
+	const frames = page.locator('iframe[data-stage-frame]');
+	await expect(frames).toHaveCount(1);
+	await expect(frames.first()).toBeVisible();
+	await expect(frames.first()).toHaveAttribute('src', new RegExp(`/frame\\?commit=${v1}$`));
+	// Another running version is selected in Artifacts with a form, not with a link.
+	await expect(
+		banner.getByRole('button', { name: 'Open Flight Board v1 in Artifacts' })
+	).toBeVisible();
+
+	// The header switches between the runners of the artifact. The first frame stays loaded.
+	await banner
+		.getByRole('navigation', { name: 'Running versions and branches' })
+		.getByRole('link', { name: 'map' })
+		.click();
+	await expect(frames).toHaveCount(2);
+	await expect(frames.first()).toBeHidden();
+	await expect(frames.nth(1)).toHaveAttribute('src', /\/frame\?draft=1&branch=map$/);
+	await expect(dock.getByRole('link', { name: 'Flight Board: map' })).toHaveAttribute(
+		'aria-current',
+		'page'
+	);
+	await expect(
+		banner.getByRole('link', { name: 'Open Flight Board map in Artifacts' })
+	).toHaveAttribute('href', `/apps/devharbour/artifacts?app=${board}&working=1&branch=map`);
+	const newTab = banner.getByRole('link', { name: 'Open in new tab' });
+	await expect(newTab).toHaveAttribute('target', '_blank');
+	await expect(newTab).toHaveAttribute('href', /\/frame\?draft=1&branch=map$/);
+	await expect(
+		dock.getByRole('link', { name: 'Open Flight Board map in new tab' })
+	).toHaveAttribute('href', /\/frame\?draft=1&branch=map$/);
+	await dock.screenshot({ path: 'test-results/dock-running-artifacts.png' });
+
+	// Without a runner, the section is absent and the Stage reports the state.
+	artifacts = [];
+	await expect(title).toHaveCount(0, { timeout: 12000 });
+	await expect(frames).toHaveCount(0);
+	await expect(page.getByText('This version or branch is not running.')).toBeVisible();
+});

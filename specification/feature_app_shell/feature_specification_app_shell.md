@@ -33,6 +33,25 @@ are simulated. The requirements below govern production behavior.
   containers** section, each with a title. The apps inside an open container
   group use a smaller font, smaller icons and less vertical space than the group
   header.
+- The scrolling area must start with a **Running artifacts** section when a web
+  app has a runner. The section is absent when no runner exists. It lists one
+  entry for each web app with a runner, by name. A runner is a running version
+  or a running branch. A web app with one runner is one row that shows the
+  version tag or the branch name. A web app with more runners is a group that
+  opens to one row for each runner: versions from the newest tag down, then
+  branches by name. Pages have no runner and are not listed.
+- Selecting a runner row must open the runner on the **Stage**: the whole main
+  area, at the bookmarkable route
+  `/apps/devharbour/artifacts/run/<id>/<version|branch>/<commit or branch>`.
+  Keep the frame of each opened runner loaded while its runner runs, to a cap of
+  six frames per browser tab. When the route names a runner that does not run,
+  show a recovery state with a link to Artifacts.
+- Each runner row and the Stage header must provide **Open in Artifacts**, which
+  opens the existing Artifacts view of that version or branch with Brimi and the
+  Inspector, and **Open in new tab**. Ctrl/Cmd-click and middle-click on a runner
+  row also open a new tab. The Stage header must also list the running versions
+  and branches of the artifact, and provide Reload and a control that stops the
+  version runner or pauses the branch runner.
 - Explicit new-tab actions take precedence. A saved **Open directly in a new
   tab** preference also takes precedence over the default **Prefer DevHarbour**.
   Provide a visible **Open in new tab** action and support Ctrl/Cmd-click and

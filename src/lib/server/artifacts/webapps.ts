@@ -1855,19 +1855,32 @@ export async function openWebApp(id: string, draft: boolean | string = false, co
 /** Return serializable row data without Docker IDs, credentials or build paths. */
 export async function listWebApps() {
 	monitorDrafts();
+	const rows = [];
+	for (const app of await installedWebApps())
+		rows.push({ ...appSummary(app), publishedTag: await webAppPublishedTag(app) });
+	return rows.sort((a, b) => b.created - a.created || a.name.localeCompare(b.name));
+}
+
+/** Return the row data without the published tag, which can need Git. For frequent reads. */
+export async function listWebAppSummaries() {
+	return (await installedWebApps()).map(appSummary);
+}
+
+/** Read every installed web app from its directory. */
+async function installedWebApps() {
 	const files = await readdir(root, { withFileTypes: true }).catch(
 		(cause: NodeJS.ErrnoException) => {
 			if (cause.code === 'ENOENT') return [];
 			throw cause;
 		}
 	);
-	const rows = [];
+	const apps: WebApp[] = [];
 	for (const entry of files) {
 		if (!entry.isDirectory() || !ID.test(entry.name)) continue;
 		const app = await findWebApp(entry.name);
-		if (app) rows.push({ ...appSummary(app), publishedTag: await webAppPublishedTag(app) });
+		if (app) apps.push(app);
 	}
-	return rows.sort((a, b) => b.created - a.created || a.name.localeCompare(b.name));
+	return apps;
 }
 
 /** Keep source and manifest review information, but never runtime internals. */
