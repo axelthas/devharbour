@@ -11,8 +11,6 @@ import { join, sep } from 'node:path';
 
 /** Parent of every scratch folder. It lives in the persistent AI volume. */
 export const AGENT_ROOT = process.env.DASHBOARD_AGENT_ROOT ?? '/dashboard-ai/agent';
-/** The context file that every prompt carries. The chat hides it from the transcript. */
-export const AGENT_CONTEXT_NAME = 'devharbour-works-in.txt';
 /** At most this many containers in Works in. */
 export const MAX_WORKS_IN = 16;
 const CONTAINER_NAME = /^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,127}$/;
@@ -187,7 +185,6 @@ export function contextText(worksIn: string[], tools: AgentTools = TOOL_DEFAULTS
 	const on = (access: ToolAccess) =>
 		access === 'off' ? 'off' : access === 'ask' ? 'on, asks the operator first' : 'on';
 	return [
-		'DevHarbour session context. The operator did not type this text.',
 		'This session runs in an empty scratch folder. The local shell and local file edits are off.',
 		`DevHarbour MCP (containers): ${on(tools.devharbour)}. OpenWork Gateway MCP (${OPENWORK_MCP}): ${on(tools.openwork)}. Web search and fetch: ${on(tools.web)}.`,
 		where,
@@ -198,12 +195,46 @@ export function contextText(worksIn: string[], tools: AgentTools = TOOL_DEFAULTS
 	].join('\n');
 }
 
-/** The context as an inline prompt attachment. */
-export function contextFile(worksIn: string[], tools: AgentTools = TOOL_DEFAULTS) {
+const CONTEXT_START = '\n\n<devharbour-turn-context>\n';
+const CONTEXT_END = '\n</devharbour-turn-context>';
+
+/** Send the latest context in the same text turn. OpenCode labels even inline files as attachments. */
+export function agentPrompt(id: string, text: string, context: string) {
 	return {
-		uri: `data:text/plain;base64,${Buffer.from(contextText(worksIn, tools)).toString('base64')}`,
-		name: AGENT_CONTEXT_NAME
+		id,
+		text: `${text}${CONTEXT_START}Current DevHarbour instructions, added by the dashboard. Use this text; there is no context file to open. This context replaces earlier DevHarbour context.\n${context}${CONTEXT_END}`,
+		metadata: { devharbourContextOffset: text.length }
 	};
+}
+
+type PromptRecord = Record<string, unknown>;
+
+/** OpenCode preserves metadata in both inbox payloads and delivered user messages. */
+function operatorText(value: PromptRecord): PromptRecord {
+	const { text, metadata } = value;
+	const offset = (metadata as PromptRecord | undefined)?.devharbourContextOffset;
+	if (
+		typeof text !== 'string' ||
+		typeof offset !== 'number' ||
+		!Number.isSafeInteger(offset) ||
+		offset < 0 ||
+		!text.startsWith(CONTEXT_START, offset) ||
+		!text.endsWith(CONTEXT_END)
+	)
+		return value;
+	const cleanMetadata = { ...(metadata as PromptRecord) };
+	delete cleanMetadata.devharbourContextOffset;
+	return { ...value, text: text.slice(0, offset), metadata: cleanMetadata };
+}
+
+/** Project a user message or inbox item for the dashboard; leave older turns unchanged. */
+export function publicAgentTurn(value: unknown): unknown {
+	if (!value || typeof value !== 'object') return value;
+	const item = value as PromptRecord;
+	if (item.type !== 'user') return item;
+	if (item.payload && typeof item.payload === 'object')
+		return { ...item, payload: operatorText(item.payload as PromptRecord) };
+	return operatorText(item);
 }
 
 /** Largest artifact file the chat reads, in bytes. */

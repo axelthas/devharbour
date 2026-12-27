@@ -237,8 +237,10 @@ without choosing a container, or select one or more eligible running
 containers. A container without a DevHarbour grant offers Grant, which
 opens the same grant review as Brain. Brain and the Agent share one grant per
 container. Works in is stored in the session metadata and can change at any
-time. Each prompt carries it to the model as an inline context file, which the
-transcript does not show. Works in tells the agent where to work; the grant is
+time. Each Brimi prompt carries the current context as text, not as a file.
+The dashboard transcript shows only the operator's message. Artifact editor
+prompts use the same text delivery for instructions scoped to the current turn.
+Works in tells the agent where to work; the grant is
 the boundary. With no container, the session is a plain conversation.
 
 ### Permissions

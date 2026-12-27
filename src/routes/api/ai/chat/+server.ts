@@ -19,13 +19,14 @@ import { pageLibrary } from '$lib/server/artifacts/pages';
 import { artifactEditable } from '$lib/server/artifacts/ownership';
 import {
 	AGENT_ROOT,
-	AGENT_CONTEXT_NAME,
+	agentPrompt,
 	agentMetadata,
 	agentRules,
 	allowedOf,
 	toolsOf,
 	validTools,
-	contextFile,
+	contextText,
+	publicAgentTurn,
 	createScratch,
 	isAgentSession,
 	listArtifacts,
@@ -330,11 +331,7 @@ function editorContext(editor: ArtifactEditor, turn: string) {
 		editor.kind === 'page'
 			? 'Read the Page with read_page. Use stage_page to stage the complete self-contained replacement HTML. No network dependencies.'
 			: 'Use execute to edit and check the assigned working copy in /app. Use output with that call’s execution_id to check results.';
-	const text = `Edit only the assigned DevHarbour artifact with devharbour_artifact_work. Use turn ${turn} on each call. ${action} Do not commit, tag or publish. First call report with your overall goal for the requested change. Leave the result for review.`;
-	return {
-		name: AGENT_CONTEXT_NAME,
-		uri: `data:text/plain;base64,${Buffer.from(text).toString('base64')}`
-	};
+	return `Edit only the assigned DevHarbour artifact with devharbour_artifact_work. Use turn ${turn} on each call. ${action} Do not commit, tag or publish. First call report with your overall goal for the requested change. Leave the result for review.`;
 }
 
 /** Stream only events of the selected session, discarding other sessions' data. */
@@ -364,7 +361,12 @@ function filterEvents(
 						continue;
 					}
 					try {
-						const event = JSON.parse(data) as { type?: string; data?: { sessionID?: string } };
+						const event = JSON.parse(data) as {
+							type?: string;
+							data?: { sessionID?: string; item?: unknown };
+						};
+						if (event.type === 'session.inbox.enqueued' && event.data)
+							event.data.item = publicAgentTurn(event.data.item);
 						if (event.type === 'server.connected' || event.data?.sessionID === session)
 							controller.enqueue(encoder.encode(`data: ${JSON.stringify(event)}\n\n`));
 					} catch {
@@ -422,7 +424,7 @@ export const GET: RequestHandler = async ({ url, request }) => {
 		]);
 		return json(
 			{
-				messages: messages.data,
+				messages: Array.isArray(messages.data) ? messages.data.map(publicAgentTurn) : messages.data,
 				cursor: messages.cursor,
 				permissions: permission.data,
 				info: {
@@ -437,7 +439,7 @@ export const GET: RequestHandler = async ({ url, request }) => {
 					time: info.time
 				},
 				busy: Boolean((active.data as ObjectValue | undefined)?.[info.id]),
-				inbox: inbox.data
+				inbox: Array.isArray(inbox.data) ? inbox.data.map(publicAgentTurn) : inbox.data
 			},
 			NO_STORE
 		);
@@ -534,7 +536,7 @@ export const POST: RequestHandler = async ({ request }) => {
 		if (typeof body.text !== 'string' || !body.text.trim() || body.text.length > MAX_INPUT - 2000)
 			error(400, 'Enter a message.');
 		const messageId = id(body.id, MESSAGE_ID);
-		let attachment = contextFile(worksInOf(info), toolsOf(info));
+		let context = contextText(worksInOf(info), toolsOf(info));
 		if (editor) {
 			await verifyEditor(editor);
 			const grant =
@@ -556,18 +558,10 @@ export const POST: RequestHandler = async ({ request }) => {
 							)
 						).target_id
 					: undefined;
-			attachment = editorContext(editor, issueArtifactTurn(info.id, editor, grant));
+			context = editorContext(editor, issueArtifactTurn(info.id, editor, grant));
 		}
-		return json(
-			await read(
-				`${base}/prompt`,
-				send({
-					id: messageId,
-					text: body.text,
-					files: [attachment]
-				})
-			)
-		);
+		const result = await read(`${base}/prompt`, send(agentPrompt(messageId, body.text, context)));
+		return json({ ...result, data: publicAgentTurn(result.data) });
 	}
 	if (body.action === 'interrupt') {
 		if (editor)
