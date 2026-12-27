@@ -1,11 +1,15 @@
 <script lang="ts">
 	import { resolve } from '$app/paths';
 	import { deserialize, enhance } from '$app/forms';
-	import { invalidateAll } from '$app/navigation';
+	import { goto, invalidateAll } from '$app/navigation';
 	import { captureElement, fileToPreview } from '$lib/previewImage';
 	import { page } from '$app/state';
 	import { fade, fly } from 'svelte/transition';
 	import BrainAccessDialog from '$lib/components/BrainAccessDialog.svelte';
+	import ArtifactAgent from '$lib/components/artifacts/ArtifactAgent.svelte';
+	import ReleaseLane from '$lib/components/artifacts/ReleaseLane.svelte';
+	import PublishedSummary from '$lib/components/artifacts/PublishedSummary.svelte';
+	import { publishedRelease } from '$lib/artifactRelease';
 	import ArtifactThumb from '$lib/components/artifacts/ArtifactThumb.svelte';
 	import Marketplace from '$lib/components/artifacts/Marketplace.svelte';
 	import MarketplaceProjectFields from '$lib/components/artifacts/MarketplaceProjectFields.svelte';
@@ -17,6 +21,8 @@
 		Cable,
 		FileCode2,
 		GitBranch,
+		GitFork,
+		Lock,
 		Info,
 		ImagePlus,
 		Camera,
@@ -46,6 +52,12 @@
 	const access = useBrainAccess();
 	let grantOpen = $state(false);
 	let panelOpen = $state(false);
+	let activityChoice = $state<{ id: string; open: boolean }>();
+	let brimiBusy = $state<Record<string, boolean>>({});
+	const editingId = $derived(data.app?.id ?? data.detail?.id);
+	const activityOpen = $derived(
+		activityChoice?.id === editingId ? activityChoice?.open !== false : Boolean(editingId)
+	);
 	let networksOpen = $state(false);
 	let selectedVariants = $state<Record<string, string>>({});
 	let drawerId = $state<string | null>(null);
@@ -74,7 +86,11 @@
 			throw new Error(text ?? 'Could not save the card image.');
 		}
 		previewRevision++;
-		await invalidateAll();
+		// A web app card image is a working-copy change. Show it where it is reviewed and committed.
+		if (kind === 'webapp' && data.app?.id === id && page.url.searchParams.get('working') !== '1')
+			// eslint-disable-next-line svelte/no-navigation-without-resolve -- library comes from resolve()
+			await goto(`${library}?app=${id}&working=1`);
+		else await invalidateAll();
 	}
 
 	/** Run one card image action and report its result next to the control. */
@@ -102,7 +118,14 @@
 		await navigator.clipboard.writeText(text).catch(() => {});
 		imageMessage = 'Image request copied. Paste it to Brimi in the Agent.';
 	}
-	let filter = $state<'all' | 'webapp' | 'page'>('all');
+	/** A live grant is access, not necessarily a running command. */
+	function artifactGrant(id: string) {
+		return access?.status?.grants.find((grant) => grant.artifactId === id);
+	}
+	let filter = $state<'all' | 'webapp' | 'page' | 'progress'>('all');
+	let forkDialog = $state<HTMLDialogElement>();
+	let discardDialog = $state<HTMLDialogElement>();
+	let discard = $state<{ id: string; kind: 'page' | 'webapp'; revision: string }>();
 	let query = $state('');
 	let createMode = $state<'template' | 'git'>('template');
 	let createDialog = $state<HTMLDialogElement>();
@@ -131,7 +154,9 @@
 		deleteTarget = target;
 		deleteDialog?.showModal();
 	}
-	const draft = $derived(page.url.searchParams.get('draft') === '1');
+	const draft = $derived(
+		page.url.searchParams.get('working') === '1' || page.url.searchParams.get('draft') === '1'
+	);
 	const library = resolve('/apps/devharbour/artifacts');
 
 	type Status = 'running' | 'draft' | 'stopped';
@@ -156,7 +181,7 @@
 
 	const STATUS: Record<Status, { text: string; dot: string }> = {
 		running: { text: 'Running', dot: 'bg-[#a3be8c]' },
-		draft: { text: 'Draft open', dot: 'bg-[#ebcb8b]' },
+		draft: { text: 'Working copy open', dot: 'bg-[#ebcb8b]' },
 		stopped: { text: 'Stopped', dot: 'bg-[#4c566a]/40 dark:bg-[#d8dee9]/40' }
 	};
 
@@ -164,7 +189,10 @@
 	const counts = $derived<Record<string, number>>({
 		all: data.apps.length + data.pages.length,
 		webapp: data.apps.length,
-		page: data.pages.length
+		page: data.pages.length,
+		progress:
+			data.pages.filter((item) => item.workingUpdated).length +
+			data.apps.filter((item) => artifactGrant(item.id) || item.draft?.reviewNeeded).length
 	});
 	const cards = $derived.by((): Card[] => {
 		const needle = query.trim().toLowerCase();
@@ -220,12 +248,24 @@
 			return { ...variants[0], family: `page:${family}`, variants };
 		});
 		return [...grouped, ...groupedPages]
-			.filter((card) => filter === 'all' || card.kind === filter)
+			.filter(
+				(card) =>
+					filter === 'all' ||
+					card.kind === filter ||
+					(filter === 'progress' && (card.variants ?? [card]).some(inProgress))
+			)
 			.filter((card) =>
 				(card.variants ?? [card]).some((variant) => variant.search.toLowerCase().includes(needle))
 			)
 			.sort((a, b) => b.date.localeCompare(a.date));
 	});
+
+	function inProgress(card: Card) {
+		return Boolean(
+			card.page?.workingUpdated ||
+			(card.app && (artifactGrant(card.id) || card.app.draft?.reviewNeeded))
+		);
+	}
 
 	/** Describe a variant by its recorded project and runtime state. */
 	function variantLabel(card: Card) {
@@ -233,12 +273,16 @@
 			card.app?.marketplace ?? card.app?.origin ?? card.page?.marketplace ?? card.page?.origin;
 		const owner = link?.path.split('/').slice(-2, -1)[0];
 		const name = link?.forkOf ? link.path.split('/').at(-1) : 'Original';
-		return `${name ?? card.name}${owner ? ` · ${owner}` : ''} · ${card.status ? STATUS[card.status].text : 'Page'}`;
+		const tag = card.app?.installedRelease?.tag ?? card.page?.installedRelease?.tag;
+		return `${name ?? card.name}${tag ? ` ${tag}` : ''}${owner ? ` · ${owner}` : ''} · ${card.status ? STATUS[card.status].text : 'Page'}`;
 	}
 	type BackupCard = Pick<Card, 'id' | 'name' | 'kind' | 'app' | 'page'>;
 	let backupId = $state<string>();
 	let backupDialog = $state<HTMLDialogElement>();
 	const backupCard = $derived.by(() => {
+		const detail = data.detail;
+		if (detail && detail.id === backupId)
+			return { id: detail.id, kind: 'page' as const, name: detail.name, page: detail };
 		const app = data.app;
 		if (app && app.id === backupId)
 			return { id: app.id, kind: 'webapp' as const, name: app.name, app } satisfies BackupCard;
@@ -255,12 +299,47 @@
 		return card.app?.sourceLink ?? card.page?.sourceLink;
 	}
 
+	/** Return the origin of an editable install that has no source link yet. */
+	function ownedOrigin(card: BackupCard) {
+		if (sourceLink(card) || !data.editable) return undefined;
+		const open = card.kind === 'page' ? data.detail?.id : data.app?.id;
+		return open === card.id ? (card.app?.origin ?? card.page?.origin) : undefined;
+	}
+
 	function sourceState(card: BackupCard) {
 		const link = sourceLink(card);
+		if (!link && (card.app?.installedRelease || card.page?.installedRelease)) return 'Installed';
+		if (ownedOrigin(card)) return 'Not connected';
 		if (!link && (card.app?.origin || card.page?.origin || card.app?.source)) return 'Installed';
 		const commit = card.app?.draft?.saved ?? card.app?.commit ?? card.page?.commit;
 		if (!link?.pushed) return 'Local only';
 		return commit === link.pushed ? 'Synced' : 'Unpushed changes';
+	}
+
+	function askDiscard(id: string, kind: 'page' | 'webapp', revision: string) {
+		discard = { id, kind, revision };
+		discardDialog?.showModal();
+	}
+
+	/** Display the recorded saved and published tags independently. */
+	function release(card: BackupCard) {
+		const versions = Object.entries(sourceLink(card)?.versions ?? {}).sort(
+			([a], [b]) => Number(b.slice(1)) - Number(a.slice(1))
+		);
+		return {
+			saved: versions[0]?.[0],
+			latest: versions[0]?.[1],
+			published: versions.find(([, value]) => value.published)?.[0]
+		};
+	}
+
+	/** Follow Brimi to the working preview when the turn finishes. */
+	async function reviewBrimi(id: string, kind: 'page' | 'webapp') {
+		if (editingId !== id) return;
+		const search = new URLSearchParams({ [kind === 'page' ? 'page' : 'app']: id, working: '1' });
+		if (page.url.search === `?${search}`) await invalidateAll();
+		// eslint-disable-next-line svelte/no-navigation-without-resolve -- query parameters append to a resolved route
+		else await goto(`${library}?${search}`);
 	}
 
 	const drawer = $derived.by(() =>
@@ -309,6 +388,89 @@
 	}
 </script>
 
+<!-- eslint-disable svelte/no-navigation-without-resolve -- query links append search parameters to resolved paths -->
+
+{#snippet connectSource(card: BackupCard)}
+	{@const origin = ownedOrigin(card)}
+	{#if origin}
+		<form
+			method="POST"
+			action={`?/backupSource&${new URLSearchParams({ [card.kind === 'page' ? 'page' : 'app']: card.id, ...(page.url.searchParams.get('working') === '1' ? { working: '1' } : {}) })}`}
+			use:enhance={submit}
+		>
+			<input type="hidden" name="id" value={card.id} /><input
+				type="hidden"
+				name="kind"
+				value={card.kind}
+			/><input type="hidden" name="slug" value={origin.path.split('/').at(-1)} />
+			<button
+				class={primary}
+				disabled={pending}
+				title={`Save versions of this artifact in ${origin.path}`}
+				><GitBranch size={14} /> Connect to GitLab</button
+			>
+		</form>
+	{/if}
+{/snippet}
+
+{#snippet nextRelease(card: BackupCard, locked: boolean)}
+	{@const status = release(card)}
+	{@const commit = card.app?.draft?.saved ?? card.app?.commit ?? card.page?.commit}
+	{@const linked = sourceLink(card)}
+	{@const installed = card.app?.installedRelease ?? card.page?.installedRelease}
+	{@const origin = card.app?.origin ?? card.page?.origin}
+	{@const savedCurrent =
+		status.latest && (status.latest.workingCommit ?? status.latest.commit) === commit}
+	{@const versioned =
+		savedCurrent ||
+		(linked?.projectId === origin?.projectId && installed?.commit === commit && Boolean(installed))}
+	{@const tag =
+		savedCurrent && status.latest && !status.latest.published ? status.saved : undefined}
+	{#if !locked && ownedOrigin(card)}{@render connectSource(
+			card
+		)}{:else if !locked && sourceLink(card) && (tag || !versioned)}
+		<form
+			method="POST"
+			action={`?/artifactVersion&${new URLSearchParams({ [card.kind === 'page' ? 'page' : 'app']: card.id, ...(card.kind === 'webapp' ? { working: '1' } : {}) })}`}
+			use:enhance={submit}
+		>
+			<input type="hidden" name="id" value={card.id} /><input
+				type="hidden"
+				name="kind"
+				value={card.kind}
+			/>
+			{#if tag}<input type="hidden" name="tag" value={tag} />{/if}
+			<button class={primary} disabled={pending}
+				>{#if tag}<Store size={14} /> Publish {tag}{:else}<Plus size={14} /> Save version{/if}</button
+			>
+		</form>
+	{/if}
+{/snippet}
+
+{#snippet stopRunners(id: string, back: 'app' | 'working' | 'library', button = btn)}
+	<form method="POST" action={`?/stop&app=${id}`} use:enhance={submit}>
+		<input type="hidden" name="id" value={id} /><input type="hidden" name="return" value={back} />
+		<button
+			class={button}
+			disabled={pending}
+			title="Stop the published app and the working copy. Working-copy files stay."
+			><Square size={14} /> Stop</button
+		>
+	</form>
+{/snippet}
+
+{#snippet readOnly()}
+	<span class="inline-flex shrink-0 items-center gap-1 text-xs"><Lock size={13} /> Read only</span>
+	{#if data.forkCandidate}<button
+			class={primary}
+			type="button"
+			onclick={() => forkDialog?.showModal()}><GitFork size={14} /> Fork to edit</button
+		>
+	{:else}<a class={btn} href={`${resolve('/apps/devharbour/artifacts')}?view=marketplace`}
+			>Find source in Marketplace</a
+		>{/if}
+{/snippet}
+
 {#snippet status(value: Status)}
 	<span class="inline-flex shrink-0 items-center gap-1.5 text-xs opacity-80"
 		><span class="size-2 rounded-full {STATUS[value].dot}"></span>{STATUS[value].text}</span
@@ -321,7 +483,6 @@
 	>
 {/snippet}
 
-<!-- eslint-disable svelte/no-navigation-without-resolve -- query links append search parameters to resolved paths -->
 {#if form?.message}
 	<p role="alert" class="border-b border-[#bf616a]/35 bg-[#bf616a]/10 px-4 py-2 text-sm">
 		{form.message}
@@ -335,6 +496,8 @@
 {/if}
 {#if data.app}
 	{@const app = data.app}
+	{@const appEditable = data.editable}
+	{@const appRelease = release({ id: app.id, name: app.name, kind: 'webapp', app })}
 	{@const publishable = Boolean(app.draft?.saved && app.draft.saved !== app.commit)}
 	<section class="flex h-full min-h-0 flex-col" aria-label="Web app">
 		<header
@@ -343,6 +506,7 @@
 			{@render back()}
 			<Globe size={16} class="shrink-0 opacity-60" />
 			<h2 class="min-w-0 truncate text-sm font-semibold">{app.name}</h2>
+			{#if !appEditable}{@render readOnly()}{/if}
 			{@render status(app.started ? 'running' : app.draft?.active ? 'draft' : 'stopped')}
 			<nav class="{segments} ml-2" aria-label="Version">
 				<a
@@ -350,17 +514,19 @@
 					aria-current={!draft ? 'page' : undefined}
 					href={`${library}?app=${app.id}`}>Published</a
 				>
-				<a
-					class={segment}
-					aria-current={draft ? 'page' : undefined}
-					href={`${library}?app=${app.id}&draft=1`}>Draft</a
-				>
+				{#if appEditable}
+					<a
+						class={segment}
+						aria-current={draft ? 'page' : undefined}
+						href={`${library}?app=${app.id}&working=1`}>Working copy</a
+					>
+				{/if}
 			</nav>
 			<div class="flex-1"></div>
 			{#if draft}
 				{#if app.draft?.active}
 					<span class="hidden truncate text-xs opacity-60 xl:inline"
-						>Draft · edit in <code>/app</code>{app.draft.saved
+						>Working copy · edit in <code>/app</code>{app.draft.saved
 							? ` · saved ${app.draft.saved.slice(0, 8)}`
 							: ''}</span
 					>
@@ -370,43 +536,53 @@
 						type="button"
 						class={iconBtn}
 						aria-label="Agent access"
-						title="Review Agent access to this draft"
+						title="Review access to the working copy"
 						onclick={() => (grantOpen = true)}><Bot size={16} /></button
 					>
 				{/if}
-				<form
-					method="POST"
-					action={`?/${app.draft?.active ? 'pause' : 'edit'}&app=${app.id}&draft=1`}
-					use:enhance={submit}
-				>
-					<input type="hidden" name="id" value={app.id} />
-					<button class={app.draft?.active ? btn : primary} disabled={pending}
-						>{app.draft?.active ? 'Pause draft' : 'Start draft'}</button
-					>
-				</form>
-				{#if app.draft?.active}
-					<form method="POST" action={`?/save&app=${app.id}&draft=1`} use:enhance={submit}>
+
+				{#if app.work?.files.length && appEditable}<button
+						type="button"
+						class={btn}
+						disabled={pending || brimiBusy[app.id] || Boolean(artifactGrant(app.id))}
+						onclick={() => app.work && askDiscard(app.id, 'webapp', app.work.tree)}>Discard</button
+					>{/if}
+				{@render nextRelease(
+					{ id: app.id, name: app.name, kind: 'webapp', app },
+					!appEditable ||
+						Boolean(brimiBusy[app.id]) ||
+						Boolean(app.draft && (!app.work || app.work.files.length))
+				)}
+				{#if app.work?.files.length && appEditable}
+					<form method="POST" action={`?/save&app=${app.id}&working=1`} use:enhance={submit}>
 						<input type="hidden" name="id" value={app.id} />
-						<button class={publishable ? btn : primary} disabled={pending}>Commit changes</button>
+						<input type="hidden" name="tree" value={app.work.tree} />
+						<button
+							class={publishable ? btn : primary}
+							disabled={pending ||
+								brimiBusy[app.id] ||
+								Boolean(artifactGrant(app.id)?.runningExecutions)}>Commit changes</button
+						>
 					</form>
 				{/if}
-				{#if publishable}
-					<form method="POST" action={`?/publish&app=${app.id}&draft=1`} use:enhance={submit}>
-						<input type="hidden" name="id" value={app.id} />
-						<button class={primary} disabled={pending}>Publish…</button>
-					</form>
-				{/if}
+				{#if (app.started || app.draft?.active) && !brimiBusy[app.id]}{@render stopRunners(
+						app.id,
+						'working'
+					)}{/if}
 			{:else}
-				<form
-					method="POST"
-					action={`?/${app.started ? 'stop' : 'start'}&app=${app.id}`}
-					use:enhance={submit}
-				>
-					<input type="hidden" name="id" value={app.id} />
-					<button class={app.started ? btn : primary} disabled={pending}
-						>{#if app.started}<Square size={14} /> Stop{:else}<Play size={14} /> Start{/if}</button
-					>
-				</form>
+				{#if !app.draft && !brimiBusy[app.id]}{@render connectSource({
+						id: app.id,
+						name: app.name,
+						kind: 'webapp',
+						app
+					})}{/if}
+				{#if app.started || app.draft?.active}{@render stopRunners(app.id, 'app')}{/if}
+				{#if !app.started}
+					<form method="POST" action={`?/start&app=${app.id}`} use:enhance={submit}>
+						<input type="hidden" name="id" value={app.id} />
+						<button class={primary} disabled={pending}><Play size={14} /> Start</button>
+					</form>
+				{/if}
 			{/if}
 			<span class="mx-1 h-5 w-px bg-[#d8dee9] dark:bg-[#434c5e]" aria-hidden="true"></span>
 			{#if app.manifest.needs.length}
@@ -428,16 +604,16 @@
 				onclick={() => askDelete({ id: app.id, kind: 'webapp', name: app.name })}
 				><Trash2 size={16} /></button
 			>
-			{#if !draft && app.started}<button
+			{#if data.editable && (draft ? app.draft?.active : app.started)}<button
 					type="button"
 					class={iconBtn}
 					aria-label="Capture card image"
-					title="Capture card image from this view"
+					title="Capture card image from this view. It becomes a working-copy change."
 					onclick={() =>
 						appFrame &&
 						imageAction(
 							async () => savePreview('webapp', app.id, await captureElement(appFrame!)),
-							'Card image saved from the running app.'
+							'Card image added to the working copy. Commit it to keep it.'
 						)}><Camera size={16} /></button
 				>{/if}
 			<button
@@ -451,6 +627,17 @@
 					panelOpen = false;
 				}}><Network size={16} /></button
 			>
+			{#if access}
+				<button
+					type="button"
+					class={iconBtn}
+					aria-label="Artifact agent"
+					title="Artifact agent"
+					aria-pressed={activityOpen}
+					onclick={() => (activityChoice = { id: app.id, open: !activityOpen })}
+					><Bot size={16} /></button
+				>
+			{/if}
 			<button
 				type="button"
 				class={iconBtn}
@@ -463,6 +650,70 @@
 				}}><GitBranch size={16} /></button
 			>
 		</header>
+		{#if draft}
+			<ReleaseLane
+				working={brimiBusy[app.id] || artifactGrant(app.id)?.runningExecutions
+					? 'editing'
+					: app.work
+						? app.work.files.length
+							? 'changed'
+							: 'clean'
+						: app.draft
+							? 'unknown'
+							: 'clean'}
+				versions={app.sourceLink?.versions}
+				editable={appEditable}
+				connected={Boolean(app.sourceLink)}
+				installed={app.installedRelease}
+				changes={brimiBusy[app.id] || artifactGrant(app.id)?.runningExecutions
+					? 'Agent editing'
+					: app.work
+						? `${app.work.files.length} changed files`
+						: app.draft
+							? 'Check working copy'
+							: 'No changes'}
+				commit={app.draft?.saved ?? app.commit}
+				{...appRelease}
+				onVersions={() => (panelOpen = true)}
+			/>
+		{:else}
+			<PublishedSummary
+				release={publishedRelease({
+					commit: app.commit,
+					versions: app.sourceLink?.versions,
+					installed: app.installedRelease,
+					listedTag: app.sourceLink ? undefined : app.publishedTag
+				})}
+				commit={app.commit}
+				onVersions={() => (panelOpen = true)}
+			/>
+		{/if}
+		{#if draft && app.draft?.active}
+			<div
+				class="flex items-center gap-2 border-b border-[#d8dee9] px-3 py-1.5 text-xs dark:border-[#434c5e]"
+			>
+				{#if app.work?.files.length}<details class="min-w-0 flex-1">
+						<summary
+							>{app.work.files.length} uncommitted {app.work.files.length === 1
+								? 'file'
+								: 'files'}</summary
+						>
+						<ul>
+							{#each app.work.files as file (file)}<li class="font-mono break-all">
+									{file}
+								</li>{/each}
+						</ul>
+					</details>{:else}<p class="flex-1">
+						{app.work
+							? 'Working copy matches the commit.'
+							: 'Changes not checked. Refresh when the agent is idle.'}
+					</p>{/if}
+				<button type="button" class={btn} onclick={() => void invalidateAll()}
+					>Refresh changes</button
+				>
+			</div>
+		{/if}
+
 		{#if imageMessage || page.url.searchParams.get('capture') === '1'}<p
 				class="border-b border-[#d8dee9] bg-[#88c0d0]/15 px-4 py-2 text-sm dark:border-[#434c5e]"
 				role="status"
@@ -476,39 +727,55 @@
 				grant={access.grantFor(app.draft.id)}
 				onClose={() => (grantOpen = false)}
 			/>{/if}
-		<div class="relative flex min-h-0 flex-1 flex-col">
-			{#if draft ? app.draft?.active : app.started}
-				<iframe
-					bind:this={appFrame}
-					class="min-h-0 w-full flex-1 border-0 bg-white"
-					title={draft ? `Draft: ${app.name}` : app.name}
-					src={`${resolve('/api/artifacts/[id]/frame', { id: app.id })}${draft ? '?draft=1' : ''}`}
-				></iframe>
-			{:else}
-				<div class="grid flex-1 place-content-center justify-items-center gap-3 p-8 text-center">
-					<span
-						class="grid size-12 place-items-center rounded-xl bg-[#e5e9f0] dark:bg-[#3b4252]"
-						aria-hidden="true"><Globe size={22} /></span
-					>
-					<p class="font-medium">{draft ? 'Draft paused' : 'Web app stopped'}</p>
-					<p class="max-w-sm text-sm opacity-70">
-						{draft
-							? 'Start a separate draft to edit the app. The published version does not change.'
-							: 'Start builds the selected revision offline and opens it on its own origin.'}
-					</p>
-					<form
-						method="POST"
-						action={draft ? `?/edit&app=${app.id}&draft=1` : `?/start&app=${app.id}`}
-						use:enhance={submit}
-					>
-						<input type="hidden" name="id" value={app.id} />
-						<button class={primary} disabled={pending}
-							><Play size={14} />
-							{pending ? 'Working…' : draft ? 'Start draft' : 'Start'}</button
-						>
-					</form>
-				</div>
+		<div class="relative flex min-h-0 flex-1 flex-row">
+			{#if activityOpen && (appEditable || artifactGrant(app.id))}
+				{#key app.id}<ArtifactAgent
+						id={app.id}
+						kind="webapp"
+						name={app.name}
+						editable={appEditable}
+						initialActivity={page.url.searchParams.get('activity') === '1'}
+						onClose={() => (activityChoice = { id: app.id, open: false })}
+						onSettled={() => void reviewBrimi(app.id, 'webapp')}
+						onBusy={(busy) => {
+							brimiBusy[app.id] = busy;
+						}}
+					/>{/key}
 			{/if}
+			<div class="relative flex min-h-0 min-w-0 flex-1 flex-col">
+				{#if draft ? app.draft?.active : app.started}
+					<iframe
+						bind:this={appFrame}
+						class="min-h-0 w-full flex-1 border-0 bg-white"
+						title={draft ? `Working copy: ${app.name}` : app.name}
+						src={`${resolve('/api/artifacts/[id]/frame', { id: app.id })}${draft ? '?draft=1' : ''}`}
+					></iframe>
+				{:else}
+					<div class="grid flex-1 place-content-center justify-items-center gap-3 p-8 text-center">
+						<span
+							class="grid size-12 place-items-center rounded-xl bg-[#e5e9f0] dark:bg-[#3b4252]"
+							aria-hidden="true"><Globe size={22} /></span
+						>
+						<p class="font-medium">{draft ? 'Working preview stopped' : 'Web app stopped'}</p>
+						<p class="max-w-sm text-sm opacity-70">
+							{draft
+								? 'Ask Brimi to make a change, or open the working preview. The selected release does not change.'
+								: 'Start builds the selected revision offline and opens it on its own origin.'}
+						</p>
+						<form
+							method="POST"
+							action={draft ? `?/edit&app=${app.id}&draft=1` : `?/start&app=${app.id}`}
+							use:enhance={submit}
+						>
+							<input type="hidden" name="id" value={app.id} />
+							<button class={primary} disabled={pending}
+								><Play size={14} />
+								{pending ? 'Working…' : draft ? 'Open working preview' : 'Start'}</button
+							>
+						</form>
+					</div>
+				{/if}
+			</div>
 			{#if networksOpen && 'networks' in data && data.networks}
 				<NetworksPanel
 					appId={app.id}
@@ -737,6 +1004,9 @@
 	</section>
 {:else if data.detail}
 	{@const detail = data.detail}
+	{@const pageEditable = data.editable}
+	{@const pageCard = { id: detail.id, name: detail.name, kind: 'page' as const, page: detail }}
+	{@const workingPage = page.url.searchParams.get('working') === '1' && detail.work}
 	<section class="flex h-full min-h-0 flex-col" aria-label="Page preview">
 		<header
 			class="flex h-12 shrink-0 items-center gap-2 border-b border-[#d8dee9] px-2 dark:border-[#434c5e]"
@@ -744,10 +1014,37 @@
 			{@render back()}
 			<FileCode2 size={16} class="shrink-0 opacity-60" />
 			<h2 class="min-w-0 flex-1 truncate text-sm font-semibold">{detail.name}</h2>
+			{#if !pageEditable}{@render readOnly()}{/if}
+			{@render nextRelease(
+				pageCard,
+				!pageEditable || Boolean(detail.workingUpdated || brimiBusy[detail.id])
+			)}
 			<span class="hidden text-xs whitespace-nowrap tabular-nums opacity-60 lg:inline"
 				>Created <Timestamp value={detail.created} /> · Updated <Timestamp
 					value={detail.updated}
 				/></span
+			>
+			{#if detail.workingUpdated}
+				<nav class={segments} aria-label="Page revision">
+					<a
+						class={segment}
+						aria-current={!workingPage ? 'page' : undefined}
+						href={`${library}${queryFor(detail.id)}`}>Committed</a
+					>
+					<a
+						class={segment}
+						aria-current={workingPage ? 'page' : undefined}
+						href={`${library}${queryFor(detail.id)}&working=1`}>Working copy</a
+					>
+				</nav>
+			{/if}
+			<button
+				type="button"
+				class={iconBtn}
+				aria-label="Artifact agent"
+				aria-pressed={activityOpen}
+				onclick={() => (activityChoice = { id: detail.id, open: !activityOpen })}
+				><Bot size={16} /></button
 			>
 			{#if detail.session}<a
 					class={btn}
@@ -809,6 +1106,21 @@
 				><Trash2 size={16} /></button
 			>
 		</header>
+		<ReleaseLane
+			working={brimiBusy[detail.id] ? 'editing' : detail.workingUpdated ? 'changed' : 'clean'}
+			versions={detail.sourceLink?.versions}
+			installed={detail.installedRelease}
+			editable={pageEditable}
+			connected={Boolean(detail.sourceLink)}
+			changes={brimiBusy[detail.id]
+				? 'Brimi editing'
+				: detail.workingUpdated
+					? '1 uncommitted file'
+					: 'No changes'}
+			commit={detail.commit}
+			{...release(pageCard)}
+			onVersions={() => (panelOpen = !panelOpen)}
+		/>
 		{#if imageMessage || page.url.searchParams.get('capture') === '1'}<p
 				class="border-b border-[#d8dee9] bg-[#88c0d0]/15 px-4 py-2 text-sm dark:border-[#434c5e]"
 				role="status"
@@ -816,14 +1128,69 @@
 				{imageMessage ||
 					'Press the camera button, then share this tab. DevHarbour saves the visible Page as the card image.'}
 			</p>{/if}
-		<iframe
-			bind:this={pageFrame}
-			class="min-h-0 w-full flex-1 border-0 bg-white"
-			title={detail.name}
-			sandbox="allow-scripts"
-			referrerpolicy="no-referrer"
-			srcdoc={withArtifactCsp(detail.html)}
-		></iframe>
+		{#if workingPage}
+			<div
+				class="flex flex-wrap items-center gap-2 border-b border-[#ebcb8b]/50 bg-[#ebcb8b]/15 px-4 py-2 text-sm"
+			>
+				<span class="min-w-0 flex-1 break-words"
+					>Uncommitted · <code>index.html</code> · {workingPage.message}</span
+				>
+				<button class={btn} type="button" onclick={() => void invalidateAll()}>Refresh</button>
+				<button
+					type="button"
+					class={btn}
+					disabled={pending || brimiBusy[detail.id]}
+					onclick={() => askDiscard(detail.id, 'page', workingPage.revision)}>Discard</button
+				>
+				<form
+					method="POST"
+					action={`?/commitPage&${new URLSearchParams({ page: detail.id, working: '1' })}`}
+					use:enhance={submit}
+				>
+					<input type="hidden" name="id" value={detail.id} />
+					<input type="hidden" name="revision" value={workingPage.revision} />
+					<button class={primary} disabled={pending || brimiBusy[detail.id]}>Commit changes</button>
+				</form>
+			</div>
+		{:else if detail.workingUpdated}
+			<p class="border-b border-[#ebcb8b]/50 bg-[#ebcb8b]/15 px-4 py-2 text-sm">
+				Uncommitted changes are available. Select Working copy to review them.
+			</p>
+		{/if}
+		<div class="relative flex min-h-0 flex-1">
+			{#if activityOpen && pageEditable}{#key detail.id}<ArtifactAgent
+						id={detail.id}
+						kind="page"
+						name={detail.name}
+						editable={pageEditable}
+						pageAgent={detail.workingAgent}
+						initialActivity={Boolean(detail.workingAgent && workingPage)}
+						onClose={() => (activityChoice = { id: detail.id, open: false })}
+						onSettled={() => void reviewBrimi(detail.id, 'page')}
+						onBusy={(busy) => {
+							brimiBusy[detail.id] = busy;
+						}}
+					/>{/key}{/if}
+			<iframe
+				bind:this={pageFrame}
+				class="min-h-0 min-w-0 flex-1 border-0 bg-white"
+				title={detail.name}
+				sandbox="allow-scripts"
+				referrerpolicy="no-referrer"
+				srcdoc={withArtifactCsp(workingPage ? workingPage.html : detail.html)}
+			></iframe>
+			{#if panelOpen}<aside
+					class="w-80 shrink-0 overflow-auto border-l border-[#d8dee9] dark:border-[#434c5e]"
+					aria-label="Versions and Marketplace"
+				>
+					<button
+						type="button"
+						class={`${iconBtn} m-2`}
+						aria-label="Close versions"
+						onclick={() => (panelOpen = false)}><X size={16} /></button
+					>{@render storage(pageCard)}{@render versionControls(pageCard)}
+				</aside>{/if}
+		</div>
 	</section>
 {:else}
 	<section class="relative flex h-full min-h-0 flex-col" aria-label="Artifacts library">
@@ -849,7 +1216,7 @@
 				role="group"
 				aria-label="Show"
 			>
-				{#each [['all', 'All'], ['webapp', 'Web apps'], ['page', 'Pages']] as [value, text] (value)}
+				{#each [['all', 'All'], ['webapp', 'Web apps'], ['page', 'Pages'], ['progress', 'In progress']] as [value, text] (value)}
 					<button
 						type="button"
 						class={segment}
@@ -888,6 +1255,18 @@
 			>
 				App secret saved. No running app was changed.
 			</p>{/if}
+		{#if view === 'library' && counts.progress}
+			<div
+				class="flex items-center gap-3 border-b border-[#ebcb8b]/50 bg-[#ebcb8b]/15 px-4 py-2 text-sm"
+			>
+				<Bot size={15} />{counts.progress}
+				{counts.progress === 1 ? 'artifact has' : 'artifacts have'} work to review.<button
+					type="button"
+					class={btn}
+					onclick={() => (filter = 'progress')}>Review work</button
+				>
+			</div>
+		{/if}
 		{#if view === 'marketplace'}
 			<Marketplace
 				listing={data.listing}
@@ -905,6 +1284,7 @@
 						{#each cards as card (card.family ?? card.kind + card.id)}
 							{@const variant =
 								card.variants?.find((item) => item.id === selectedVariants[card.family ?? '']) ??
+								(filter === 'progress' ? card.variants?.find(inProgress) : undefined) ??
 								card.variants?.[0] ??
 								card}
 							<li
@@ -957,6 +1337,32 @@
 								>
 									{variant.description ?? 'No description yet.'}
 								</p>
+								{#if variant.kind === 'webapp' && artifactGrant(variant.id)}
+									{@const grant = artifactGrant(variant.id)!}
+									<a
+										class="mx-3 mt-2 flex items-center gap-2 rounded-md bg-[#ebcb8b]/20 px-2 py-1.5 text-xs hover:bg-[#ebcb8b]/30"
+										href={`${library}?app=${variant.id}&working=1&activity=1`}
+									>
+										<Bot size={14} />{grant.runningExecutions
+											? `${grant.artifactAgentName ?? grant.artifactAgent ?? 'Agent'} running · ${grant.runningExecutions} command${grant.runningExecutions === 1 ? '' : 's'}`
+											: 'Agent access active · no command running'}
+									</a>
+								{/if}
+								{#if variant.app?.draft?.reviewNeeded && !artifactGrant(variant.id)}
+									<a
+										class="mx-3 mt-2 flex items-center gap-2 rounded-md bg-[#ebcb8b]/20 px-2 py-1.5 text-xs hover:bg-[#ebcb8b]/30"
+										href={`${library}?app=${variant.id}&working=1&activity=1`}
+										><Pencil size={14} /> Review working copy</a
+									>
+								{/if}
+								{#if variant.page?.workingUpdated}
+									<a
+										class="mx-3 mt-2 flex items-center gap-2 rounded-md bg-[#ebcb8b]/20 px-2 py-1.5 text-xs hover:bg-[#ebcb8b]/30"
+										href={`${variant.href}&working=1`}
+									>
+										<Pencil size={14} /> Review uncommitted Page changes
+									</a>
+								{/if}
 								{@render storage(variant)}
 								<div
 									class="mt-auto flex items-center gap-2 border-t border-[#d8dee9] px-2 py-2 dark:border-[#434c5e]"
@@ -972,6 +1378,10 @@
 											>Published {variant.app.publishedTag}</span
 										>{/if}
 									<span class="flex-1"></span>
+									{#if variant.kind === 'webapp' && (variant.live || variant.app?.draft?.active)}{@render stopRunners(
+											variant.id,
+											'library'
+										)}{/if}
 									{#if variant.kind === 'webapp' && !variant.live}
 										<form method="POST" action="?/start" use:enhance={submit}>
 											<input type="hidden" name="id" value={variant.id} /><button
@@ -1069,7 +1479,9 @@
 											const target = drawer;
 											void imageAction(
 												async () => savePreview(target.kind, target.id, await fileToPreview(file)),
-												'Card image saved.'
+												target.kind === 'webapp'
+													? 'Card image added to the working copy. Open it and commit the change.'
+													: 'Card image saved.'
 											);
 										}
 									}}
@@ -1145,7 +1557,7 @@
 				<div
 					class="flex shrink-0 items-center justify-end gap-2 border-t border-[#d8dee9] p-3 dark:border-[#434c5e]"
 				>
-					{#if drawer.kind === 'webapp' && drawer.live}<form
+					{#if drawer.kind === 'webapp' && (drawer.live || drawer.app?.draft?.active)}<form
 							method="POST"
 							action="?/stop"
 							use:enhance={submit}
@@ -1178,6 +1590,83 @@
 			</aside>
 		{/if}
 	</section>
+{/if}
+
+<dialog
+	bind:this={discardDialog}
+	class="absolute inset-0 m-auto w-full max-w-md rounded-xl bg-white p-4 text-[#2e3440] backdrop:bg-black/40 dark:bg-[#3b4252] dark:text-[#eceff4]"
+>
+	{@render dialogHeader('discard-working-title', 'Discard uncommitted changes?')}
+	{#if discard}
+		<form
+			method="POST"
+			action={`?/discardWorking&${new URLSearchParams({ [discard.kind === 'page' ? 'page' : 'app']: discard.id, working: '1' })}`}
+			use:enhance={closing(() => discardDialog)}
+			class="grid gap-3 pt-3"
+		>
+			<p class="text-sm">
+				The working copy returns to the latest commit. Saved versions and Marketplace do not change.
+			</p>
+			<input type="hidden" name="id" value={discard.id} /><input
+				type="hidden"
+				name="kind"
+				value={discard.kind}
+			/><input type="hidden" name="revision" value={discard.revision} />
+			{#if form?.message}<p role="alert" class="text-sm text-[#bf616a]">{form.message}</p>{/if}
+			<div class="flex gap-2">
+				<button class={btn} type="button" onclick={() => discardDialog?.close()}>Cancel</button
+				><button class={primary} disabled={pending}>Discard changes</button>
+			</div>
+		</form>
+	{/if}
+</dialog>
+
+{#if data.forkCandidate}
+	{@const candidate = data.forkCandidate}
+	<dialog
+		bind:this={forkDialog}
+		class="absolute inset-0 m-auto w-full max-w-md rounded-xl bg-white p-4 text-[#2e3440] backdrop:bg-black/40 dark:bg-[#3b4252] dark:text-[#eceff4]"
+	>
+		{@render dialogHeader('fork-to-edit-title', 'Fork to edit')}
+		<form
+			method="POST"
+			action={`?/marketplaceFork&${new URLSearchParams({ [candidate.kind === 'page' ? 'page' : 'app']: editingId ?? '' })}`}
+			use:enhance={closing(() => forkDialog)}
+			class="grid gap-3 pt-3"
+		>
+			<p class="text-sm">
+				Fork {candidate.name} at {candidate.tag}. The installed copy and its source do not change.
+			</p>
+			<input type="hidden" name="project" value={candidate.projectId} />
+			<input type="hidden" name="commit" value={candidate.commit} />
+			<label class={label}
+				>Name<input
+					class={input}
+					name="name"
+					value={`${candidate.name.slice(0, 73)} (fork)`}
+					required
+				/></label
+			>
+			<label class={label}
+				>Namespace<input
+					class={input}
+					name="namespace"
+					value={data.market.source?.publishTo ?? ''}
+					required
+				/></label
+			>
+			<label class={label}
+				>Project path<input
+					class={input}
+					name="slug"
+					value={`${candidate.path.split('/').at(-1)?.slice(0, 50)}-fork`}
+					required
+				/></label
+			>
+			{#if form?.message}<p role="alert" class="text-sm text-[#bf616a]">{form.message}</p>{/if}
+			<button class={primary} disabled={pending}><GitFork size={14} /> Create fork</button>
+		</form>
+	</dialog>
 {/if}
 
 {#snippet dialogHeader(id: string, title: string)}
@@ -1388,22 +1877,32 @@
 <!-- eslint-enable svelte/no-navigation-without-resolve -->
 
 {#snippet storage(card: BackupCard)}
+	{@const installed = card.app?.installedRelease ?? card.page?.installedRelease}
 	{@const state = sourceState(card)}
 	{@const link = sourceLink(card)}
 	<div class="flex min-w-0 items-center gap-2 px-3 py-2 text-xs">
 		<span
 			class="shrink-0 font-medium {state === 'Local only' || state === 'Unpushed changes'
 				? 'text-[#8b5b10] dark:text-[#ebcb8b]'
-				: 'opacity-80'}">{state}</span
+				: 'opacity-80'}"
+			>{state === 'Installed' && installed ? `Installed from ${installed.tag}` : state}</span
 		>
+		{#if ownedOrigin(card)}{@const origin = ownedOrigin(card)!}<a
+				class="min-w-0 flex-1 truncate underline opacity-80"
+				href={`https://${data.market.source?.host}/${origin.path}`}
+				target="_blank"
+				rel="noreferrer"
+				title={origin.path}>{origin.path}</a
+			>{/if}
 		{#if link}<a
 				class="min-w-0 flex-1 truncate underline opacity-80"
 				href={`https://${link.host}/${link.path}`}
 				target="_blank"
 				rel="noreferrer"
-				title={link.path}>{link.path}</a
+				title={link.branch ? `${link.path} · ${link.branch}` : link.path}
+				>{link.path}{link.branch ? ` · ${link.branch}` : ''}</a
 			>{/if}
-		{#if state !== 'Installed' && state !== 'Synced'}
+		{#if state !== 'Installed' && state !== 'Synced' && state !== 'Not connected'}
 			<button type="button" class="{btn} ml-auto shrink-0" onclick={() => askBackup(card)}
 				>{link ? 'Push to GitLab' : 'Back up'}</button
 			>
@@ -1470,22 +1969,28 @@
 </dialog>
 
 {#snippet versionControls(card: BackupCard)}
+	{@const installed = card.app?.installedRelease ?? card.page?.installedRelease}
 	{@const link = sourceLink(card)}
 	<section
 		class="space-y-2 border-b border-[#d8dee9] p-4 dark:border-[#434c5e]"
 		aria-label="GitLab versions"
 	>
 		<h4 class="text-xs font-semibold tracking-wide uppercase opacity-60">GitLab versions</h4>
+		{#if installed}<p class="text-xs opacity-80">
+				Installed from <code>{installed.tag}</code> in Marketplace.
+			</p>{/if}
 		{#if link}
 			{#if link.forkOf}
 				{@const upstream = card.app?.origin ?? card.page?.origin}
 				{#if upstream}<p class="text-xs break-all opacity-80">Fork of {upstream.path}</p>{/if}
-				<a
-					class={btn}
-					href={`https://${link.host}/${link.path}/-/merge_requests/new?${new URLSearchParams({ 'merge_request[source_branch]': link.branch ?? 'main', 'merge_request[target_project_id]': String(link.forkOf) })}`}
-					target="_blank"
-					rel="noreferrer">Request merge upstream</a
-				>
+				{#if data.canContribute}
+					<a
+						class={btn}
+						href={`https://${link.host}/${link.path}/-/merge_requests/new?${new URLSearchParams({ 'merge_request[source_branch]': link.branch ?? 'main', 'merge_request[target_project_id]': String(link.forkOf) })}`}
+						target="_blank"
+						rel="noreferrer">Request merge upstream</a
+					>
+				{/if}
 			{/if}
 			<p class="text-xs opacity-80">
 				Save version captures the latest committed revision and its card image. Only versions you
@@ -1493,7 +1998,7 @@
 			</p>
 			<form
 				method="POST"
-				action={`?/artifactVersion${card.app && data.app ? `&app=${card.id}` : ''}`}
+				action={`?/artifactVersion${card.app && data.app ? `&app=${card.id}${draft ? '&working=1' : ''}` : card.page && data.detail ? `&page=${card.id}${page.url.searchParams.get('working') === '1' ? '&working=1' : ''}` : ''}`}
 				use:enhance={submit}
 			>
 				<input type="hidden" name="id" value={card.id} /><input
@@ -1509,7 +2014,7 @@
 					{#if version.published}<span>Published</span>{:else}
 						<form
 							method="POST"
-							action={`?/artifactVersion${card.app && data.app ? `&app=${card.id}` : ''}`}
+							action={`?/artifactVersion${card.app && data.app ? `&app=${card.id}${draft ? '&working=1' : ''}` : card.page && data.detail ? `&page=${card.id}${page.url.searchParams.get('working') === '1' ? '&working=1' : ''}` : ''}`}
 							use:enhance={submit}
 						>
 							<input type="hidden" name="id" value={card.id} /><input
@@ -1529,6 +2034,10 @@
 						{form.message}
 					</p>{/if}
 			{/if}
+		{:else if ownedOrigin(card)}<p class="text-xs opacity-80">
+				This install comes from your GitLab project {ownedOrigin(card)?.path}. Connect to GitLab to
+				save and publish new versions there.
+			</p>
 		{:else if sourceState(card) === 'Installed'}<p class="text-xs opacity-80">
 				Fork this artifact in Marketplace to save and publish your own versions.
 			</p>

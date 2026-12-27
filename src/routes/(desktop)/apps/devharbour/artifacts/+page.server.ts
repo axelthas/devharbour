@@ -1,3 +1,4 @@
+import { heldVersion } from '$lib/artifactMarketplace';
 import { error, fail, redirect } from '@sveltejs/kit';
 import { pageLibrary } from '$lib/server/artifacts/pages';
 import { saveArtifactSecret } from '$lib/server/artifacts/secrets';
@@ -31,10 +32,13 @@ import {
 	webAppVersion,
 	disconnectWebAppNetwork,
 	webAppNetworks,
+	webAppWorking,
+	discardWebAppChanges,
 	webAppPublishedTag
 } from '$lib/server/artifacts/webapps';
 import type { AppBinding } from '$lib/server/artifacts/bindings';
 import type { Actions, PageServerLoad } from './$types';
+import { artifactEditable, type EditableArtifact } from '$lib/server/artifacts/ownership';
 
 const ID = /^[a-f0-9]{64}$/;
 
@@ -42,7 +46,34 @@ const ID = /^[a-f0-9]{64}$/;
 export const load: PageServerLoad = async ({ url, setHeaders }) => {
 	setHeaders({ 'cache-control': 'no-store' });
 	const market = { ...(await marketplace.status()), callback: publicCallback(url) };
-	const none = { market, listing: null };
+	const none = {
+		market,
+		listing: null,
+		forkCandidate: null,
+		canContribute: false,
+		editable: false
+	};
+	// Decide editability on the server. An install from an owned GitLab project stays editable.
+	const editingSource = async (item: EditableArtifact, kind: 'page' | 'webapp') => {
+		const editable = await artifactEditable(item, kind);
+		const { origin } = item;
+		const source = item.sourceLink as { forkOf?: number; host: string } | undefined;
+		if (!market.source || !market.hasToken) return { editable };
+		if (source?.forkOf)
+			return {
+				editable,
+				canContribute: await marketplace.canContribute(source.forkOf, source.host)
+			};
+		if (!editable && !source && origin) {
+			const host = URL.parse(origin.webUrl)?.hostname;
+			if (host !== market.source.host) return { editable };
+			return {
+				editable,
+				forkCandidate: await marketplace.find(origin.projectId).catch(() => null)
+			};
+		}
+		return { editable };
+	};
 	const pageId = url.searchParams.get('page');
 	const appId = url.searchParams.get('app');
 	const reviewId = url.searchParams.get('review');
@@ -52,13 +83,19 @@ export const load: PageServerLoad = async ({ url, setHeaders }) => {
 		const entry = (await pageLibrary.list()).find((page) => page.id === pageId);
 		if (!entry) error(404, 'Page not found.');
 		return {
-			detail: { ...entry, ...preview },
+			detail: {
+				...entry,
+				...preview,
+				work:
+					url.searchParams.get('working') === '1' ? await pageLibrary.working(pageId) : undefined
+			},
 			pages: [],
 			apps: [],
 			app: null,
 			review: null,
 			targets: [],
-			...none
+			...none,
+			...(await editingSource(entry, 'page'))
 		};
 	}
 	if (appId) {
@@ -69,10 +106,18 @@ export const load: PageServerLoad = async ({ url, setHeaders }) => {
 			pages: [],
 			apps: [],
 			networks: await webAppNetworks(appId).catch(() => null),
-			app: { ...appSummary(app), publishedTag: await webAppPublishedTag(app) },
+			app: {
+				...appSummary(app),
+				publishedTag: await webAppPublishedTag(app),
+				work:
+					url.searchParams.get('working') === '1' || url.searchParams.get('draft') === '1'
+						? await webAppWorking(appId).catch(() => undefined)
+						: undefined
+			},
 			review: null,
 			targets: [],
-			...none
+			...none,
+			...(await editingSource(app, 'webapp'))
 		};
 	}
 	if (reviewId) {
@@ -101,7 +146,7 @@ export const load: PageServerLoad = async ({ url, setHeaders }) => {
 							cause instanceof MarketplaceError ? cause.message : 'Could not read the marketplace.'
 					}))
 			: null;
-	return { detail: null, pages, apps, app: null, review: null, targets: [], market, listing };
+	return { ...none, detail: null, pages, apps, app: null, review: null, targets: [], listing };
 };
 
 /** Read a required text field from the dashboard form. */
@@ -155,6 +200,34 @@ function projectId(form: FormData) {
 }
 
 export const actions: Actions = {
+	discardWorking: async ({ request, url }) => {
+		let search: URLSearchParams;
+		try {
+			const form = await request.formData();
+			const id = field(form, 'id');
+			const revision = field(form, 'revision');
+			const kind = field(form, 'kind');
+			if (kind === 'page') await pageLibrary.discardWorking(id, revision);
+			else if (kind === 'webapp' && /^[a-f0-9]{40}$/.test(revision))
+				await discardWebAppChanges(id, revision);
+			else throw new Error('Choose a reviewed working copy.');
+			search = new URLSearchParams({ [kind === 'page' ? 'page' : 'app']: id, working: '1' });
+		} catch (cause) {
+			return failure(cause, 'Could not discard the working copy.');
+		}
+		redirect(303, `${url.pathname}?${search}`);
+	},
+	commitPage: async ({ request, url }) => {
+		let id: string;
+		try {
+			const form = await request.formData();
+			id = field(form, 'id');
+			await pageLibrary.commitWorking(id, field(form, 'revision'));
+		} catch (cause) {
+			return failure(cause, 'Could not commit the Page working copy.');
+		}
+		redirect(303, `${url.pathname}?page=${id}`);
+	},
 	backupSource: async ({ request }) => {
 		let id: string | undefined;
 		try {
@@ -271,22 +344,32 @@ export const actions: Actions = {
 		let id: string;
 		let view: 'page' | 'app' | 'review';
 		try {
-			const project = projectId(await request.formData());
-			const listed = await marketplace.find(project);
+			const form = await request.formData();
+			const project = projectId(form);
+			const tag = String(form.get('tag') ?? '').trim() || undefined;
+			if (tag && !/^v[1-9][0-9]{0,8}$/.test(tag)) throw new Error('Choose a listed version.');
+			const listed = await marketplace.find(project, tag);
+			// One Library copy per version. Another copy of the same version is a fork.
+			const copies = [...(await listWebApps()), ...(await pageLibrary.list())];
+			if (copies.some((copy) => heldVersion(copy, project) === listed.tag))
+				throw new Error(`${listed.tag} is already in your Library. Open it there, or fork it.`);
 			if (listed.kind === 'page') {
 				view = 'page';
-				const { html } = await marketplace.pageContent(project);
+				const { listed: installed, html } = await marketplace.pageContent(project, tag);
 				const origin = {
 					projectId: project,
-					path: listed.path,
-					webUrl: listed.webUrl,
-					forkOf: listed.forkOf
+					path: installed.path,
+					webUrl: installed.webUrl,
+					forkOf: installed.forkOf
 				};
-				({ id } = await pageLibrary.install(listed.name, html, listed.description, origin));
-				const image = await marketplace.preview(project);
+				({ id } = await pageLibrary.install(installed.name, html, installed.description, origin, {
+					tag: installed.tag,
+					sourceCommit: installed.commit
+				}));
+				const image = await marketplace.preview(project, tag);
 				await pageLibrary.replacePreview(id, image);
 			} else {
-				const staged = await prepareMarketplaceInstall(project);
+				const staged = await prepareMarketplaceInstall(project, tag);
 				id = staged.id;
 				view = 'review';
 				if (staged.manifest.needs.length === 0) {
@@ -440,7 +523,7 @@ export const actions: Actions = {
 		} catch (cause) {
 			return failure(cause, 'Could not open the draft.');
 		}
-		redirect(303, `${url.pathname}?app=${id}&draft=1`);
+		redirect(303, `${url.pathname}?app=${id}&working=1`);
 	},
 	pause: async ({ request, url }) => {
 		let id: string;
@@ -450,17 +533,20 @@ export const actions: Actions = {
 		} catch (cause) {
 			return failure(cause, 'Could not pause the draft.');
 		}
-		redirect(303, `${url.pathname}?app=${id}&draft=1`);
+		redirect(303, `${url.pathname}?app=${id}&working=1`);
 	},
 	save: async ({ request, url }) => {
 		let id: string;
 		try {
-			id = field(await request.formData(), 'id');
-			await saveWebAppDraft(id);
+			const form = await request.formData();
+			id = field(form, 'id');
+			const tree = field(form, 'tree');
+			if (!/^[a-f0-9]{40}$/.test(tree)) throw new Error('Review the working copy first.');
+			await saveWebAppDraft(id, undefined, undefined, tree);
 		} catch (cause) {
 			return failure(cause, 'Could not save the draft.');
 		}
-		redirect(303, `${url.pathname}?app=${id}&draft=1`);
+		redirect(303, `${url.pathname}?app=${id}&working=1`);
 	},
 	publish: async ({ request, url }) => {
 		let review: string;
@@ -512,15 +598,20 @@ export const actions: Actions = {
 	stop: async ({ request, url }) => {
 		let id: string;
 		let library: boolean;
+		let working: boolean;
 		try {
 			const form = await request.formData();
 			id = field(form, 'id');
 			library = form.get('return') === 'library';
+			working = form.get('return') === 'working';
 			await stopWebApp(id);
 		} catch (cause) {
 			return failure(cause, 'Could not stop the web app.');
 		}
-		redirect(303, library ? url.pathname : `${url.pathname}?app=${id}`);
+		redirect(
+			303,
+			library ? url.pathname : `${url.pathname}?app=${id}${working ? '&working=1' : ''}`
+		);
 	},
 	delete: async ({ request, url }) => {
 		try {

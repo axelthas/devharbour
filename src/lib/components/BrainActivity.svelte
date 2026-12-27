@@ -38,9 +38,11 @@
 		/** Pointer over a group, for highlighting its container row; null when it leaves */
 		onHoverGrant?: (containerId: string | null) => void;
 		compact?: boolean;
+		/** Restrict the view to one artifact runner, including retained commands after revocation. */
+		containerName?: string;
 	}
 
-	let { access, onOpenTerminal, onHoverGrant, compact = false }: Props = $props();
+	let { access, onOpenTerminal, onHoverGrant, compact = false, containerName }: Props = $props();
 
 	const activity = $derived(buildActivity(access.status));
 	let filter = $state<Filter>('all');
@@ -66,8 +68,11 @@
 		if (id) untrack(() => collapsed.delete(id));
 	});
 
+	const scoped = $derived(
+		activity.groups.filter((group) => !containerName || group.containerName === containerName)
+	);
 	const visible = $derived(
-		activity.groups.filter((group) => {
+		scoped.filter((group) => {
 			if (group.grantId === focused) return true;
 			if (filter === 'running') return group.running > 0;
 			if (filter === 'problems') return hasProblems(group);
@@ -201,9 +206,15 @@
 		<p role="alert" class="text-xs text-[#bf616a]">{failure}</p>
 	{/if}
 
-	{#if activity.groups.length === 0}
+	{#if containerName && !access.status}
 		<p class="py-6 text-center text-sm text-[#4c566a] dark:text-[#d8dee9]/70">
-			No containers are granted. Use Grant Brain on a running container.
+			{access.error ? 'Activity is unavailable.' : 'Loading activity…'}
+		</p>
+	{:else if scoped.length === 0}
+		<p class="py-6 text-center text-sm text-[#4c566a] dark:text-[#d8dee9]/70">
+			{containerName
+				? 'No retained agent activity for this artifact.'
+				: 'No containers are granted. Use Grant Brain on a running container.'}
 		</p>
 	{:else if visible.length === 0}
 		<p class="py-6 text-center text-sm text-[#4c566a] dark:text-[#d8dee9]/70">
@@ -250,6 +261,16 @@
 							</span>
 						{/if}
 					</div>
+					{#if group.grant?.artifactGoal}
+						<p class="mt-1 text-sm text-[#2e3440] dark:text-[#eceff4]">
+							<span class="text-[#4c566a] dark:text-[#d8dee9]/60">Goal </span>{group.grant
+								.artifactGoal}
+						</p>
+					{:else if containerName}
+						<p class="mt-1 text-xs text-[#4c566a] dark:text-[#d8dee9]/70">
+							No overall goal reported.
+						</p>
+					{/if}
 					{#if group.grant?.intent}
 						<p class="mt-1 text-sm text-[#86587f] dark:text-[#b48ead]" data-testid="brain-intent">
 							<span class="text-[#4c566a] dark:text-[#d8dee9]/60">Working on&nbsp;</span>{group
@@ -549,7 +570,7 @@
 		</section>
 	{/each}
 
-	{#if filter !== 'running' && activity.outside.length}
+	{#if !containerName && filter !== 'running' && activity.outside.length}
 		<section
 			class="min-w-0 rounded-xl border border-dashed border-[#bf616a]/50 px-4 py-3"
 			aria-label="Refused outside granted containers"

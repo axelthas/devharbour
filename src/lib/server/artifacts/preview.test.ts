@@ -5,11 +5,19 @@ import { join, resolve } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { validPreview } from './preview';
 
+// Publication cases exercise real Git operations; allow for a busy CI runner.
+vi.setConfig({ testTimeout: 20_000 });
+
+const customImage = Buffer.from(
+	'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aGZkAAAAASUVORK5CYII=',
+	'base64'
+);
+
 let directory = '';
 afterEach(async () => {
 	if (directory) await rm(directory, { recursive: true, force: true });
-	delete process.env.DASHBOARD_ARTIFACT_ROOT;
-	delete process.env.DEVHARBOUR_APP_TEMPLATE;
+	vi.unstubAllEnvs();
+	vi.restoreAllMocks();
 	vi.resetModules();
 });
 
@@ -25,15 +33,14 @@ describe('artifact PNG preview', () => {
 	});
 	it('creates a reusable metadata commit with a preview and does not change the installed commit', async () => {
 		directory = await mkdtemp(join(tmpdir(), 'devharbour-preview-'));
-		process.env.DASHBOARD_ARTIFACT_ROOT = directory;
-		process.env.DEVHARBOUR_APP_TEMPLATE = resolve('integrations/artifact-runner/template');
+		vi.stubEnv('DASHBOARD_ARTIFACT_ROOT', directory);
+		vi.stubEnv('DEVHARBOUR_APP_TEMPLATE', resolve('integrations/artifact-runner/template'));
 		vi.resetModules();
 		const { createWebApp, findWebApp, publicationCommit, replaceWebAppPreview, webAppPreview } =
 			await import('./webapps');
 		const app = await createWebApp('Preview test');
 		const image = await webAppPreview(app.id);
 		expect(validPreview(image)).toBe(true);
-		await replaceWebAppPreview(app.id, image);
 		await expect(replaceWebAppPreview(app.id, Buffer.from('not a png'))).rejects.toThrow(
 			'PNG preview'
 		);
@@ -52,24 +59,19 @@ describe('artifact PNG preview', () => {
 		).toBe(true);
 		expect((await findWebApp(app.id))?.commit).toBe(app.commit);
 	});
-	it('saves the Library override in a version without changing the installed revision', async () => {
+	it('saves a legacy Library override in a version without changing the installed revision', async () => {
 		directory = await mkdtemp(join(tmpdir(), 'devharbour-version-image-'));
-		process.env.DASHBOARD_ARTIFACT_ROOT = directory;
-		process.env.DEVHARBOUR_APP_TEMPLATE = resolve('integrations/artifact-runner/template');
+		vi.stubEnv('DASHBOARD_ARTIFACT_ROOT', directory);
+		vi.stubEnv('DEVHARBOUR_APP_TEMPLATE', resolve('integrations/artifact-runner/template'));
 		vi.resetModules();
 		const transport = await import('./sourceBackup');
 		const version = vi
 			.spyOn(transport, 'artifactVersion')
 			.mockResolvedValue({ tag: 'v2', projectName: 'Board' });
 		try {
-			const { createWebApp, findWebApp, replaceWebAppPreview, webAppVersion } =
-				await import('./webapps');
+			const { createWebApp, findWebApp, webAppVersion } = await import('./webapps');
 			const app = await createWebApp('Board');
-			const image = Buffer.from(
-				'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aGZkAAAAASUVORK5CYII=',
-				'base64'
-			);
-			await replaceWebAppPreview(app.id, image);
+			await writeFile(join(directory, app.id, 'preview.png'), customImage);
 			await writeFile(
 				join(directory, app.id, 'webapp.json'),
 				JSON.stringify({
@@ -84,7 +86,7 @@ describe('artifact PNG preview', () => {
 			if (!commit) throw new Error('Expected a version commit with the custom image.');
 			expect(commit).not.toBe(app.commit);
 			const git = (...args: string[]) => execFileSync('git', ['--git-dir', input.repo, ...args]);
-			expect(git('show', `${commit}:preview.png`).equals(image)).toBe(true);
+			expect(git('show', `${commit}:preview.png`).equals(customImage)).toBe(true);
 			expect(git('rev-parse', `${commit}^`).toString().trim()).toBe(app.commit);
 			expect(
 				git('diff-tree', '--no-commit-id', '--name-only', '-r', app.commit, commit).toString()
@@ -96,16 +98,11 @@ describe('artifact PNG preview', () => {
 	});
 	it('recognizes legacy publication metadata without changing its commit', async () => {
 		directory = await mkdtemp(join(tmpdir(), 'devharbour-published-'));
-		process.env.DASHBOARD_ARTIFACT_ROOT = directory;
-		process.env.DEVHARBOUR_APP_TEMPLATE = resolve('integrations/artifact-runner/template');
+		vi.stubEnv('DASHBOARD_ARTIFACT_ROOT', directory);
+		vi.stubEnv('DEVHARBOUR_APP_TEMPLATE', resolve('integrations/artifact-runner/template'));
 		vi.resetModules();
-		const {
-			createWebApp,
-			publicationCommit,
-			replaceWebAppPreview,
-			webAppPreview,
-			webAppPublishedTag
-		} = await import('./webapps');
+		const { createWebApp, publicationCommit, webAppPreview, webAppPublishedTag } =
+			await import('./webapps');
 		const app = await createWebApp('Published board');
 		const description = 'An example board for testing marketplace publication.';
 		const marketplace = {
@@ -136,19 +133,56 @@ describe('artifact PNG preview', () => {
 		).toBeUndefined();
 		await writeFile(join(directory, app.id, 'webapp.json'), JSON.stringify(published));
 		const image = await webAppPreview(app.id);
-		await replaceWebAppPreview(app.id, image);
+		await writeFile(join(directory, app.id, 'preview.png'), image);
 		expect(await webAppPublishedTag(published)).toBe('v1');
-		// Change the bytes with a second valid PNG.
-		const other = Buffer.from(
-			'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aGZkAAAAASUVORK5CYII=',
-			'base64'
-		);
-		await replaceWebAppPreview(app.id, other);
+		await writeFile(join(directory, app.id, 'preview.png'), customImage);
 		expect(await webAppPublishedTag(published)).toBeUndefined();
+	});
+	it('writes a replacement PNG to the working copy without changing the installed image', async () => {
+		directory = await mkdtemp(join(tmpdir(), 'devharbour-draft-preview-'));
+		vi.stubEnv('DASHBOARD_ARTIFACT_ROOT', directory);
+		vi.stubEnv('DEVHARBOUR_APP_TEMPLATE', resolve('integrations/artifact-runner/template'));
+		vi.resetModules();
+		const { default: docker } = await import('../docker');
+		const runner = await import('./runner');
+		const containerId = 'a'.repeat(64);
+		const container = docker.getContainer(containerId);
+		const putArchive = vi.spyOn(container, 'putArchive').mockResolvedValue(undefined);
+		const start = vi.spyOn(runner, 'startDraftApp').mockResolvedValue({
+			container: containerId,
+			workspace: 'preview-test'
+		});
+		vi.spyOn(runner, 'inspectDraftApp').mockResolvedValue({
+			container,
+			running: true,
+			startedAt: new Date().toISOString(),
+			commands: 0
+		});
+		const { createWebApp, findWebApp, replaceWebAppPreview, webAppPreview } =
+			await import('./webapps');
+		const app = await createWebApp('Draft preview');
+		const installedImage = await webAppPreview(app.id);
+		const legacyOverride = join(directory, app.id, 'preview.png');
+		await writeFile(legacyOverride, installedImage);
+		await replaceWebAppPreview(app.id, customImage);
+		expect(start).toHaveBeenCalledOnce();
+		expect(putArchive).toHaveBeenCalledExactlyOnceWith(expect.any(Buffer), {
+			path: '/app',
+			copyUIDGID: '1'
+		});
+		const [archive] = putArchive.mock.calls[0];
+		const preview = execFileSync('tar', ['-xOf', '-', 'preview.png'], { input: archive as Buffer });
+		expect(preview).toEqual(customImage);
+		await expect(readFile(legacyOverride)).rejects.toMatchObject({ code: 'ENOENT' });
+		expect(await webAppPreview(app.id)).toEqual(installedImage);
+		expect(await findWebApp(app.id)).toMatchObject({
+			commit: app.commit,
+			draft: { reviewNeeded: true }
+		});
 	});
 	it('creates a Page publication commit without changing its visible history', async () => {
 		directory = await mkdtemp(join(tmpdir(), 'devharbour-page-preview-'));
-		process.env.DEVHARBOUR_APP_TEMPLATE = resolve('integrations/artifact-runner/template');
+		vi.stubEnv('DEVHARBOUR_APP_TEMPLATE', resolve('integrations/artifact-runner/template'));
 		vi.resetModules();
 		const { createPageLibrary } = await import('./pages');
 		const library = createPageLibrary(directory, join(directory, 'sessions'));

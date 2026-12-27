@@ -55,10 +55,12 @@ describe.skipIf(!image)('seamless artifact editing', () => {
 		await rm(root, { recursive: true, force: true });
 	});
 
-	it('updates an existing Page as a new version', async () => {
+	it('stages a Page edit without changing its committed version', async () => {
 		const page = await call('artifact_create', { kind: 'page', name: 'Tide', html: '<p>one</p>' });
 		const updated = await call('artifact_update', { id: page.id, html: '<p>two</p>' });
-		expect(updated).toMatchObject({ id: page.id, kind: 'page' });
+		expect(updated).toMatchObject({ id: page.id, kind: 'page', pending: true });
+		const { pageLibrary } = await import('./pages');
+		expect(await pageLibrary.preview(String(page.id))).toMatchObject({ html: '<p>one</p>' });
 		await expect(call('artifact_update', { id: 'a'.repeat(64), html: '<p>x</p>' })).rejects.toThrow(
 			'Page not found.'
 		);
@@ -76,11 +78,37 @@ describe.skipIf(!image)('seamless artifact editing', () => {
 			wait_seconds: 20
 		});
 		expect(run).toMatchObject({ status: 'exited', exit_code: 0 });
-		const again = await call('artifact_edit', { id: app.id });
+		const again = await call('artifact_edit', { id: app.id, goal: 'Improve the test app' });
+		const { brainStatus } = await import('../brain/access');
+		expect(brainStatus().grants.find((grant) => grant.id === again.target_id)).toMatchObject({
+			artifactId: app.id,
+			artifactGoal: 'Improve the test app'
+		});
 		expect(again.target_id).toBe(app.target_id);
+		const { webAppWorking, webAppVersion } = await import('./webapps');
+		expect((await webAppWorking(String(app.id)))?.files).toContain('src/routes/+page.svelte');
+		await expect(webAppVersion(String(app.id))).rejects.toThrow('Commit the working copy');
 		const saved = await call('artifact_save', { id: app.id, target_id: app.target_id });
+		expect((await webAppWorking(String(app.id)))?.files).toEqual([]);
 		expect(saved.commit).toMatch(/^[a-f0-9]{40}$/);
 		const review = await call('artifact_publish', { id: app.id, target_id: app.target_id });
 		expect(String(review.path)).toContain('review=');
+		const { discardWebAppChanges } = await import('./webapps');
+		const { revokeGrant } = await import('../brain/access');
+		const dirty = await call('execute', {
+			target_id: app.target_id,
+			goal: 'Add a disposable source file.',
+			command: 'printf test > src/discard-fixture.txt',
+			wait_seconds: 20
+		});
+		expect(dirty.exit_code).toBe(0);
+		const working = await webAppWorking(String(app.id));
+		expect(working?.files).toContain('src/discard-fixture.txt');
+		await expect(discardWebAppChanges(String(app.id), working!.tree)).rejects.toThrow(
+			'End agent access'
+		);
+		revokeGrant(String(app.target_id), 'Disposable test finished');
+		await discardWebAppChanges(String(app.id), working!.tree);
+		expect(await webAppWorking(String(app.id))).toMatchObject({ parent: saved.commit, files: [] });
 	}, 120_000);
 });

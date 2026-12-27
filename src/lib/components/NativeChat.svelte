@@ -6,6 +6,17 @@
 <script lang="ts" module>
 	import type { AgentMode, AgentTools, ModelRef } from '$lib/chatTypes';
 	/** Settings for the session that the first send creates. */
+	export interface EditorChatStep {
+		id: string;
+		label: string;
+		status: string;
+	}
+	export interface EditorChatProgress {
+		busy: boolean;
+		goal?: string;
+		request?: string;
+		steps: EditorChatStep[];
+	}
 	export interface AgentSpec {
 		worksIn: string[];
 		model?: ModelRef;
@@ -16,7 +27,7 @@
 </script>
 
 <script lang="ts">
-	import { onMount, tick, type Snippet } from 'svelte';
+	import { onMount, tick, untrack, type Snippet } from 'svelte';
 	import { ArrowUp, Check, ShieldCheck, Square, Wrench, X } from 'lucide-svelte';
 	import brimiIcon from '$lib/assets/brimi.svg';
 	import RequestError from './RequestError.svelte';
@@ -56,6 +67,8 @@
 		/** Shown instead of the transcript before the first send; gets a draft setter */
 		start?: Snippet<[(text: string) => void]>;
 		draftWorksIn?: Snippet;
+		artifactEditor?: { id: string; kind: 'page' | 'webapp' };
+		onEditorProgress?: (progress: EditorChatProgress) => void;
 	}
 	let {
 		session,
@@ -69,7 +82,9 @@
 		onChanged,
 		inspecting = $bindable(false),
 		start,
-		draftWorksIn
+		draftWorksIn,
+		artifactEditor,
+		onEditorProgress
 	}: Props = $props();
 
 	let messages = $state<Message[]>([]);
@@ -121,6 +136,43 @@
 		)
 	);
 	const turns = $derived(mergeTurns(messages));
+	$effect(() => {
+		if (!onEditorProgress) return;
+		const lastRequest = messages.findLast((message) => message.type === 'user');
+		const request =
+			lastRequest?.text ?? lastRequest?.content?.find((part) => part.type === 'text')?.text;
+		const latestTurns = lastRequest ? messages.slice(messages.lastIndexOf(lastRequest) + 1) : [];
+		const report = latestTurns
+			.flatMap((message) => message.content ?? [])
+			.findLast(
+				(part) =>
+					part.type === 'tool' &&
+					part.state?.status === 'completed' &&
+					(part.state.input as { operation?: string } | undefined)?.operation === 'report'
+			);
+		const reportedGoal = (report?.state?.input as { goal?: unknown } | undefined)?.goal;
+		const goal = typeof reportedGoal === 'string' ? reportedGoal : undefined;
+		const steps = messages.flatMap((message) =>
+			(message.content ?? []).flatMap((part) => {
+				if (part.type !== 'tool' || !part.state) return [];
+				const input = part.state.input as Record<string, unknown> | undefined;
+				const label =
+					typeof input?.goal === 'string'
+						? input.goal
+						: input?.operation === 'stage_page'
+							? 'Stage Page changes for review'
+							: input?.operation === 'read_page'
+								? 'Read the current Page'
+								: input?.operation === 'output'
+									? 'Check command output'
+									: 'Prepare the working copy';
+				return [{ id: String(part.id), label, status: part.state.status ?? 'pending' }];
+			})
+		);
+		const state = { busy, goal, request, steps };
+		untrack(() => onEditorProgress?.(state));
+	});
+
 	const tools = $derived<Tools>(session ? (info?.tools ?? TOOL_DEFAULTS) : spec.tools);
 	const toolCount = $derived(Object.values(tools).filter((access) => access !== 'off').length);
 	const contextWindow = $derived(
@@ -354,6 +406,7 @@
 					worksIn: spec.worksIn,
 					agent: spec.agent,
 					tools: spec.tools,
+					...(artifactEditor ? { artifactEditor } : {}),
 					...(model ? { model } : {})
 				});
 				target = created.data.id;
@@ -660,12 +713,12 @@
 						}}
 					></textarea>
 					<div class="flex min-h-11 flex-wrap items-center gap-1.5 px-2 pb-1">
-						<AgentModeSwitch
-							{mode}
-							{mobile}
-							disabled={working}
-							onChange={(next) => void changeMode(next)}
-						/>
+						{#if !artifactEditor}<AgentModeSwitch
+								{mode}
+								{mobile}
+								disabled={working}
+								onChange={(next) => void changeMode(next)}
+							/>{/if}
 						{#if !mobile}
 							<AgentModelPicker
 								{models}
@@ -679,16 +732,16 @@
 								onReload={() => void loadModels()}
 								onChange={(next) => void changeModel(next)}
 							/>
-							<button
-								type="button"
-								class="flex h-8 shrink-0 items-center gap-1.5 rounded-lg px-2 text-sm hover:bg-[#88c0d0]/15 {inspecting
-									? 'bg-[#88c0d0]/15'
-									: ''}"
-								aria-label="Tools in this session: {toolCount} of 3 on"
-								title="Tools in this session"
-								aria-pressed={inspecting}
-								onclick={() => (inspecting = !inspecting)}><Wrench size={14} />{toolCount}</button
-							>
+							{#if !artifactEditor}<button
+									type="button"
+									class="flex h-8 shrink-0 items-center gap-1.5 rounded-lg px-2 text-sm hover:bg-[#88c0d0]/15 {inspecting
+										? 'bg-[#88c0d0]/15'
+										: ''}"
+									aria-label="Tools in this session: {toolCount} of 3 on"
+									title="Tools in this session"
+									aria-pressed={inspecting}
+									onclick={() => (inspecting = !inspecting)}><Wrench size={14} />{toolCount}</button
+								>{/if}
 						{/if}
 						{#if (mobile || !session) && draftWorksIn}{@render draftWorksIn()}{/if}
 						<div class="flex-1"></div>

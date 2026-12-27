@@ -38,7 +38,7 @@ import {
 } from './lib/server/editor/sessions.js';
 import { createBrainServer } from './lib/server/brain/gateway.js';
 import { startLocalAiMcp } from './lib/server/brain/local.js';
-import { handleArtifactMcp } from './lib/server/artifacts/agentTools.js';
+import { handleArtifactMcp, handleLocalArtifactMcp } from './lib/server/artifacts/agentTools.js';
 import { stopAllExecutions } from './lib/server/brain/executions.js';
 import {
 	prepareBrain,
@@ -211,7 +211,7 @@ async function closeResources() {
 	}
 }
 try {
-	localAiMcp = await startLocalAiMcp(!brain, handleArtifactMcp);
+	localAiMcp = await startLocalAiMcp(!brain, handleLocalArtifactMcp);
 	ai = startAi(localAiMcp);
 	if (brain && brainServer) {
 		await new Promise<void>((resolve, reject) => {

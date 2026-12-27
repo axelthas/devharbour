@@ -1,5 +1,11 @@
+import { forgetOriginAccess } from './ownership.js';
 import { beforeEach, expect, it, vi } from 'vitest';
-import { artifactVersion, backupSource, type SourceLink } from './sourceBackup.js';
+import {
+	artifactVersion,
+	backupSource,
+	webAppOriginLink,
+	type SourceLink
+} from './sourceBackup.js';
 
 const { exec, forge } = vi.hoisted(() => ({
 	exec: vi.fn(),
@@ -9,13 +15,15 @@ const { exec, forge } = vi.hoisted(() => ({
 		sourceProject: vi.fn(),
 		checkedRemote: vi.fn(),
 		gitEnv: vi.fn(),
-		versionFor: vi.fn()
+		versionFor: vi.fn(),
+		canContribute: vi.fn(),
+		isPublishedVersion: vi.fn()
 	}
 }));
 vi.mock('node:util', () => ({ promisify: () => exec }));
 vi.mock('./marketplace.js', () => ({ marketplace: forge, MarketplaceError: Error }));
 
-const path = 'group/flight-board-source';
+const path = 'group/flight-board-app';
 const remote = `https://gitlab.example/${path}.git`;
 const project = { id: 17, path, httpUrl: remote };
 const commit = 'a'.repeat(40);
@@ -23,6 +31,8 @@ const link: SourceLink = { projectId: 17, path, host: 'gitlab.example' };
 
 beforeEach(() => {
 	vi.resetAllMocks();
+	forgetOriginAccess();
+	forge.canContribute.mockResolvedValue(true);
 	forge.status.mockResolvedValue({ source: { host: 'gitlab.example' }, hasToken: true });
 	forge.ensureProject.mockResolvedValue(project);
 	forge.sourceProject.mockResolvedValue(project);
@@ -94,4 +104,83 @@ it('pushes the image commit to the version tag without changing the working bran
 		...savedLink,
 		versions: { v2: { commit: version, workingCommit: commit } }
 	});
+});
+
+const origin = { projectId: 17, path, webUrl: remote.slice(0, -4) };
+const main = 'd'.repeat(40);
+const appId = '1'.repeat(64);
+const installed = { tag: 'v2', commit };
+const candidate = { origin, repo: '/library/app/repo.git', id: appId, commit, installed };
+
+/** Emulate Git inspecting the shallow clone, fetching refs and deciding ancestry. */
+function mockInstalledHistory({
+	verified = true,
+	fastForward = false,
+	onRelease = true,
+	fetched = commit
+} = {}) {
+	forge.isPublishedVersion.mockResolvedValue(verified);
+	let ref = '';
+	exec.mockImplementation(async (_program: string, args: string[]) => {
+		if (args.includes('--is-shallow-repository')) return { stdout: 'true' };
+		if (args.includes('fetch')) {
+			ref = args.at(-1) ?? '';
+			return {};
+		}
+		if (args.includes('FETCH_HEAD^{commit}'))
+			return { stdout: ref === 'refs/tags/v2' ? fetched : main };
+		if (args.includes('--is-ancestor')) {
+			const parent = args.at(-2);
+			if ((parent === main && fastForward) || (parent === commit && onRelease)) return {};
+			throw Object.assign(new Error('not an ancestor'), { code: 1 });
+		}
+		if (args.includes('push')) return {};
+		throw new Error(`Unhandled Git arguments: ${args.join(' ')}`);
+	});
+}
+
+it('connects a published install on a dedicated branch and does not push main or tags', async () => {
+	mockInstalledHistory();
+	const linked = await webAppOriginLink(candidate);
+	const branch = `devharbour/install-${appId}`;
+	expect(linked).toEqual({ ...link, branch, versions: { v2: { commit, published: true } } });
+	expect(forge.isPublishedVersion).toHaveBeenCalledWith(project, 'v2', commit);
+	expect(
+		exec.mock.calls.some(
+			([, args]) => args.includes('--unshallow') && args.at(-1) === 'refs/tags/v2'
+		)
+	).toBe(true);
+	const save = vi.fn();
+	await backupSource({
+		name: 'Flight Board',
+		repo: candidate.repo,
+		commit,
+		link: linked,
+		options: { slug: '', visibility: 'private' },
+		save
+	});
+	const pushes = exec.mock.calls.map(([, args]) => args).filter((args) => args.includes('push'));
+	expect(pushes).toHaveLength(1);
+	expect(pushes[0].slice(-4)).toEqual(['push', '--', remote, `${commit}:refs/heads/${branch}`]);
+	expect(save).toHaveBeenCalledWith({ ...linked, pushed: commit });
+});
+
+it('keeps main when it can be fast-forwarded', async () => {
+	mockInstalledHistory({ fastForward: true });
+	await expect(webAppOriginLink(candidate)).resolves.toMatchObject({ branch: 'main' });
+});
+
+it('does not connect diverged work if the installed release is not verified', async () => {
+	mockInstalledHistory({ verified: false });
+	await expect(webAppOriginLink(candidate)).rejects.toThrow('source project changed');
+});
+
+it('does not connect unrelated local history', async () => {
+	mockInstalledHistory({ onRelease: false });
+	await expect(webAppOriginLink(candidate)).rejects.toThrow('source project changed');
+});
+
+it('does not connect when the fetched tag changed after verification', async () => {
+	mockInstalledHistory({ fetched: 'e'.repeat(40) });
+	await expect(webAppOriginLink(candidate)).rejects.toThrow('installed tag changed');
 });

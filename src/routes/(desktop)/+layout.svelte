@@ -117,6 +117,11 @@
 
 	// Brain grants for rows and cards; descendants read them through context.
 	const brainAccess = provideBrainAccess();
+	const editingArtifacts = $derived(
+		new Set(
+			brainAccess.status?.grants.flatMap((grant) => (grant.artifactId ? [grant.artifactId] : []))
+		).size
+	);
 	const brainRunning = $derived(
 		brainAccess.status?.executions.some((execution) => isRunningStatus(execution.status)) ?? false
 	);
@@ -1050,7 +1055,12 @@
 							aria-current={artifactsRoute ? 'page' : undefined}
 							title="Artifacts"
 							aria-label="Artifacts"
-							><Layers size={17} />{#if dockExpanded}<span>Artifacts</span>{/if}</a
+							><Layers size={17} />{#if dockExpanded}<span>Artifacts</span
+								>{/if}{#if editingArtifacts}<span
+									class="ml-auto rounded-full bg-[#ebcb8b]/25 px-1.5 text-xs tabular-nums"
+									aria-label={`${editingArtifacts} artifacts with agent access`}
+									>{editingArtifacts}</span
+								>{/if}</a
 						>
 						<a
 							href={resolve('/apps/devharbour/activity')}
