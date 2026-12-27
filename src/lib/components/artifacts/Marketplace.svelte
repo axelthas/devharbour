@@ -27,7 +27,7 @@
 		variantDepth,
 		type MarketplaceFamilyView,
 		type MarketplaceLink,
-		heldVersion,
+		installsVariant,
 		type LibraryCopyView,
 		type MarketplaceListingView,
 		type MarketplaceStatusView
@@ -132,9 +132,9 @@
 		forkProject = item.projectId;
 	}
 
-	/** Return the library app that is this listing, installed or published by this operator. */
+	/** Return the Library install of a variant: installed, or published by this operator. */
 	function localApp(projectId: number) {
-		return apps.find((app) => (app.marketplace?.projectId ?? app.origin?.projectId) === projectId);
+		return apps.find((app) => installsVariant(app, projectId));
 	}
 
 	/** Return the listed versions, newest first. An older cache lists only the newest. */
@@ -143,9 +143,9 @@
 			? item.versions
 			: [{ tag: item.tag, commit: item.commit, updated: item.updated }];
 
-	/** Return the Library copy that holds one version of a listing, if any. */
-	const copyOf = (projectId: number, tag: string) =>
-		apps.find((app) => heldVersion(app, projectId) === tag);
+	// The Library install of the open variant, and the version an install opens at.
+	const installed = $derived(variant ? localApp(variant.projectId) : undefined);
+	const latest = $derived(variant ? versionsOf(variant)[0] : undefined);
 
 	/** Return true when the operator's own namespace holds the listing. */
 	const mine = (item: MarketplaceListingView) => item.path.startsWith(`${publishTo}/`);
@@ -313,6 +313,10 @@
 											>
 											<span class="block truncate font-mono text-xs opacity-60">{entry.path}</span>
 										</span>
+										{#if localApp(entry.projectId)}<span
+												class="inline-flex shrink-0 items-center gap-1 text-xs text-[#4f7a43] dark:text-[#a3be8c]"
+												><Check size={12} /> In Library</span
+											>{/if}
 										<span
 											class="shrink-0 rounded bg-[#d8dee9] px-1.5 font-mono text-xs dark:bg-[#434c5e]"
 											>{entry.tag}</span
@@ -350,15 +354,26 @@
 				<section aria-labelledby="marketplace-versions">
 					<h3
 						id="marketplace-versions"
-						class="mb-2 text-xs font-semibold tracking-wide uppercase opacity-70"
+						class="mb-1 text-xs font-semibold tracking-wide uppercase opacity-70"
 					>
 						Versions
 					</h3>
+					<p class="mb-2 text-xs leading-relaxed opacity-70">
+						{#if installed && variant.kind !== 'page'}
+							This variant is in your Library. Run any version from its Versions tab.
+						{:else if installed}
+							This variant is in your Library.
+						{:else if variant.kind === 'page'}
+							Install adds this variant to your Library at {latest?.tag}.
+						{:else}
+							Install adds this variant with all its versions. It opens at {latest?.tag}. Run
+							another version from its Versions tab.
+						{/if}
+					</p>
 					<ul
 						class="divide-y divide-[#d8dee9] rounded-md border border-[#d8dee9] dark:divide-[#434c5e] dark:border-[#434c5e]"
 					>
 						{#each versionsOf(variant) as version, index (version.tag)}
-							{@const copy = copyOf(variant.projectId, version.tag)}
 							<li class="flex items-center gap-3 px-3 py-2 text-xs">
 								<span class="w-10 font-mono text-sm font-semibold">{version.tag}</span>
 								<span class="min-w-0 flex-1 truncate opacity-70"
@@ -370,29 +385,17 @@
 										class="rounded bg-[#5e81ac]/15 px-1.5 py-0.5 text-[10px] font-medium text-[#3b5f83] dark:text-[#88c0d0]"
 										>Latest</span
 									>{/if}
-								{#if copy}
-									<!-- eslint-disable svelte/no-navigation-without-resolve -- the library path comes from resolve() -->
-									<a
-										class="inline-flex w-24 items-center justify-center gap-1 rounded-md px-2 py-1 text-[#4f7a43] hover:bg-[#a3be8c]/15 dark:text-[#a3be8c]"
-										href={links.app(copy)}
-										aria-label={`Open ${version.tag} in the Library`}
-										><Check size={13} /> In Library</a
-									>
-									<!-- eslint-enable svelte/no-navigation-without-resolve -->
-								{:else}
-									<form method="POST" action="?/marketplaceInstall" use:enhance={submit}>
-										<input type="hidden" name="project" value={variant.projectId} />
-										<input type="hidden" name="tag" value={version.tag} />
-										<button
-											class="inline-flex w-24 items-center justify-center gap-1 rounded-md border border-[#d8dee9] px-2 py-1 hover:bg-[#e5e9f0] active:scale-[0.98] disabled:opacity-50 dark:border-[#4c566a] dark:hover:bg-[#3b4252]"
-											disabled={pending}
-											aria-label={`Install ${version.tag}`}><Download size={13} /> Install</button
-										>
-									</form>
-								{/if}
 							</li>
 						{/each}
 					</ul>
+					{#if installed && variant.kind !== 'page'}
+						<!-- eslint-disable svelte/no-navigation-without-resolve -- the library path comes from resolve() -->
+						<a
+							class="mt-2 inline-flex items-center gap-1 text-xs text-[#5e81ac] hover:underline dark:text-[#88c0d0]"
+							href={`${links.app(installed)}&inspector=versions`}>Open the Versions tab</a
+						>
+						<!-- eslint-enable svelte/no-navigation-without-resolve -->
+					{/if}
 				</section>
 			</div>
 			{#if forkProject === variant.projectId}
@@ -452,22 +455,15 @@
 				<button type="button" class={btn} disabled={pending} onclick={() => openFork(variant!)}
 					><GitFork size={14} /> Fork</button
 				>
-				{#each [versionsOf(variant)[0]] as latest (latest.tag)}
-					{@const latestCopy = copyOf(variant.projectId, latest.tag)}
-					{#if latestCopy}
-						<!-- eslint-disable-next-line svelte/no-navigation-without-resolve -- the library path comes from resolve() -->
-						<a class={primary} href={links.app(latestCopy)}><Check size={14} /> Open {latest.tag}</a
-						>
-					{:else}
-						<form method="POST" action="?/marketplaceInstall" use:enhance={submit}>
-							<input type="hidden" name="project" value={variant.projectId} />
-							<input type="hidden" name="tag" value={latest.tag} />
-							<button class={primary} disabled={pending}
-								><Download size={14} /> Install {latest.tag}</button
-							>
-						</form>
-					{/if}
-				{/each}
+				{#if installed}
+					<!-- eslint-disable-next-line svelte/no-navigation-without-resolve -- the library path comes from resolve() -->
+					<a class={primary} href={links.app(installed)}><Check size={14} /> Open</a>
+				{:else}
+					<form method="POST" action="?/marketplaceInstall" use:enhance={submit}>
+						<input type="hidden" name="project" value={variant.projectId} />
+						<button class={primary} disabled={pending}><Download size={14} /> Install</button>
+					</form>
+				{/if}
 			</div>
 		</aside>
 	{/if}

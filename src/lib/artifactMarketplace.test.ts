@@ -1,31 +1,25 @@
 import { describe, expect, it } from 'vitest';
-import { heldVersion } from './artifactMarketplace';
+import { installsVariant } from './artifactMarketplace';
 
-describe('held Marketplace version', () => {
-	it('reports an unchanged installed release of the same project', () => {
-		const copy = {
-			id: 'a',
-			commit: 'c1',
-			origin: { projectId: 7 },
-			installedRelease: { tag: 'v2', commit: 'c1' }
-		};
-		expect(heldVersion(copy, 7)).toBe('v2');
-		expect(heldVersion(copy, 8)).toBeUndefined();
-		expect(heldVersion({ ...copy, commit: 'c2' }, 7)).toBeUndefined();
+describe('installed Marketplace variant', () => {
+	it('matches an install of the project at any version', () => {
+		const copy = { id: 'a', origin: { projectId: 7 } };
+		expect(installsVariant(copy, 7)).toBe(true);
+		expect(installsVariant(copy, 8)).toBe(false);
 	});
 
-	it('reports a version saved from the copy to its source project', () => {
-		const copy = {
-			id: 'a',
-			commit: 'w3',
-			sourceLink: {
-				projectId: 7,
-				versions: {
-					v2: { commit: 'm2', workingCommit: 'w2' },
-					v3: { commit: 'm3', workingCommit: 'w3' }
-				}
-			}
+	it('matches a copy that publishes to the project', () => {
+		expect(installsVariant({ id: 'a', sourceLink: { projectId: 7 } }, 7)).toBe(true);
+	});
+
+	it('treats a fork as another variant', () => {
+		const fork = {
+			id: 'f',
+			origin: { projectId: 7 },
+			marketplace: { projectId: 9 },
+			sourceLink: { projectId: 9 }
 		};
-		expect(heldVersion(copy, 7)).toBe('v3');
+		expect(installsVariant(fork, 7)).toBe(false);
+		expect(installsVariant(fork, 9)).toBe(true);
 	});
 });

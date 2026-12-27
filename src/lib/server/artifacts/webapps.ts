@@ -378,9 +378,13 @@ export async function prepareAppImport(url: string, ref: string, extra: ImportOr
 	return stage(basename(new URL(remote).pathname).replace(/\.git$/, ''), { remote, ref }, extra);
 }
 
-/** Stage the newest tag of a listed marketplace project for the normal install review. */
-export async function prepareMarketplaceInstall(projectId: number, tag?: string) {
-	const listed = await marketplace.find(projectId, tag);
+/**
+ * Stage a listed Marketplace variant for the normal install review. The install records the
+ * project as its origin and starts at the newest verified version. Other versions are fetched by
+ * verified tag from the same project when the operator runs them.
+ */
+export async function prepareMarketplaceInstall(projectId: number) {
+	const listed = await marketplace.find(projectId);
 	const origin = { projectId, path: listed.path, webUrl: listed.webUrl, forkOf: listed.forkOf };
 	return prepareAppImport(
 		await marketplace.checkedRemote(listed.httpUrl, listed.path),
