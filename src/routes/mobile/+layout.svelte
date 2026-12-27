@@ -52,15 +52,17 @@
 	const FULL_SCREEN = [
 		'/mobile/terminals/[id]',
 		'/mobile/terminals/brain/',
-		'/mobile/services/view'
+		'/mobile/services/view',
+		'/mobile/artifacts/view'
 	];
 
 	/** The tab of the current route; the full-screen terminal has none. */
 	const section = $derived.by(() => {
 		const id = page.route.id ?? '';
 		if (FULL_SCREEN.some((prefix) => id.startsWith(prefix))) return null;
-		if (id.startsWith('/mobile/services')) return 'containers';
-		for (const tab of ['brimi', 'containers', 'workspaces', 'terminals', 'brain'] as const)
+		if (id.startsWith('/mobile/services') || id.startsWith('/mobile/workspaces'))
+			return 'containers';
+		for (const tab of ['brimi', 'containers', 'artifacts', 'terminals', 'brain'] as const)
 			if (id.startsWith(`/mobile/${tab}`)) return tab;
 		return null;
 	});

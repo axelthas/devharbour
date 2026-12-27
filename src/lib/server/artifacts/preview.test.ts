@@ -2,6 +2,7 @@ import { execFileSync } from 'node:child_process';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
+import { PassThrough } from 'node:stream';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { validPreview } from './preview';
 
@@ -147,7 +148,7 @@ describe('artifact PNG preview', () => {
 		const runner = await import('./runner');
 		const containerId = 'a'.repeat(64);
 		const container = docker.getContainer(containerId);
-		const putArchive = vi.spyOn(container, 'putArchive').mockResolvedValue(undefined);
+		const putArchive = vi.spyOn(container, 'putArchive').mockResolvedValue(new PassThrough());
 		const start = vi.spyOn(runner, 'startDraftApp').mockResolvedValue({
 			container: containerId,
 			workspace: 'preview-test'

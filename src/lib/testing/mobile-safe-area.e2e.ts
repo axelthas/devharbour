@@ -62,8 +62,7 @@ for (const device of DEVICES) {
 					const colour = theme === 'light' ? 'rgb(236, 239, 244)' : 'rgb(46, 52, 64)';
 					const tabs = [
 						{ id: 'containers', label: 'Containers' },
-						{ id: 'workspaces', label: 'Workspaces' },
-						{ id: 'services', label: 'Services' },
+						{ id: 'artifacts', label: 'Artifacts' },
 						{ id: 'terminals', label: 'Terminals' },
 						{ id: 'containers', label: 'Containers' }
 					];

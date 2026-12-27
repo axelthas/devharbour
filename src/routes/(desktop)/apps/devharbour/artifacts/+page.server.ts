@@ -1,5 +1,4 @@
 import type { PublishedRelease } from '$lib/artifactRelease';
-import { installsVariant } from '$lib/artifactMarketplace';
 import { error, fail, redirect } from '@sveltejs/kit';
 import { pageLibrary } from '$lib/server/artifacts/pages';
 import { saveArtifactSecret } from '$lib/server/artifacts/secrets';
@@ -32,7 +31,6 @@ import {
 	connectWebAppNetwork,
 	describeWebApp,
 	replaceWebAppPreview,
-	prepareMarketplaceInstall,
 	prepareMarketplaceFork,
 	webAppVersion,
 	disconnectWebAppNetwork,
@@ -42,7 +40,10 @@ import {
 	discardWebAppChanges,
 	webAppPublishedTag
 } from '$lib/server/artifacts/webapps';
-import type { AppBinding } from '$lib/server/artifacts/bindings';
+import {
+	installMarketplaceVariant,
+	marketplaceReviewBindings
+} from '$lib/server/artifacts/marketplaceInstall';
 import type { Actions, PageServerLoad } from './$types';
 import { artifactEditable, type EditableArtifact } from '$lib/server/artifacts/ownership';
 
@@ -452,38 +453,7 @@ export const actions: Actions = {
 		try {
 			const form = await request.formData();
 			const project = projectId(form);
-			// Install the variant, not a version. The install holds the repository of the project and
-			// opens at its newest verified version. The Versions tab runs the other versions. A
-			// requested tag from an older page is ignored.
-			const listed = await marketplace.find(project);
-			// One Library install per variant. A second copy of the same variant is a fork.
-			const copies = [...(await listWebApps()), ...(await pageLibrary.list())];
-			if (copies.some((copy) => installsVariant(copy, project)))
-				throw new Error(`${listed.name} is already in your Library. Open it there, or fork it.`);
-			if (listed.kind === 'page') {
-				view = 'page';
-				const { listed: installed, html } = await marketplace.pageContent(project);
-				const origin = {
-					projectId: project,
-					path: installed.path,
-					webUrl: installed.webUrl,
-					forkOf: installed.forkOf
-				};
-				({ id } = await pageLibrary.install(installed.name, html, installed.description, origin, {
-					tag: installed.tag,
-					sourceCommit: installed.commit
-				}));
-				const image = await marketplace.preview(project, installed.tag);
-				await pageLibrary.replacePreview(id, image);
-			} else {
-				const staged = await prepareMarketplaceInstall(project);
-				id = staged.id;
-				view = 'review';
-				if (staged.manifest.needs.length === 0) {
-					await installWebApp(id, []);
-					view = 'app';
-				}
-			}
+			({ id, view } = await installMarketplaceVariant(project));
 		} catch (cause) {
 			return failure(cause, 'Could not install the listed artifact.');
 		}
@@ -573,17 +543,8 @@ export const actions: Actions = {
 			id = field(form, 'id');
 			const review = await appReview(id);
 			if (!review) throw new Error('Review expired. Check the repository again.');
-			const bindings: AppBinding[] = [];
 			const needs = !review.change || review.change.requiresBindings ? review.manifest.needs : [];
-			for (const need of needs) {
-				const target = field(form, `${need.key}_target`);
-				if (!target) continue;
-				const [containerId, networkId, extra] = target.split(':');
-				if (!ID.test(containerId) || !ID.test(networkId ?? '') || extra !== undefined)
-					throw new Error('Choose a valid service.');
-				const port = Number(field(form, `${need.key}_port`));
-				bindings.push({ need: need.key, containerId, networkId, port });
-			}
+			const bindings = marketplaceReviewBindings(form, needs);
 			versionRun = Boolean(review.change?.runVersion);
 			if (review.change) id = await applyAppChange(id, bindings);
 			else await installWebApp(id, bindings);
