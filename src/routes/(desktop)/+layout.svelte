@@ -2162,8 +2162,12 @@
 										container={page.params.id}
 										title={vscodeDevContainer?.projectName ??
 											vscodeDevTunnel?.title ??
-											'the container'}
-										running={vscodeDevContainer?.state === 'running'}
+											(page.url.searchParams.get('runner') === 'artifact'
+												? 'this web app branch'
+												: 'the container')}
+										running={vscodeDevContainer
+											? vscodeDevContainer.state === 'running'
+											: page.url.searchParams.get('runner') === 'artifact'}
 									/>
 								{/if}
 								<AppTerminals

@@ -20,6 +20,11 @@ illustrates the layout; its data is simulated.
   `/containers/<id>/editor`. code-server runs in that container. In a devcontainer it
   runs as the remote user and opens the workspace folder. In another container it runs
   as the container's default user and opens the image working directory.
+- **Web app branch.** **Open with > Editor** in the header of a running web app branch opens
+  `/containers/<runner>/editor` for its draft runner. code-server runs as `node` and opens
+  `/app`. The server accepts a web app container only as a verified, editable branch runner;
+  see [Open a branch in an editor](../feature_artifacts/feature_specification_artifacts.md#open-a-branch-in-an-editor).
+  The runner has a read-only root file system, so it uses the read-only runtime volume.
 - **Workspace.** The built-in Editor entry at the top of the dock and **Open with > Editor** on a
   local repository or workspace folder open `/apps/devharbour/editor`. code-server runs
   in a companion container from the DevHarbour image. The companion has the workspace

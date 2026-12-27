@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import type Docker from 'dockerode';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { execCapture } from '../editor/exec.js';
-import { privateFilesTar } from '../editor/runtime.js';
+import { EDITOR_ROOT, EDITOR_VOLUME, privateFilesTar } from '../editor/runtime.js';
 import { APP_SECRET_DIR } from './secrets.js';
 import type { planBindings } from './bindings.js';
 
@@ -449,7 +449,12 @@ export async function startDraftApp(
 				[ROLE_LABEL]: 'draft',
 				[BUILD_LABEL]: name
 			},
-			HostConfig: { ...isolatedHost(primary.Name), Mounts: [mount(name, '/app', false)] }
+			// The workspace stays the only writable mount. The read-only editor runtime lets the
+			// operator open the branch in the Editor or vscode.dev without a copy into the root file system.
+			HostConfig: {
+				...isolatedHost(primary.Name),
+				Mounts: [mount(name, '/app', false), mount(EDITOR_VOLUME, EDITOR_ROOT, true)]
+			}
 		});
 		await joinNetworks(docker, container, networkIds, new Set([primary.Id]));
 		if (source) await container.putArchive(source, { path: '/app', copyUIDGID: '1' });

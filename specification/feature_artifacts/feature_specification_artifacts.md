@@ -315,6 +315,32 @@ DevHarbour has exactly two artifact kinds. Each kind has a fixed contract.
 - The Versions tab shows each branch below the version that it starts from.
 - A working copy from an earlier release becomes the branch `working-copy`.
 
+### Open a branch in an editor
+
+![Open with menu of a running web app branch, and the branch in the Editor](mockups/open-branch-with.svg)
+
+- The header of a running branch of an editable web app has **Open with**. Each choice opens
+  `/app` in the draft runner of that branch:
+  - **Editor** opens `/containers/<runner>/editor`. code-server runs in the draft runner as
+    `node`, the runner user. See the [Editor](../feature_editor/feature_specification_editor.md).
+  - **VS Code** is a `vscode://` link that attaches local VS Code to the draft runner, over
+    SSH when `VSCODE_SSH_HOST` is set.
+  - **vscode.dev** appears only when the `vscode-dev` setting is on. It opens the
+    [vscode.dev tunnel](../feature_vscode_dev/feature_specification_vscode_dev.md) page of the
+    draft runner. The tunnel needs the internet network of the app.
+- A version tab, a paused branch and a read-only install have no **Open with**.
+- An editor writes only the branch working tree. **Commit changes**, **Discard** and the release
+  steps stay the review point. A published version does not change.
+- A draft runner mounts the editor runtime volume read-only at `/opt/devharbour/editor`. The
+  workspace stays its only writable mount. A runner that started before this mount refuses an
+  editor until the operator pauses and resumes the branch.
+- The server resolves an editor target from live Docker state. It accepts a web app container
+  only when its role is `draft`, the app record names that exact runner, Docker confirms the
+  ownership labels, the branch is running and the operator can edit the app. Published runners
+  and helper containers are refused.
+- An editor keeps a branch active: its process counts as activity of the draft runner. code-server
+  stops after its idle time; then the draft idle time applies.
+
 ## Interfaces and constraints
 
 - **Agent tools.** Both DevHarbour MCP listeners add tools to create, list, read, save and publish
@@ -373,6 +399,7 @@ DevHarbour has exactly two artifact kinds. Each kind has a fixed contract.
   access declarations, stay in the Inspector and offer a separate connections review. Confirm switching keeps history and does not restore revoked permissions.
 - Stop a web app version. Its runner is removed; the other running versions, the artifact, its versions and bindings remain.
 - Create two branches from different versions. Each preview shows its base version. Delete one branch: its container is removed and the other branch remains.
+- Open a running branch with **Open with > Editor**. Edit a file and confirm that the branch view shows it as an uncommitted change and the published version is unchanged. Open a published runner with `POST /api/editor`; it is refused.
 - Merge a branch (`branchMerge.test.ts`): fast-forward, clean merge, conflict report and overwrite that keeps history.
 - Run two versions of one web app. Both runners serve at the same time. View the first version again and confirm that its runner was not restarted. Confirm that its preview page was not reloaded.
 

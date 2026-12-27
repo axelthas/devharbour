@@ -31,6 +31,14 @@ default.
     10 tunnels. At that limit, the VS Code CLI deletes an unused tunnel of the account.
 - DevHarbour records the acceptance with its time and the CLI version in its data volume.
 
+### Web app branches
+
+- **Open with > vscode.dev** on a running web app branch opens the page of its draft runner.
+  The server applies the branch checks of the
+  [Editor](../feature_editor/feature_specification_editor.md). The CLI keeps its sign-in below
+  `HOME=/tmp` of the runner, so the sign-in ends when the branch pauses. A Brain grant to the
+  same branch runs as the same user and can read that sign-in.
+
 ### Start
 
 - **vscode.dev** on a running container row, in **Open with**, and in the header of a

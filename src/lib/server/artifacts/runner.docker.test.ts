@@ -64,7 +64,13 @@ describe.skipIf(!image)('isolated artifact runner (Docker)', () => {
 			const info = await docker.getContainer(draft.container).inspect();
 			expect(Object.keys(info.NetworkSettings.Networks)).toEqual(['devharbour-apps']);
 			expect(info.Config.User).toBe('node');
-			expect(info.Mounts.map(({ Destination }) => Destination)).toEqual(['/app']);
+			expect(info.Mounts.map(({ Destination }) => Destination).sort()).toEqual([
+				'/app',
+				'/opt/devharbour/editor'
+			]);
+			expect(
+				info.Mounts.find(({ Destination }) => Destination === '/opt/devharbour/editor')?.RW
+			).toBe(false);
 			const before = await execCapture(draft.container, [
 				'node',
 				'-e',

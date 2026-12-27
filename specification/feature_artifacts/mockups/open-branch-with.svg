@@ -1,0 +1,101 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="720" viewBox="0 0 1200 720" font-family="Inter, 'DejaVu Sans', system-ui, sans-serif">
+  <title>Proposed Open with menu on a web app branch</title>
+  <desc>The web app header of a running branch has an Open with menu with Editor, VS Code and vscode.dev. The editor route then shows the branch in code-server.</desc>
+  <defs>
+    <filter id="menu" x="-20%" y="-20%" width="140%" height="150%">
+      <feDropShadow dx="0" dy="1" stdDeviation="0.6" flood-color="#000" flood-opacity="0.45"/>
+      <feDropShadow dx="0" dy="10" stdDeviation="14" flood-color="#000" flood-opacity="0.35"/>
+    </filter>
+  </defs>
+  <rect width="1200" height="720" fill="#242933"/>
+  <!-- Window -->
+  <rect x="24" y="24" width="1152" height="452" rx="14" fill="#2e3440" stroke="#434c5e"/>
+  <rect x="24" y="24" width="60" height="452" rx="14" fill="#3b4252"/>
+  <rect x="70" y="24" width="14" height="452" fill="#3b4252"/>
+  <g fill="#4c566a"><rect x="40" y="46" width="28" height="28" rx="8"/><rect x="40" y="94" width="28" height="28" rx="8"/><rect x="40" y="142" width="28" height="28" rx="8" fill="#5e81ac"/><rect x="40" y="190" width="28" height="28" rx="8"/></g>
+  <!-- Header -->
+  <line x1="84" y1="80" x2="1176" y2="80" stroke="#434c5e"/>
+  <path d="M112 46 l-6 6 l6 6 M106 52 h12" fill="none" stroke="#d8dee9" stroke-width="1.6" stroke-linecap="round"/>
+  <circle cx="137" cy="52" r="7" fill="none" stroke="#d8dee9" stroke-opacity="0.6" stroke-width="1.6"/>
+  <text x="154" y="57" font-size="15" font-weight="600" fill="#eceff4">METAR Pocket</text>
+  <rect x="266" y="42" width="54" height="22" rx="11" fill="#ebcb8b" fill-opacity="0.22"/>
+  <text x="293" y="57" font-size="12" text-anchor="middle" fill="#ebcb8b">Draft</text>
+  <text x="556" y="57" font-size="12" fill="#d8dee9" fill-opacity="0.6">Branch <tspan font-family="'DejaVu Sans Mono', monospace">wind-rose</tspan> · edit in <tspan font-family="'DejaVu Sans Mono', monospace">/app</tspan></text>
+  <!-- Open with (pressed) -->
+  <rect x="790" y="38" width="106" height="30" rx="8" fill="#434c5e" stroke="#88c0d0" stroke-opacity="0.7"/>
+  <text x="806" y="58" font-size="13" font-weight="600" fill="#eceff4">Open with</text>
+  <path d="M877 50 l5 5 l5 -5" fill="none" stroke="#eceff4" stroke-width="1.6"/>
+  <rect x="906" y="38" width="132" height="30" rx="8" fill="#5e81ac"/>
+  <text x="972" y="58" font-size="13" font-weight="600" text-anchor="middle" fill="#eceff4">Commit changes</text>
+  <rect x="1046" y="38" width="66" height="30" rx="8" fill="none" stroke="#4c566a"/>
+  <text x="1079" y="58" font-size="13" text-anchor="middle" fill="#d8dee9">Pause</text>
+  <line x1="1122" y1="43" x2="1122" y2="63" stroke="#434c5e"/>
+  <rect x="1132" y="40" width="26" height="26" rx="7" fill="none" stroke="#4c566a"/>
+  <!-- Strip -->
+  <rect x="84" y="80" width="1092" height="40" fill="#2b303b"/>
+  <line x1="84" y1="120" x2="1176" y2="120" stroke="#434c5e"/>
+  <text x="112" y="105" font-size="12" fill="#d8dee9" fill-opacity="0.7">v3</text>
+  <rect x="150" y="86" width="118" height="34" rx="6" fill="#2e3440"/>
+  <rect x="150" y="86" width="118" height="2" fill="#5e81ac"/>
+  <text x="170" y="108" font-size="12" font-weight="600" fill="#ebcb8b" font-family="'DejaVu Sans Mono', monospace">wind-rose</text>
+  <!-- Draft preview -->
+  <rect x="108" y="140" width="1044" height="316" rx="10" fill="#eceff4"/>
+  <text x="140" y="184" font-size="22" font-weight="700" fill="#2e3440">BIRK</text>
+  <text x="140" y="210" font-size="13" fill="#4c566a" font-family="'DejaVu Sans Mono', monospace">METAR BIRK 271030Z 13014KT 9999 FEW030 M02/M06 Q1004</text>
+  <circle cx="300" cy="330" r="86" fill="none" stroke="#d8dee9" stroke-width="2"/>
+  <circle cx="300" cy="330" r="52" fill="none" stroke="#d8dee9" stroke-width="1.5"/>
+  <path d="M300 330 L352 288" stroke="#5e81ac" stroke-width="6" stroke-linecap="round"/>
+  <text x="300" y="236" font-size="11" text-anchor="middle" fill="#4c566a">N</text>
+  <text x="440" y="318" font-size="34" font-weight="700" fill="#2e3440">130° 14 kt</text>
+  <text x="440" y="344" font-size="13" fill="#4c566a">Wind rose: change in progress on this branch</text>
+  <!-- Menu -->
+  <g filter="url(#menu)">
+    <rect x="726" y="76" width="300" height="214" rx="12" fill="#3b4252" stroke="#4c566a"/>
+  </g>
+  <text x="744" y="100" font-size="11" fill="#d8dee9" fill-opacity="0.6">Branch wind-rose · files in /app</text>
+  <rect x="734" y="110" width="284" height="40" rx="8" fill="#434c5e"/>
+  <rect x="748" y="121" width="18" height="18" rx="4" fill="none" stroke="#88c0d0" stroke-width="1.8"/>
+  <text x="778" y="135" font-size="13" font-weight="600" fill="#eceff4">Editor</text>
+  <text x="1004" y="135" font-size="11" text-anchor="end" fill="#d8dee9" fill-opacity="0.65">code-server here</text>
+  <text x="755" y="174" font-size="13" fill="#d8dee9">&lt;/&gt;</text>
+  <text x="778" y="174" font-size="13" font-weight="600" fill="#eceff4">VS Code</text>
+  <text x="1004" y="174" font-size="11" text-anchor="end" fill="#d8dee9" fill-opacity="0.65">attach · /app</text>
+  <circle cx="757" cy="208" r="8" fill="none" stroke="#b48ead" stroke-width="1.8"/>
+  <text x="778" y="213" font-size="13" font-weight="600" fill="#eceff4">vscode.dev</text>
+  <text x="1004" y="213" font-size="11" text-anchor="end" fill="#d8dee9" fill-opacity="0.65">through a tunnel</text>
+  <line x1="744" y1="232" x2="1008" y2="232" stroke="#4c566a"/>
+  <text x="744" y="254" font-size="11" fill="#d8dee9" fill-opacity="0.7">Commit changes here when you are done.</text>
+  <text x="744" y="272" font-size="11" fill="#d8dee9" fill-opacity="0.7">Published versions stay unchanged.</text>
+  <!-- Callouts -->
+  <g font-size="12" fill="#eceff4">
+    <circle cx="1052" cy="130" r="11" fill="#88c0d0"/><text x="1052" y="134" text-anchor="middle" fill="#2e3440" font-weight="700">1</text>
+    <circle cx="1052" cy="169" r="11" fill="#88c0d0"/><text x="1052" y="173" text-anchor="middle" fill="#2e3440" font-weight="700">2</text>
+    <circle cx="1052" cy="208" r="11" fill="#b48ead"/><text x="1052" y="212" text-anchor="middle" fill="#2e3440" font-weight="700">3</text>
+  </g>
+  <!-- Editor route -->
+  <rect x="24" y="500" width="1152" height="196" rx="14" fill="#2e3440" stroke="#434c5e"/>
+  <rect x="24" y="500" width="1152" height="52" rx="14" fill="#2e3440"/>
+  <line x1="24" y1="552" x2="1176" y2="552" stroke="#434c5e"/>
+  <rect x="44" y="516" width="18" height="18" rx="4" fill="none" stroke="#d8dee9" stroke-width="1.6"/>
+  <text x="74" y="524" font-size="14" font-weight="600" fill="#eceff4">Editor</text>
+  <text x="74" y="541" font-size="11" fill="#d8dee9" fill-opacity="0.7">METAR Pocket · wind-rose · code-server as node</text>
+  <rect x="926" y="512" width="104" height="28" rx="8" fill="none" stroke="#4c566a"/><text x="978" y="531" font-size="12" text-anchor="middle" fill="#d8dee9">Unload</text>
+  <rect x="1040" y="512" width="116" height="28" rx="8" fill="none" stroke="#4c566a"/><text x="1098" y="531" font-size="12" text-anchor="middle" fill="#bf616a">Stop editor</text>
+  <rect x="44" y="566" width="200" height="116" rx="6" fill="#3b4252"/>
+  <g font-size="12" fill="#d8dee9" font-family="'DejaVu Sans Mono', monospace">
+    <text x="58" y="590" fill-opacity="0.6">APP</text>
+    <text x="58" y="612">› src</text>
+    <text x="74" y="632" fill="#88c0d0">WindRose.svelte</text>
+    <text x="58" y="652">devharbour.app.json</text>
+    <text x="58" y="672">package.json</text>
+  </g>
+  <rect x="256" y="566" width="900" height="116" rx="6" fill="#272c36"/>
+  <g font-size="13" font-family="'DejaVu Sans Mono', monospace">
+    <text x="276" y="594" fill="#81a1c1">&lt;script <tspan fill="#8fbcbb">lang</tspan>=<tspan fill="#a3be8c">"ts"</tspan>&gt;</text>
+    <text x="292" y="616" fill="#d8dee9"><tspan fill="#81a1c1">let</tspan> { direction, speed } = $props();</text>
+    <text x="292" y="638" fill="#d8dee9"><tspan fill="#81a1c1">const</tspan> angle = $derived(direction - <tspan fill="#b48ead">90</tspan>);</text>
+    <text x="276" y="660" fill="#81a1c1">&lt;/script&gt;</text>
+  </g>
+  <circle cx="938" cy="668" r="4" fill="#a3be8c"/>
+  <text x="1140" y="672" font-size="11" text-anchor="end" fill="#a3be8c">saved to /app · 1 uncommitted file</text>
+</svg>

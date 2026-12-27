@@ -136,6 +136,8 @@ configuration file. Do not pass options on the command line.
 - **vscode.dev** is off by default. Enable **vscode.dev** in Settings and recreate
   DevHarbour. The control then appears on running containers and in **Open with**.
   Editor traffic passes Microsoft dev tunnels, and you sign in with GitHub.
+- A running web app branch has **Open with** in its header. It opens the branch files in
+  the Editor, in local VS Code, or in vscode.dev when it is enabled.
 
 ### AI and optional devcontainer services
 
