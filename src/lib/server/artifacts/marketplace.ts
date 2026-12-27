@@ -28,12 +28,14 @@ import {
 	type OAuthGrant
 } from './marketplaceOAuth.js';
 
+const LEGACY_SOURCE_TOPIC = 'devharbour-artifact-source';
 export const DEFAULT_TOPIC = 'devharbour-artifact';
 const HOST = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$/;
 const SEGMENT = '[A-Za-z0-9](?:[A-Za-z0-9_.-]{0,98}[A-Za-z0-9_])?';
 const NAMESPACE = new RegExp(`^${SEGMENT}(?:/${SEGMENT}){0,19}$`);
 const TOPIC = /^[a-z0-9][a-z0-9-]{0,63}$/;
 const SLUG = /^[a-z0-9](?:[a-z0-9-]{0,98}[a-z0-9])?$/;
+const MARKER = /^marketplace\/(v[1-9][0-9]{0,8})$/;
 const TAG = /^v([1-9][0-9]{0,8})$/;
 const MAX_TOKEN = 1024;
 const MAX_GRANT = 16_384;
@@ -106,6 +108,7 @@ export interface ForgeProject {
 	webUrl: string;
 	httpUrl: string;
 	empty: boolean;
+	defaultBranch?: string;
 	forkOf?: number;
 }
 
@@ -118,12 +121,14 @@ export interface GitLabProject {
 	http_url_to_repo: string;
 	last_activity_at?: string;
 	empty_repo?: boolean;
+	default_branch?: string;
 	topics?: string[];
 	import_status?: string;
 	forked_from_project?: { id: number } | null;
 }
 
 interface GitLabTag {
+	message?: string | null;
 	name: string;
 	commit?: { id?: string; committed_date?: string };
 }
@@ -196,6 +201,8 @@ export function parseMarketplaceSource(input: Record<string, unknown>): Marketpl
 	}
 	const topic =
 		typeof input.topic === 'string' && input.topic.trim() ? input.topic.trim() : DEFAULT_TOPIC;
+	if (topic === LEGACY_SOURCE_TOPIC)
+		throw new MarketplaceError('The source topic cannot be used to list releases.');
 	if (!TOPIC.test(topic)) {
 		throw new MarketplaceError('Use a topic of lowercase letters, digits and hyphens.');
 	}
@@ -310,6 +317,7 @@ function project(value: GitLabProject): ForgeProject {
 		webUrl: value.web_url,
 		httpUrl: value.http_url_to_repo,
 		empty: Boolean(value.empty_repo),
+		defaultBranch: value.default_branch,
 		forkOf: value.forked_from_project?.id
 	};
 }
@@ -553,23 +561,95 @@ export function createMarketplace(
 			);
 			throw failure;
 		}
-		return (response.status === 204 ? undefined : await response.json()) as T;
+		return (
+			response.status === 204 || init.method === 'HEAD' ? undefined : await response.json()
+		) as T;
 	}
 
 	/** Return true for the not-found error of the API helper. */
 	const missing = (cause: unknown) =>
 		cause instanceof MarketplaceError && cause.message.startsWith('GitLab did not find');
 
+	/** Read a tag by exact name. The caller decides whether absence is expected. */
+	async function tagAt(id: number, name: string) {
+		return api<GitLabTag>(`/projects/${id}/repository/tags/${encodeURIComponent(name)}`).catch(
+			(cause) => {
+				if (missing(cause)) return undefined;
+				throw cause;
+			}
+		);
+	}
+
+	/** Create an immutable tag, or recover if a retry already created it at the same commit. */
+	async function writeTag(id: number, name: string, commit: string, message?: string) {
+		const matches = (tag?: GitLabTag) =>
+			tag?.commit?.id === commit && (!message || tag.message?.trim() === message);
+		const existing = await tagAt(id, name);
+		if (matches(existing)) return;
+		if (existing)
+			throw new MarketplaceError(
+				`${name} already exists and is not this release. No tag was moved.`
+			);
+		try {
+			await api(`/projects/${id}/repository/tags`, {
+				method: 'POST',
+				body: { tag_name: name, ref: commit, ...(message ? { message } : {}) }
+			});
+		} catch (cause) {
+			if (!matches(await tagAt(id, name))) throw cause;
+		}
+	}
+
+	/** Tag a backed-up commit without listing it. */
+	async function saveVersion(id: number, commit: string, fork = false) {
+		const { tag } = await versionFor(id, commit, fork);
+		if (!TAG.test(tag)) throw new MarketplaceError('No more version numbers are available.');
+		await writeTag(id, tag, commit);
+		return tag;
+	}
+
+	/** Mark one existing version as published. A fork cannot inherit another project's publication. */
+	async function publishVersion(id: number, name: string, commit: string, description: string) {
+		if (!TAG.test(name) || (await tagAt(id, name))?.commit?.id !== commit) {
+			throw new MarketplaceError(
+				'The saved version tag is missing or no longer matches its commit.'
+			);
+		}
+		await writeTag(id, `marketplace/${name}`, commit, `DevHarbour project ${id}`);
+		await listProject(id, description);
+	}
+
 	/** Read the newest version tag and manifest of one project. Invalid projects are skipped. */
 	async function listing(value: GitLabProject, configured: MarketplaceSource) {
 		const id = value.id;
-		const tags = await api<GitLabTag[]>(
-			`/projects/${id}/repository/tags?per_page=100&search=%5Ev`
+		const markers = await api<GitLabTag[]>(
+			`/projects/${id}/repository/tags?per_page=100&order_by=version&sort=desc&search=%5Emarketplace%2F`
 		).catch(() => []);
-		const tag = latestVersionTag(tags);
-		if (!tag?.commit?.id) return undefined;
+		const candidates = markers
+			.flatMap((marker) => {
+				const name = MARKER.exec(marker.name)?.[1];
+				const markerMessage = marker.message?.trim();
+				if (
+					!name ||
+					!marker.commit?.id ||
+					((value.forked_from_project || markerMessage?.startsWith('DevHarbour project ')) &&
+						markerMessage !== `DevHarbour project ${id}`)
+				)
+					return [];
+				return [{ ...marker, name }];
+			})
+			.sort((a, b) => Number(b.name.slice(1)) - Number(a.name.slice(1)));
+		let tag: GitLabTag | undefined;
+		for (const marker of candidates) {
+			const version = await tagAt(id, marker.name).catch(() => undefined);
+			if (version && version.commit?.id === marker.commit?.id) {
+				tag = version;
+				break;
+			}
+		}
+		if (!tag?.commit?.id || !/^[a-f0-9]{40}$/.test(tag.commit.id)) return undefined;
 		const file = await api<{ content?: string }>(
-			`/projects/${id}/repository/files/devharbour.app.json?ref=${encodeURIComponent(tag.name)}`
+			`/projects/${id}/repository/files/devharbour.app.json?ref=${encodeURIComponent(tag.commit.id)}`
 		).catch(() => undefined);
 		let manifest: { kind: 'webapp' | 'page'; description?: string; needs?: AppNeed[] };
 		try {
@@ -577,10 +657,16 @@ export function createMarketplace(
 				manifest = parseAppManifest(Buffer.from(file.content, 'base64').toString('utf8'));
 			else {
 				const page = await api<{ content?: string }>(
-					`/projects/${id}/repository/files/devharbour.page.json?ref=${encodeURIComponent(tag.name)}`
-				);
-				if (!page.content) return undefined;
-				manifest = parsePageManifest(Buffer.from(page.content, 'base64').toString('utf8'));
+					`/projects/${id}/repository/files/devharbour.page.json?ref=${encodeURIComponent(tag.commit.id)}`
+				).catch(() => undefined);
+				if (page?.content)
+					manifest = parsePageManifest(Buffer.from(page.content, 'base64').toString('utf8'));
+				else {
+					await api(`/projects/${id}/repository/files/index.html?ref=${tag.commit.id}`, {
+						method: 'HEAD'
+					});
+					manifest = { kind: 'page' };
+				}
 			}
 		} catch {
 			return undefined;
@@ -613,7 +699,7 @@ export function createMarketplace(
 	/** List every readable project with the topic below the browse root, grouped as families. */
 	async function list(refresh = false): Promise<MarketplaceListResult> {
 		const { configured } = await requireSource();
-		const key = JSON.stringify(configured);
+		const key = JSON.stringify({ configured, tagProtocol: 1 });
 		if (!refresh && !cache) {
 			const saved = await readFile(join(root, 'listing.json'), 'utf8')
 				.then((text) => JSON.parse(text) as typeof cache)
@@ -632,9 +718,13 @@ export function createMarketplace(
 			projects.push(...batch);
 			if (batch.length < 100) break;
 		}
-		const listings = (await limited(projects, 6, (value) => listing(value, configured))).filter(
-			(value): value is MarketplaceListing => Boolean(value)
-		);
+		const listings = (
+			await limited(projects, 6, (value) =>
+				value.topics?.includes(LEGACY_SOURCE_TOPIC)
+					? Promise.resolve(undefined)
+					: listing(value, configured)
+			)
+		).filter((value): value is MarketplaceListing => Boolean(value));
 		const result = {
 			families: groupFamilies(listings),
 			scanned: projects.length,
@@ -659,6 +749,7 @@ export function createMarketplace(
 	/** Reuse the publish project or create it in the publish namespace. Retries never duplicate it. */
 	async function ensureProject(input: {
 		existing?: number;
+		source?: boolean;
 		name: string;
 		projectName?: string;
 		slug: string;
@@ -685,6 +776,10 @@ export function createMarketplace(
 		);
 		if (found) {
 			const value = project(found);
+			if (!input.source && found.topics?.includes(LEGACY_SOURCE_TOPIC))
+				throw new MarketplaceError(
+					`${path} is a source repo. Choose another release project path.`
+				);
 			// GitLab keeps old paths of renamed projects as redirects to the new project.
 			if (value.path.toLowerCase() !== path.toLowerCase()) {
 				throw new MarketplaceError(
@@ -692,7 +787,7 @@ export function createMarketplace(
 				);
 			}
 			// An empty project is the result of an earlier attempt whose push failed: reuse it.
-			if (!value.empty) {
+			if (!value.empty || input.source) {
 				throw new MarketplaceError(`${path} already exists. Choose another project path.`);
 			}
 			return { ...value, created: false };
@@ -710,7 +805,8 @@ export function createMarketplace(
 					path: slug,
 					namespace_id: owner.id,
 					visibility: input.visibility,
-					description: input.description
+					description: input.description,
+					...(input.source ? { topics: [configured.topic] } : {})
 				}
 			});
 		const created = await create(name).catch(async (cause) => {
@@ -730,6 +826,32 @@ export function createMarketplace(
 			}
 		});
 		return { ...project(created), empty: true, created: true };
+	}
+
+	/** Resolve a previously allocated source project without silently switching host or path. */
+	async function sourceProject(link: {
+		projectId: number;
+		path: string;
+		host: string;
+		forkOf?: number;
+	}) {
+		const { configured } = await requireSource();
+		if (configured.host !== link.host)
+			throw new MarketplaceError('Reconnect to the original GitLab host before pushing.');
+		const value = await api<GitLabProject>(`/projects/${link.projectId}`);
+		if (
+			value.path_with_namespace !== link.path ||
+			!(link.forkOf
+				? value.forked_from_project?.id === link.forkOf
+				: (value.topics ?? []).some(
+						(topic) => topic === LEGACY_SOURCE_TOPIC || topic === configured.topic
+					))
+		) {
+			throw new MarketplaceError(
+				'The source project path or topic changed in GitLab. Restore it before pushing.'
+			);
+		}
+		return project(value);
 	}
 
 	/** Read a Page from the exact listed revision, without rendering or executing it. */
@@ -758,7 +880,7 @@ export function createMarketplace(
 	async function preview(projectId: number) {
 		const listed = await find(projectId);
 		if (!/^[a-f0-9]{40}$/.test(listed.commit)) return defaultPreview();
-		const cached = join(root, 'previews', `${projectId}-${listed.commit}.png`);
+		const cached = join(root, 'previews', `verified-${projectId}-${listed.commit}.png`);
 		const saved = await readFile(cached).catch(() => undefined);
 		if (saved && validPreview(saved)) return saved;
 		const file = await api<{ content?: string; size?: number }>(
@@ -772,22 +894,22 @@ export function createMarketplace(
 			file.content.length <= Math.ceil((PREVIEW_LIMIT * 4) / 3) + 8
 		) {
 			const decoded = Buffer.from(file.content, 'base64');
-			if (validPreview(decoded)) image = decoded;
+			if (decoded.length === file.size && validPreview(decoded)) image = decoded;
 		}
-		image ??= await defaultPreview();
-		// A commit never changes, so its image is cached for good, including the fallback.
+		// Do not cache a fallback after a temporary GitLab or connection failure.
+		if (!image) return defaultPreview();
 		await mkdir(join(root, 'previews'), { recursive: true, mode: 0o700 });
 		await writeFile(cached, image, { mode: 0o600 }).catch(() => {});
 		return image;
 	}
 
 	/** Return the tag that already names this commit, or the next free version tag. */
-	async function versionFor(projectId: number, commit: string) {
+	async function versionFor(projectId: number, commit: string, nextOnly = false) {
 		const tags = await api<GitLabTag[]>(
-			`/projects/${projectId}/repository/tags?per_page=100&search=%5Ev`
+			`/projects/${projectId}/repository/tags?per_page=100&order_by=version&sort=desc&search=%5Ev`
 		);
 		const same = tags.find((tag) => TAG.test(tag.name) && tag.commit?.id === commit);
-		if (same) return { tag: same.name, pushed: true };
+		if (same && !nextOnly) return { tag: same.name, pushed: true };
 		const latest = latestVersionTag(tags);
 		const next = latest ? Number(TAG.exec(latest.name)?.[1]) + 1 : 1;
 		return { tag: `v${next}`, pushed: false };
@@ -797,8 +919,18 @@ export function createMarketplace(
 	async function listProject(projectId: number, description: string) {
 		const { configured } = await requireSource();
 		const current = await api<GitLabProject>(`/projects/${projectId}`);
-		const topics = [...new Set([...(current.topics ?? []), configured.topic])];
-		await api(`/projects/${projectId}`, { method: 'PUT', body: { description, topics } });
+		const topics = [
+			...new Set([
+				...(current.topics ?? []).filter((topic) => topic !== LEGACY_SOURCE_TOPIC),
+				configured.topic
+			])
+		];
+		if (
+			description !== current.description ||
+			JSON.stringify(topics) !== JSON.stringify(current.topics ?? [])
+		) {
+			await api(`/projects/${projectId}`, { method: 'PUT', body: { description, topics } });
+		}
 		await forget();
 	}
 
@@ -825,37 +957,84 @@ export function createMarketplace(
 		return value.href;
 	}
 
-	/** Fork a listed project into the publish namespace and keep the fork unlisted until published. */
-	async function fork(projectId: number, slugValue: string) {
+	/** Fork a listed project and start a working branch at the displayed release. */
+	async function fork(
+		projectId: number,
+		input: { slug: string; name: string; namespace: string; commit: string }
+	) {
 		const { configured } = await requireSource();
 		const listed = await find(projectId);
-		const slug = projectSlug(slugValue);
-		const path = `${configured.publishTo}/${slug}`;
-		let value = await api<GitLabProject>(`/projects/${encodeURIComponent(path)}`).catch((cause) => {
-			if (missing(cause)) return undefined;
-			throw cause;
-		});
-		if (value && value.forked_from_project?.id !== projectId)
-			throw new MarketplaceError(`${path} already exists and is not this artifact's fork.`);
-		value ??= await api<GitLabProject>(`/projects/${projectId}/fork`, {
+		if (
+			input.commit !== listed.commit ||
+			!/^[a-f0-9]{40}$/.test(listed.commit) ||
+			!TAG.test(listed.tag)
+		)
+			throw new MarketplaceError('The listed version changed. Reopen the artifact before forking.');
+		const destination = namespace(input.namespace || configured.publishTo, 'Fork namespace');
+		if (
+			destination !== configured.browseRoot &&
+			!destination.startsWith(`${configured.browseRoot}/`)
+		)
+			throw new MarketplaceError(
+				'Choose a fork namespace inside Browse from so it can be listed later.'
+			);
+		const slug = projectSlug(input.slug);
+		const name = input.name.trim();
+		if (!name || name.length > 80)
+			throw new MarketplaceError('Use a fork name of 1 to 80 characters.');
+		const path = `${destination}/${slug}`;
+		const existing = await api<GitLabProject>(`/projects/${encodeURIComponent(path)}`).catch(
+			(cause) => {
+				if (missing(cause)) return undefined;
+				throw cause;
+			}
+		);
+		if (existing)
+			throw new MarketplaceError(
+				`${path} already exists. Open it in GitLab or choose another destination.`
+			);
+		let value = await api<GitLabProject>(`/projects/${projectId}/fork`, {
 			method: 'POST',
-			body: { namespace_path: configured.publishTo, path: slug, name: listed.name }
+			body: { namespace_path: destination, path: slug, name, mr_default_target_self: false }
+		}).catch((cause) => {
+			if (cause instanceof MarketplaceError && cause.message.includes('HTTP 409')) {
+				throw new MarketplaceError(
+					'GitLab reported a fork conflict. Check for an existing fork or choose another namespace.'
+				);
+			}
+			throw cause;
 		});
 		for (let attempt = 0; value.import_status && value.import_status !== 'finished'; attempt++) {
 			if (value.import_status === 'none') break;
 			if (value.import_status === 'failed' || attempt >= 30) {
-				throw new MarketplaceError('GitLab did not finish the fork. Try again later.');
+				throw new MarketplaceError(`GitLab did not finish ${path}. Check the fork in GitLab.`);
 			}
 			await new Promise((resolve) => setTimeout(resolve, 1000));
 			value = await api<GitLabProject>(`/projects/${value.id}`);
 		}
-		// A fork copies topics. Remove the discovery topic so the fork is listed only once published.
-		const topics = (value.topics ?? []).filter((topic) => topic !== configured.topic);
-		if (topics.length !== (value.topics ?? []).length) {
-			await api(`/projects/${value.id}`, { method: 'PUT', body: { topics } });
-		}
-		await forget();
-		return { fork: { ...project(value), forkOf: projectId }, listed };
+		// Fork creation responses can omit relationship details; verify the project before writing a branch.
+		if (!value.forked_from_project) value = await api<GitLabProject>(`/projects/${value.id}`);
+		if (
+			value.id === projectId ||
+			value.path_with_namespace !== path ||
+			value.forked_from_project?.id !== projectId
+		)
+			throw new MarketplaceError(`GitLab did not confirm ${path} as a fork of this artifact.`);
+		// Leave GitLab's copied default branch and tags untouched. The fork can publish its own markers later.
+		const branch = `devharbour/${listed.tag}-${listed.commit.slice(0, 12)}`;
+		const created = await api<{ commit?: { id?: string } }>(
+			`/projects/${value.id}/repository/branches`,
+			{ method: 'POST', body: { branch, ref: listed.commit } }
+		).catch((cause: unknown) => {
+			throw new MarketplaceError(
+				`GitLab created ${path} but could not create its working branch. ${cause instanceof MarketplaceError ? cause.message : ''}`.trim()
+			);
+		});
+		if (created.commit?.id !== listed.commit)
+			throw new MarketplaceError(
+				`The working branch in ${path} does not match the published version.`
+			);
+		return { fork: project(value), listed, branch, name };
 	}
 
 	/**
@@ -1002,7 +1181,10 @@ export function createMarketplace(
 		checkedRemote,
 		preview,
 		ensureProject,
+		sourceProject,
 		versionFor,
+		saveVersion,
+		publishVersion,
 		listProject,
 		fork,
 		gitEnv

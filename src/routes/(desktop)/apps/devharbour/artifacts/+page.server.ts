@@ -8,6 +8,7 @@ import {
 	appReview,
 	appServiceTargets,
 	appSummary,
+	backupWebApp,
 	createWebApp,
 	deleteWebApp,
 	editWebApp,
@@ -26,8 +27,8 @@ import {
 	describeWebApp,
 	replaceWebAppPreview,
 	prepareMarketplaceInstall,
-	prepareMarketplaceRemix,
-	publishWebApp,
+	prepareMarketplaceFork,
+	webAppVersion,
 	disconnectWebAppNetwork,
 	webAppNetworks,
 	webAppPublishedTag
@@ -154,6 +155,33 @@ function projectId(form: FormData) {
 }
 
 export const actions: Actions = {
+	backupSource: async ({ request }) => {
+		let id: string | undefined;
+		try {
+			const form = await request.formData();
+			id = field(form, 'id');
+			const kind = field(form, 'kind');
+			const options = {
+				slug: field(form, 'slug'),
+				projectName: String(form.get('projectName') ?? '').trim() || undefined,
+				visibility:
+					form.get('visibility') === 'internal' ? ('internal' as const) : ('private' as const)
+			};
+			if (kind === 'page') await pageLibrary.backup(id, options);
+			else if (kind === 'webapp') await backupWebApp(id, options);
+			else throw new Error('Choose a Page or web app.');
+			return { sourceBackedUp: true };
+		} catch (cause) {
+			return fail(400, {
+				sourceBackupId: id,
+				message:
+					cause instanceof MarketplaceError ||
+					(cause instanceof Error && cause.constructor === Error && !('code' in cause))
+						? cause.message
+						: 'Could not back up the artifact.'
+			});
+		}
+	},
 	describe: async ({ request }) => {
 		try {
 			const form = await request.formData();
@@ -208,44 +236,45 @@ export const actions: Actions = {
 		}
 		redirect(303, `${url.pathname}?view=marketplace`);
 	},
-	marketplacePublish: async ({ request, url }) => {
+	artifactVersion: async ({ request }) => {
 		let id: string | undefined;
-		let kind: string;
-		let published: { tag: string; projectName: string };
 		try {
 			const form = await request.formData();
 			id = field(form, 'id');
-			kind = field(form, 'kind');
-			const options = {
-				slug: String(form.get('slug') ?? '').trim() || undefined,
-				projectName: String(form.get('projectName') ?? '').trim() || undefined,
-				visibility:
-					form.get('visibility') === 'private' ? ('private' as const) : ('internal' as const)
+			const kind = field(form, 'kind');
+			const tag = String(form.get('tag') ?? '').trim() || undefined;
+			const result =
+				kind === 'page'
+					? await pageLibrary.version(id, tag)
+					: kind === 'webapp'
+						? await webAppVersion(id, tag)
+						: null;
+			if (!result) throw new Error('Choose a Page or web app.');
+			return {
+				versionArtifactId: id,
+				versionNotice: tag
+					? `Published ${result.tag} to Marketplace.`
+					: `Saved ${result.tag}. It is not listed until published.`
 			};
-			if (kind === 'page') published = await pageLibrary.publish(id, options);
-			else {
-				const app = await findWebApp(id);
-				if (!app?.description) throw new Error('Add a description before publishing.');
-				published = await publishWebApp(id, { description: app.description, ...options });
-			}
 		} catch (cause) {
-			return failure(cause, 'Could not publish the artifact.', id);
+			return fail(400, {
+				versionArtifactId: id,
+				message:
+					cause instanceof MarketplaceError ||
+					(cause instanceof Error && cause.constructor === Error && !('code' in cause))
+						? cause.message
+						: 'Could not save or publish the version.'
+			});
 		}
-		const query = new URLSearchParams({
-			[kind === 'page' ? 'page' : 'app']: id,
-			published: published.tag,
-			projectName: published.projectName
-		});
-		redirect(303, `${url.pathname}?${query}`);
 	},
 	marketplaceInstall: async ({ request, url }) => {
 		let id: string;
-		let kind: 'page' | 'webapp';
+		let view: 'page' | 'app' | 'review';
 		try {
 			const project = projectId(await request.formData());
 			const listed = await marketplace.find(project);
-			kind = listed.kind === 'page' ? 'page' : 'webapp';
-			if (kind === 'page') {
+			if (listed.kind === 'page') {
+				view = 'page';
 				const { html } = await marketplace.pageContent(project);
 				const origin = {
 					projectId: project,
@@ -256,24 +285,38 @@ export const actions: Actions = {
 				({ id } = await pageLibrary.install(listed.name, html, listed.description, origin));
 				const image = await marketplace.preview(project);
 				await pageLibrary.replacePreview(id, image);
-			} else ({ id } = await prepareMarketplaceInstall(project));
+			} else {
+				const staged = await prepareMarketplaceInstall(project);
+				id = staged.id;
+				view = 'review';
+				if (staged.manifest.needs.length === 0) {
+					await installWebApp(id, []);
+					view = 'app';
+				}
+			}
 		} catch (cause) {
-			return failure(cause, 'Could not review the listed artifact.');
+			return failure(cause, 'Could not install the listed artifact.');
 		}
-		redirect(303, `${url.pathname}?${kind === 'page' ? 'page' : 'review'}=${id}`);
+		redirect(303, `${url.pathname}?${view}=${id}`);
 	},
-	marketplaceRemix: async ({ request, url }) => {
+	marketplaceFork: async ({ request, url }) => {
 		let id: string;
-		let kind: 'page' | 'webapp';
+		let view: 'page' | 'app' | 'review';
 		try {
 			const form = await request.formData();
 			const project = projectId(form);
 			const listed = await marketplace.find(project);
-			kind = listed.kind === 'page' ? 'page' : 'webapp';
-			if (kind === 'page') {
+			const input = {
+				name: field(form, 'name'),
+				slug: field(form, 'slug'),
+				namespace: field(form, 'namespace'),
+				commit: field(form, 'commit')
+			};
+			if (listed.kind === 'page') {
+				view = 'page';
 				const { html } = await marketplace.pageContent(project);
 				const image = await marketplace.preview(project);
-				const { fork } = await marketplace.fork(project, field(form, 'slug'));
+				const { fork, branch, name } = await marketplace.fork(project, input);
 				const origin = {
 					projectId: project,
 					path: listed.path,
@@ -281,13 +324,37 @@ export const actions: Actions = {
 					forkOf: listed.forkOf
 				};
 				const own = { projectId: fork.id, path: fork.path, webUrl: fork.webUrl, forkOf: project };
-				({ id } = await pageLibrary.install(listed.name, html, listed.description, origin, own));
-				await pageLibrary.replacePreview(id, image);
-			} else ({ id } = await prepareMarketplaceRemix(project, field(form, 'slug')));
+				const remote = await marketplace.checkedRemote(fork.httpUrl, fork.path);
+				({ id } = await pageLibrary.installFork({
+					name,
+					html,
+					description: listed.description,
+					origin,
+					fork: own,
+					remote,
+					link: {
+						projectId: fork.id,
+						path: fork.path,
+						host: new URL(remote).hostname,
+						branch,
+						forkOf: project
+					},
+					expectedCommit: input.commit,
+					preview: image
+				}));
+			} else {
+				const staged = await prepareMarketplaceFork(project, input);
+				id = staged.id;
+				view = 'review';
+				if (staged.manifest.needs.length === 0) {
+					await installWebApp(id, []);
+					view = 'app';
+				}
+			}
 		} catch (cause) {
-			return failure(cause, 'Could not remix the listed artifact.');
+			return failure(cause, 'Could not fork the listed artifact.');
 		}
-		redirect(303, `${url.pathname}?${kind === 'page' ? 'page' : 'review'}=${id}`);
+		redirect(303, `${url.pathname}?${view}=${id}`);
 	},
 	secret: async ({ request, url }) => {
 		try {

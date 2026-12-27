@@ -68,3 +68,24 @@ describe('Page library', () => {
 		expect(await pages.preview('../agent')).toBeUndefined();
 	});
 });
+
+it('records the agent-provided subject and body in Page history', async () => {
+	const { mkdtemp, rm } = await import('node:fs/promises');
+	const { tmpdir } = await import('node:os');
+	const { execFileSync } = await import('node:child_process');
+	const path = await mkdtemp(join(tmpdir(), 'page-message-'));
+	try {
+		const library = createPageLibrary(path, join(path, 'sessions'));
+		const page = await library.create('Message test', '<p>Before</p>');
+		const message = 'Explain the change\n\nPreserve the reasoning in Git.';
+		const { commit } = await library.update(page.id, '<p>After</p>', message);
+		expect(
+			execFileSync('git', ['-C', join(path, page.id), 'show', '-s', '--format=%B', commit], {
+				encoding: 'utf8'
+			}).trim()
+		).toBe(message);
+		await expect(library.update(page.id, '<p>No</p>', '\x00')).rejects.toThrow('commit message');
+	} finally {
+		await rm(path, { recursive: true, force: true });
+	}
+});

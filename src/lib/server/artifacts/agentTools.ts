@@ -88,12 +88,17 @@ const artifactTools: ToolDefinition[] = [
 	{
 		name: 'artifact_update',
 		title: 'Update a Page',
-		description: 'Save self-contained HTML as the next version of an existing Page.',
+		description:
+			'Commit self-contained HTML to an existing Page. Use commit_message to explain what changed and why.',
 		inputSchema: {
 			type: 'object',
 			additionalProperties: false,
 			required: ['id', 'html'],
-			properties: { id: clientId, html: { type: 'string', maxLength: MAX_PAGE_TOOL } }
+			properties: {
+				id: clientId,
+				html: { type: 'string', maxLength: MAX_PAGE_TOOL },
+				commit_message: { type: 'string', maxLength: 4096 }
+			}
 		}
 	},
 	{
@@ -146,14 +151,18 @@ const artifactTools: ToolDefinition[] = [
 	},
 	{
 		name: 'artifact_save',
-		title: 'Save a web app draft',
+		title: 'Commit web app changes',
 		description:
-			'Save a Git snapshot from the app draft. Requires the draft target_id from artifact_create, artifact_edit or list_targets.',
+			'Commit reviewed files from the app draft. Use commit_message to explain what changed and why. This does not tag or publish a version. Requires the draft target_id from artifact_create, artifact_edit or list_targets.',
 		inputSchema: {
 			type: 'object',
 			additionalProperties: false,
 			required: ['id', 'target_id'],
-			properties: { id: clientId, target_id: grantId }
+			properties: {
+				id: clientId,
+				target_id: grantId,
+				commit_message: { type: 'string', maxLength: 4096 }
+			}
 		}
 	},
 	{
@@ -186,10 +195,12 @@ function argumentsOf(name: string, raw: unknown) {
 							: name === 'artifact_edit'
 								? ['id']
 								: name === 'artifact_update'
-									? ['id', 'html']
+									? ['id', 'html', 'commit_message']
 									: name === 'artifact_set_preview'
 										? ['id', 'png_base64']
-										: ['id', 'target_id'];
+										: name === 'artifact_save'
+											? ['id', 'target_id', 'commit_message']
+											: ['id', 'target_id'];
 	const value = raw ?? {};
 	if (
 		!value ||
@@ -299,7 +310,7 @@ async function artifactCall(name: string, input: unknown): Promise<Record<string
 		const { html } = args;
 		if (typeof html !== 'string' || Buffer.byteLength(html) > MAX_PAGE_TOOL)
 			throw new Error('Provide self-contained HTML of at most 48,000 bytes.');
-		const updated = await pageLibrary.update(id, html);
+		const updated = await pageLibrary.update(id, html, args.commit_message);
 		return { ...updated, path: `/apps/devharbour/artifacts?page=${id}` };
 	}
 	const app = await findWebApp(id);
@@ -357,7 +368,7 @@ async function artifactCall(name: string, input: unknown): Promise<Record<string
 			throw new Error('The target is not the reviewed draft for this app.');
 	};
 	if (name === 'artifact_save') {
-		await saveWebAppDraft(id, requireAccess);
+		await saveWebAppDraft(id, requireAccess, args.commit_message);
 		return { id, commit: (await findWebApp(id))?.draft?.saved ?? null };
 	}
 	const review = await reviewWebAppDraft(id, requireAccess);
