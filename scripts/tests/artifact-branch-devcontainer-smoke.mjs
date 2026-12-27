@@ -51,7 +51,9 @@ function start(folder, image) {
 	const config = join(folder, 'devcontainer.json');
 	const profile = branchProfile({ image, workspace });
 	// Use a unique empty volume in place of the real editor share. Never touch the live share.
-	profile.mounts = [`type=volume,source=${workspace}-editor,target=/opt/devharbour/editor,readonly`];
+	profile.mounts = [
+		`type=volume,source=${workspace}-editor,target=/opt/devharbour/editor,readonly`
+	];
 	writeFileSync(config, JSON.stringify(profile));
 	const up = JSON.parse(
 		run('devcontainer', [
@@ -61,7 +63,9 @@ function start(folder, image) {
 			'--config',
 			config,
 			'--id-label',
-			label
+			label,
+			'--skip-post-create',
+			'--mount-workspace-git-root=false'
 		])
 	);
 	assert.equal(up.outcome, 'success');
@@ -81,10 +85,13 @@ function start(folder, image) {
 	const mounts = info.Mounts.filter(({ Type }) => Type !== 'tmpfs').map(
 		({ Type, Name, Destination, RW }) => [Type, Name, Destination, RW]
 	);
-	assert.deepEqual(mounts.sort(), [
-		['volume', `${workspace}-editor`, '/opt/devharbour/editor', false],
-		['volume', workspace, '/app', true]
-	].sort());
+	assert.deepEqual(
+		mounts.sort(),
+		[
+			['volume', `${workspace}-editor`, '/opt/devharbour/editor', false],
+			['volume', workspace, '/app', true]
+		].sort()
+	);
 	return up.containerId;
 }
 
