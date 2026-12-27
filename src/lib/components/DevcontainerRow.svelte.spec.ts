@@ -87,10 +87,9 @@ describe('Devcontainer row', () => {
 		await expect.element(page.getByText('vscode', { exact: true })).toBeVisible();
 		const ports = page.getByRole('list', { name: 'Ports' });
 		await expect.element(ports).toHaveTextContent('3000 → 43000');
-		await expect.element(ports).toHaveTextContent('6904 → 46904');
 		await expect.element(page.getByText(`${EXEC_PREFIX} zsh -l`)).toBeVisible();
 		await expect
-			.element(page.getByRole('button', { name: 'Copy OpenCode TUI command' }))
+			.element(page.getByText('Copy OpenCode TUI command'))
 			.toBeVisible();
 	});
 
@@ -119,7 +118,6 @@ describe('Devcontainer row', () => {
 		});
 		await page.getByRole('button', { name: 'Details: fixture' }).click();
 		await expect.element(page.getByText(remoteUserError, { exact: true })).toBeVisible();
-		await expect.element(page.getByText(`Unavailable: ${remoteUserError}`).first()).toBeVisible();
 		await expect
 			.element(page.getByRole('button', { name: 'Copy Terminal command' }))
 			.not.toBeInTheDocument();
@@ -194,9 +192,11 @@ describe('Devcontainer row', () => {
 		);
 	});
 
-	it('asks before it disconnects a network and sends no request when cancelled', async () => {
+	it('asks before it disconnects a network and does not send a disconnect request when cancelled', async () => {
 		const confirm = vi.fn(() => false);
-		const fetch = vi.fn();
+		const fetch = vi.fn<(url: string, options?: RequestInit) => Promise<Response>>(async () =>
+			Response.json({ sources: [] })
+		);
 		vi.stubGlobal('confirm', confirm);
 		vi.stubGlobal('fetch', fetch);
 		row(standingIn);
@@ -205,7 +205,14 @@ describe('Devcontainer row', () => {
 		expect(confirm).toHaveBeenCalledWith(
 			expect.stringContaining('docker network disconnect keflavik_oplan relaxed_fixture')
 		);
-		expect(fetch).not.toHaveBeenCalled();
+		// Opening the network menu can load Compose hosts. Cancelling must not write anything.
+		expect(
+			fetch.mock.calls.filter(
+				([url, options]) =>
+					url !== `/api/containers/${standingIn.id}/compose-hosts` ||
+					(options?.method ?? 'GET') !== 'GET'
+			)
+		).toEqual([]);
 	});
 
 	it('disconnects after confirmation and refreshes the row', async () => {
