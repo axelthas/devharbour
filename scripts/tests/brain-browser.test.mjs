@@ -1,3 +1,4 @@
+import { callWithWork } from './brain-harness.mjs';
 /**
  * Browser grant regressions: origin policy, dashboard paths, key names, and the tool rules for
  * a browser target. A fake session replaces Chromium; the runtime smoke test covers Chromium.
@@ -118,23 +119,23 @@ test('display keys map to Playwright key names', () => {
 
 test('a browser target lists its page and refuses shells and navigation without input', async () => {
 	const { grant } = browserGrant(false);
-	const listed = await brain.tools.callTool('list_targets', {});
+	const listed = await callWithWork(brain, 'list_targets', {});
 	const [target] = listed.structuredContent.targets;
 	assert.equal(target.target_id, grant.id);
 	assert.equal(target.kind, 'browser');
 	assert.equal(target.location, '/apps');
 	assert.equal(target.screenshot_allowed, true);
 	assert.equal(target.input_allowed, undefined);
-	const command = await brain.tools.callTool('execute', {
+	const command = await callWithWork(brain, 'execute', {
 		target_id: grant.id,
 		command: 'id',
 		goal: 'Show the user.'
 	});
 	assert.equal(command.isError, true);
 	assert.match(command.content[0].text, /without a shell/);
-	const shell = await brain.tools.callTool('open_shell', { target_id: grant.id });
+	const shell = await callWithWork(brain, 'open_shell', { target_id: grant.id });
 	assert.match(shell.content[0].text, /without a shell/);
-	const navigation = await brain.tools.callTool('navigate_browser', {
+	const navigation = await callWithWork(brain, 'navigate_browser', {
 		target_id: grant.id,
 		path: '/'
 	});
@@ -249,13 +250,13 @@ test('a browser recording window selects the timed actions inside it', () => {
 
 test('page tools need a browser target, and act_in_browser needs input', async () => {
 	const { grant } = browserGrant(false);
-	const act = await brain.tools.callTool('act_in_browser', {
+	const act = await callWithWork(brain, 'act_in_browser', {
 		target_id: grant.id,
 		actions: [{ type: 'click', ref: 'e1' }]
 	});
 	assert.equal(act.isError, true);
 	assert.match(act.content[0].text, /did not allow input/);
-	const bad = await brain.tools.callTool('act_in_browser', {
+	const bad = await callWithWork(brain, 'act_in_browser', {
 		target_id: grant.id,
 		actions: [{ type: 'click', ref: 'nope' }]
 	});

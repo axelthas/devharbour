@@ -4,6 +4,7 @@
 	 * follows. Expanding shows the full command and its retained output. No terminal opens
 	 * unless the operator asks for one.
 	 */
+	import { resolve } from '$app/paths';
 	import {
 		ChevronRight,
 		Copy,
@@ -19,13 +20,15 @@
 	interface Props {
 		step: BrainStep;
 		/** Show the terminal for this command; the command continues when it closes */
-		onOpenTerminal: (executionId: string) => void;
+		onOpenTerminal?: (executionId: string) => void;
+		mobileLinks?: boolean;
+		context?: string;
 		/** Stop a one-off command. Shell commands stop from their terminal. */
 		onStop?: (executionId: string) => void;
 		working?: boolean;
 	}
 
-	let { step, onOpenTerminal, onStop, working = false }: Props = $props();
+	let { step, onOpenTerminal, onStop, mobileLinks, context, working = false }: Props = $props();
 
 	const uid = $props.id();
 	const running = $derived(isRunningStep(step));
@@ -65,7 +68,12 @@
 	}
 </script>
 
-<li class="relative flex gap-3" data-brain-step={step.key} data-running={running ? '' : undefined}>
+<li
+	class="relative flex gap-3 {context ? 'px-4 pt-3' : ''}"
+	data-testid="brain-step"
+	data-brain-step={step.key}
+	data-running={running ? '' : undefined}
+>
 	<span class="relative mt-1.5 flex size-3 shrink-0 items-center justify-center" aria-hidden="true">
 		{#if running}<span class="absolute inset-0 animate-ping rounded-full bg-[#ebcb8b]/60"
 			></span>{/if}
@@ -108,6 +116,9 @@
 				>
 			</span>
 			<span class="flex flex-wrap items-center gap-x-3 gap-y-1 pl-5 text-xs">
+				{#if context}<span class="[overflow-wrap:anywhere] text-[#4c566a] dark:text-[#d8dee9]/60"
+						><code>execute</code> · {context}</span
+					>{/if}
 				<span class="font-mono {resultClass}">{stepResult(step)}</span>
 				{#if step.shellName}
 					<span class="text-[#4c566a] dark:text-[#d8dee9]/60"
@@ -157,15 +168,27 @@
 					</p>
 				{/each}
 				<div class="flex flex-wrap items-center gap-1">
-					<button
-						type="button"
-						onclick={() => onOpenTerminal(step.executionId)}
-						class="flex items-center gap-1.5 rounded-lg px-2 py-1 text-xs font-medium text-[#4c566a] transition-colors hover:bg-[#e5e9f0] hover:text-[#b48ead] dark:text-[#d8dee9]/70 dark:hover:bg-[#434c5e]"
-					>
-						<SquareTerminal size={14} />{running
-							? 'Open terminal to take over'
-							: 'Open in terminal'}
-					</button>
+					{#if mobileLinks}
+						<a
+							href={resolve('/mobile/terminals/brain/[id]', { id: step.executionId })}
+							onclick={() => onOpenTerminal?.(step.executionId)}
+							data-testid="brain-open-terminal"
+							class="flex items-center gap-1.5 rounded-lg px-2 py-1 text-xs font-medium text-[#4c566a] dark:text-[#d8dee9]/70"
+							><SquareTerminal size={14} />{running
+								? 'Open terminal to take over'
+								: 'Open in terminal'}</a
+						>
+					{:else if onOpenTerminal}
+						<button
+							type="button"
+							onclick={() => onOpenTerminal?.(step.executionId)}
+							class="flex items-center gap-1.5 rounded-lg px-2 py-1 text-xs font-medium text-[#4c566a] transition-colors hover:bg-[#e5e9f0] hover:text-[#b48ead] dark:text-[#d8dee9]/70 dark:hover:bg-[#434c5e]"
+						>
+							<SquareTerminal size={14} />{running
+								? 'Open terminal to take over'
+								: 'Open in terminal'}
+						</button>
+					{/if}
 					<button
 						type="button"
 						onclick={copyCommand}

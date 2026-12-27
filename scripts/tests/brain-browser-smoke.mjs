@@ -38,8 +38,28 @@ async function operator(cookie, path, init = {}) {
 	return { status: response.status, body };
 }
 
+const actingTools = new Set([
+	'navigate_browser',
+	'start_display_recording',
+	'stop_display_recording',
+	'act_in_browser',
+	'execute',
+	'interact_display'
+]);
+let workId;
+
 /** Call one MCP tool and return its result. */
 async function tool(name, args = {}) {
+	if (actingTools.has(name)) {
+		if (!workId) {
+			const session = await tool('set_session', {
+				agent: 'Browser smoke test',
+				goal: 'Verify DevHarbour browser access.'
+			});
+			workId = session.structuredContent.work_id;
+		}
+		args = { goal: `Verify ${name} in the browser smoke test.`, ...args, work_id: workId };
+	}
 	const response = await fetch(MCP, {
 		method: 'POST',
 		headers: { Authorization: `Bearer ${TOKEN}`, 'Content-Type': 'application/json' },

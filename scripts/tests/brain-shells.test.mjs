@@ -1,3 +1,4 @@
+import { callWithWork } from './brain-harness.mjs';
 /**
  * Persistent Brain shell regressions. Unit tests use the fake Docker client. The real-shell
  * tests run each Docker exec as a local process: bash in a PTY from Python's pty module,
@@ -170,12 +171,12 @@ test('a shell command updates intent only after the shell accepts it', async () 
 		intent: 'Inspect the workspace',
 		wait_seconds: 0
 	};
-	const before = await brain.tools.callTool('execute', args);
+	const before = await callWithWork(brain, 'execute', args);
 	assert.equal(before.isError, true);
 	assert.equal(brain.access.grantView(fake.grant).intent, undefined);
 	fake.main.push(Buffer.from(`${PGID}user$ ${prompt(shell.shell.nonce, 0, '/w')}`));
 	await eventually(() => shell.shell.ready);
-	const accepted = await brain.tools.callTool('execute', args);
+	const accepted = await callWithWork(brain, 'execute', args);
 	assert.equal(accepted.isError, undefined);
 	assert.equal(brain.access.grantView(fake.grant).intent, 'Inspect the workspace');
 	assert.equal(brain.executions.executionView(shell).shell.commands[0].goal, 'Show directory.');
@@ -271,7 +272,7 @@ async function shellPath(homeDir, names) {
 
 /** Call one MCP tool and return its structured result, or throw its error text. */
 async function call(name, input) {
-	const result = await brain.tools.callTool(name, input);
+	const result = await callWithWork(brain, name, input);
 	if (result.isError) throw new Error(result.content[0].text);
 	return result.structuredContent;
 }

@@ -142,3 +142,22 @@ export function target(containerId, overrides = {}) {
 		...overrides
 	};
 }
+
+// Keep fixture metadata out of the audit log so tests can assert exact call ordering.
+const workIds = new WeakMap();
+export function callWithWork(brain, name, args) {
+	const tool = brain.tools.BRAIN_TOOLS.find((candidate) => candidate.name === name);
+	if (!tool?.inputSchema.required?.includes('work_id')) return brain.tools.callTool(name, args);
+	if (!workIds.has(brain)) {
+		const work = brain.tools.registerBrainWork({
+			agent: 'Test fixture',
+			goal: 'Validate a Brain tool.'
+		});
+		workIds.set(brain, work.id);
+	}
+	return brain.tools.callTool(name, {
+		work_id: workIds.get(brain),
+		goal: 'Check the requested operation.',
+		...args
+	});
+}
