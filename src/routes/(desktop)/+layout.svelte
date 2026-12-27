@@ -1259,7 +1259,7 @@
 <div class={dark ? 'dark' : ''}>
 	{#if !activityRoute && !settingsRoute && !artifactsRoute}{@render children()}{/if}
 	<div
-		class="flex h-dvh flex-col overflow-hidden bg-[#eceff4] font-sans text-[#2e3440] dark:bg-[#2e3440] dark:text-[#d8dee9]"
+		class="flex h-dvh flex-col overflow-hidden bg-[#eceff4] pt-[env(safe-area-inset-top,0px)] font-sans text-[#2e3440] dark:bg-[#2e3440] dark:text-[#d8dee9]"
 	>
 		<div class="flex min-h-0 flex-1">
 			<nav

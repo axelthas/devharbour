@@ -23,11 +23,7 @@
 </script>
 
 <!-- Keep the navigation opaque: content must not bleed through near the iOS status bar. -->
-<header
-	class="sticky top-0 z-20 bg-m-screen"
-	style:padding-top="var(--mobile-safe-area-top, env(safe-area-inset-top, 0px))"
-	data-testid="mobile-nav-bar"
->
+<header class="mobile-nav-bar sticky top-0 z-20 bg-m-screen" data-testid="mobile-nav-bar">
 	{#if back}
 		<div class="flex min-h-11 items-center justify-between gap-2 px-1">
 			{#if 'href' in back}

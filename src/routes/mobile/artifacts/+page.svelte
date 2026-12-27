@@ -2,6 +2,7 @@
 	import { enhance } from '$app/forms';
 	import { resolve } from '$app/paths';
 	import { page } from '$app/state';
+	import CopyAppLink from '$lib/components/artifacts/CopyAppLink.svelte';
 	import MArtifactTabs from '$lib/components/mobile/MArtifactTabs.svelte';
 	import { AppWindow, ChevronDown, FileText, Play } from 'lucide-svelte';
 	import MDot from '$lib/components/mobile/MDot.svelte';
@@ -121,6 +122,11 @@
 						class="flex min-h-11 cursor-pointer items-center gap-2 text-sm font-semibold text-m-frost"
 						><ChevronDown size={16} />Details<span class="sr-only"> for {app.name}</span></summary
 					>
+					<CopyAppLink
+						id={app.id}
+						name={app.name}
+						buttonClass="inline-flex min-h-11 items-center text-sm font-semibold text-m-frost"
+					/>
 					{#if app.description}<p class="pb-3 text-sm text-m-dim">{app.description}</p>{/if}
 					{#if app.versions.length || app.branches.length}
 						<h3 class="mb-1 text-sm font-semibold">Versions and branches</h3>

@@ -140,7 +140,7 @@ test.describe('installed-app navigation contract', () => {
 			'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1'
 	});
 
-	test('sign-in publishes an anonymous manifest, standalone mode and an opaque status bar', async ({
+	test('sign-in publishes an anonymous manifest, standalone mode and a translucent status bar', async ({
 		page
 	}) => {
 		// Check the server response, not only metadata inserted after client hydration.
@@ -148,7 +148,9 @@ test.describe('installed-app navigation contract', () => {
 		const html = await login.text();
 		expect(html).toContain('rel="manifest" href="/manifest.webmanifest"');
 		expect(html).toContain('name="apple-mobile-web-app-capable" content="yes"');
-		expect(html).toContain('name="apple-mobile-web-app-status-bar-style" content="black"');
+		expect(html).toContain(
+			'name="apple-mobile-web-app-status-bar-style" content="black-translucent"'
+		);
 		const response = await page.request.get('/manifest.webmanifest', { maxRedirects: 0 });
 		expect(response.status()).toBe(200);
 		expect(response.headers()['content-type']).toContain('application/manifest+json');
@@ -210,7 +212,7 @@ test.describe('installed-app navigation contract', () => {
 			await expect(page.locator('meta[name="apple-mobile-web-app-capable"]')).toHaveCount(1);
 			await expect(
 				page.locator('meta[name="apple-mobile-web-app-status-bar-style"]')
-			).toHaveAttribute('content', 'black');
+			).toHaveAttribute('content', 'black-translucent');
 			await expect(page.locator('link[rel="manifest"]')).toHaveCount(1);
 		}
 		expect(documents).toEqual([]);
