@@ -1,10 +1,10 @@
 <script lang="ts">
-	import { enhance } from '$app/forms';
+	import { artifactLaunchPath, type ArtifactLaunch } from '$lib/artifactLaunch';
 	import { resolve } from '$app/paths';
 	import { page } from '$app/state';
 	import CopyAppLink from '$lib/components/artifacts/CopyAppLink.svelte';
 	import MArtifactTabs from '$lib/components/mobile/MArtifactTabs.svelte';
-	import { AppWindow, ChevronDown, FileText, Play } from 'lucide-svelte';
+	import { AppWindow, ChevronDown, FileText } from 'lucide-svelte';
 	import MDot from '$lib/components/mobile/MDot.svelte';
 	import MGroup from '$lib/components/mobile/MGroup.svelte';
 	import MNavBar from '$lib/components/mobile/MNavBar.svelte';
@@ -12,9 +12,8 @@
 	import MSearch from '$lib/components/mobile/MSearch.svelte';
 	import type { PageProps } from './$types';
 
-	let { data, form }: PageProps = $props();
+	let { data }: PageProps = $props();
 	let query = $state('');
-	let starting = $state<string>();
 	const needle = $derived(query.trim().toLowerCase());
 	const apps = $derived(data.apps.filter((app) => app.name.toLowerCase().includes(needle)));
 	const pages = $derived(data.pages.filter((item) => item.name.toLowerCase().includes(needle)));
@@ -30,12 +29,6 @@
 		Installed {installed.name}.
 	</p>{/if}
 <MSearch bind:value={query} placeholder="Search artifacts" />
-{#if form?.message}<p
-		role="alert"
-		class="mx-4 mb-4 rounded-[14px] bg-m-stop/15 px-4 py-3 text-m-stop"
-	>
-		{form.message}
-	</p>{/if}
 {#if apps.some((app) => app.runners.length)}
 	<section class="mb-6" aria-label="Running">
 		<h2 class="mx-8 mb-2 text-[13px] font-semibold tracking-wide text-m-dim uppercase">Running</h2>
@@ -43,9 +36,9 @@
 			{#each apps as app (app.id)}
 				{#each app.runners as runner (`${runner.kind}:${runner.ref}`)}
 					<a
-						href={resolve(
-							`/mobile/artifacts/view?${new URLSearchParams({ id: app.id, kind: runner.kind, ref: runner.ref })}`
-						)}
+						href={resolve(artifactLaunchPath(app.id, runner))}
+						data-sveltekit-reload
+						data-sveltekit-preload-data="off"
 						class="block w-40 shrink-0 snap-center overflow-hidden rounded-[14px] bg-m-surface"
 					>
 						<img
@@ -65,34 +58,16 @@
 	</section>
 {/if}
 
-{#snippet runButton(id: string, name: string, kind: 'branch' | 'version', ref: string, tag = '')}
-	<form
-		method="POST"
-		action="?/run"
-		class="shrink-0"
-		use:enhance={() => {
-			starting = `${id}:${kind}:${ref}`;
-			return async ({ update }) => {
-				try {
-					await update();
-				} finally {
-					starting = undefined;
-				}
-			};
-		}}
+{#snippet openRunner(id: string, name: string, launch: ArtifactLaunch, primary = false)}
+	<a
+		href={resolve(artifactLaunchPath(id, launch))}
+		data-sveltekit-reload
+		data-sveltekit-preload-data="off"
+		aria-label={`Open ${name}`}
+		class={primary
+			? 'grid min-h-11 shrink-0 place-items-center rounded-full bg-m-frost px-4 text-sm font-semibold text-m-on-frost'
+			: 'grid min-h-11 place-items-center px-3 text-sm font-semibold text-m-frost'}>Open</a
 	>
-		<input type="hidden" name="id" value={id} />
-		<input type="hidden" name="kind" value={kind} />
-		<input type="hidden" name="ref" value={ref} />
-		<input type="hidden" name="tag" value={tag} />
-		<button
-			disabled={starting !== undefined}
-			aria-label={`Run ${name}`}
-			class="flex min-h-11 items-center gap-1 rounded-full bg-m-raised px-4 text-sm font-semibold text-m-frost disabled:opacity-60"
-		>
-			<Play size={14} />{starting === `${id}:${kind}:${ref}` ? 'Starting…' : 'Run'}
-		</button>
-	</form>
 {/snippet}
 
 {#if apps.length}
@@ -104,18 +79,7 @@
 					<MRow title={app.name} subtitle={`${app.label} · ${current ? 'Running' : 'Stopped'}`}>
 						{#snippet icon()}<AppWindow size={17} />{/snippet}
 					</MRow>
-					{#if current}
-						<a
-							href={resolve(
-								`/mobile/artifacts/view?${new URLSearchParams({ id: app.id, kind: current.kind, ref: current.ref })}`
-							)}
-							aria-label={`Open ${app.name}`}
-							class="grid min-h-11 shrink-0 place-items-center rounded-full bg-m-frost px-4 text-sm font-semibold text-m-on-frost"
-							>Open</a
-						>
-					{:else}
-						{@render runButton(app.id, app.name, 'version', app.commit)}
-					{/if}
+					{@render openRunner(app.id, app.name, { kind: 'release' }, true)}
 				</div>
 				<details class="mx-4 mb-2">
 					<summary
@@ -131,46 +95,25 @@
 					{#if app.versions.length || app.branches.length}
 						<h3 class="mb-1 text-sm font-semibold">Versions and branches</h3>
 						{#each app.versions as version (version.tag)}
-							{@const live = app.runners.find(
-								(runner) => runner.kind === 'version' && runner.ref === version.commit
-							)}
 							<div class="flex items-center justify-between gap-2 border-t border-m-edge py-1">
 								<span class="font-mono text-sm">{version.tag}</span>
-								{#if live}<a
-										href={resolve(
-											`/mobile/artifacts/view?${new URLSearchParams({ id: app.id, kind: live.kind, ref: live.ref })}`
-										)}
-										aria-label={`Open ${version.tag}`}
-										class="grid min-h-11 place-items-center px-4 text-sm font-semibold text-m-frost"
-										>Open</a
-									>
-								{:else}{@render runButton(
-										app.id,
-										`${app.name} ${version.tag}`,
-										'version',
-										version.commit,
-										version.tag
-									)}{/if}
+								{@render openRunner(app.id, version.tag, { kind: 'version', ref: version.commit })}
 							</div>
 						{/each}
 						{#each app.branches as branch (branch.name)}
-							<div class="flex items-center justify-between gap-2 border-t border-m-edge py-1">
-								<span class="min-w-0 font-mono text-sm [overflow-wrap:anywhere]">{branch.name}</span
-								>
-								{#if branch.active}<a
-										href={resolve(
-											`/mobile/artifacts/view?${new URLSearchParams({ id: app.id, kind: 'branch', ref: branch.name })}`
-										)}
-										aria-label={`Open ${branch.name}`}
-										class="grid min-h-11 place-items-center px-4 text-sm font-semibold text-m-frost"
-										>Open</a
+							<div class="border-t border-m-edge py-1">
+								<div class="flex items-center justify-between gap-2">
+									<span class="min-w-0 font-mono text-sm [overflow-wrap:anywhere]"
+										>{branch.name}</span
 									>
-								{:else}{@render runButton(
-										app.id,
-										`${app.name} ${branch.name}`,
-										'branch',
-										branch.name
-									)}{/if}
+									{@render openRunner(app.id, branch.name, { kind: 'branch', ref: branch.name })}
+								</div>
+								<CopyAppLink
+									id={app.id}
+									name={app.name}
+									launch={{ kind: 'branch', ref: branch.name }}
+									buttonClass="inline-flex min-h-11 items-center text-sm font-semibold text-m-frost"
+								/>
 							</div>
 						{/each}
 					{/if}

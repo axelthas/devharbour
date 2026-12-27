@@ -164,6 +164,7 @@ async function fixture(t, overrides = {}) {
 		hostname: publicHost,
 		first: 8400,
 		last: 8405,
+		appRange: { first: 8500, last: 8505 },
 		listenPort: port,
 		stateFile: join(directory, 'state.json'),
 		allowWildcardBindings
@@ -181,11 +182,16 @@ async function fixture(t, overrides = {}) {
 				Id: requested.startsWith('b') ? otherId : id,
 				State: { Running: running },
 				NetworkSettings: {
-					Ports: { '4096/tcp': [{ HostIp: hostIp, HostPort: String(hostPort ?? upstream.port) }] }
+					Ports: Object.fromEntries(
+						['4096/tcp', '13338/tcp'].map((port) => [
+							port,
+							[{ HostIp: hostIp, HostPort: String(hostPort ?? upstream.port) }]
+						])
+					)
 				}
 			};
 		},
-		ports: { 4096: 'http' },
+		ports: { 4096: 'http', 13338: 'http' },
 		...runtimeOverrides
 	};
 	let runtime = await startTailscaleServices(options);
@@ -955,4 +961,72 @@ test('dashboard policy refuses service-origin writes and reads while allowing lo
 		null,
 		'the wrapper applies its own frame policy'
 	);
+});
+
+test('stable app origins resolve exact selectors independently of ephemeral runner origins', async (t) => {
+	const release = { kind: 'release' };
+	const branch = { kind: 'branch', ref: 'working-copy' };
+	const version = { kind: 'version', ref: 'e'.repeat(40) };
+	let releaseRunner = id;
+	let branchRunner = otherId;
+	const calls = [];
+	const runtime = await fixture(t, {
+		resolveArtifact: async (app, selection) => {
+			calls.push({ app, selection });
+			return selection.kind === 'branch' ? branchRunner : releaseRunner;
+		},
+		upstreamHeaders: (runner) => ({ 'x-fixture-runner': runner })
+	});
+	const releaseUrl = await runtime.runtime.ensureArtifact(id, release);
+	const branchUrl = await runtime.runtime.ensureArtifact(id, branch);
+	const versionUrl = await runtime.runtime.ensureArtifact(id, version);
+	const otherAppUrl = await runtime.runtime.ensureArtifact(otherId, release);
+	const desktopUrl = await runtime.runtime.ensure(id, '4096');
+	assert.equal(new Set([releaseUrl, branchUrl, versionUrl, otherAppUrl, desktopUrl]).size, 5);
+	const navigation = { 'sec-fetch-mode': 'navigate', 'sec-fetch-dest': 'document' };
+	function open(url, headers = {}) {
+		return fetchLocal(runtime.port, '/', { host: new URL(url).host, ...headers });
+	}
+	const unauth = await open(branchUrl, { ...navigation, cookie: '' });
+	assert.equal(unauth.status, 303);
+	assert.equal(
+		unauth.headers.location,
+		`${dashboardOrigin}/artifact-app/${id}/?kind=branch&ref=working-copy`
+	);
+	assert.equal((await open(releaseUrl, { cookie: '' })).status, 403);
+	assert.equal(calls.length, 0, 'Signed-out requests must not look up any runner');
+	assert.equal((await open(branchUrl, { origin: new URL(releaseUrl).origin })).status, 403);
+	assert.equal((await open(releaseUrl, { 'service-worker': 'script' })).status, 403);
+	const response = await open(releaseUrl);
+	assert.equal(response.status, 200);
+	assert.equal(response.headers['x-frame-options'], 'DENY');
+	assert.equal(runtime.received.at(-1).headers.cookie, undefined);
+	assert.equal(runtime.received.at(-1).headers['x-fixture-runner'], id);
+	assert.equal((await open(branchUrl)).status, 200);
+	assert.equal(runtime.received.at(-1).headers['x-fixture-runner'], otherId);
+	assert.deepEqual(calls.at(-1), { app: id, selection: branch });
+	branchRunner = undefined;
+	const stopped = await open(branchUrl, navigation);
+	assert.equal(stopped.status, 303);
+	assert.equal(
+		stopped.headers.location,
+		`${dashboardOrigin}/artifact-app/${id}/?kind=branch&ref=working-copy&retry=1`
+	);
+	assert.equal((await open(versionUrl)).status, 200);
+	assert.deepEqual(calls.at(-1), { app: id, selection: version });
+
+	releaseRunner = otherId;
+	assert.equal((await open(releaseUrl)).status, 200);
+	assert.equal(runtime.received.at(-1).headers['x-fixture-runner'], otherId);
+	await runtime.close();
+	await runtime.restart();
+	assert.equal(await runtime.runtime.ensureArtifact(id, release), releaseUrl);
+	assert.equal((await open(releaseUrl)).status, 200);
+	assert.equal((await runtime.state()).entries.filter((entry) => entry.app).length, 4);
+
+	const key = new URL(releaseUrl).host;
+	runtime.config = { ...runtime.config, AllowFunnel: { [key]: true } };
+	assert.equal((await open(releaseUrl)).status, 403);
+	await assert.rejects(runtime.runtime.ensureArtifact(id, release));
+	assert.equal(runtime.config.AllowFunnel[key], true, 'Never replace operator configuration');
 });

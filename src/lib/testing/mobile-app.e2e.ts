@@ -172,17 +172,15 @@ test.describe('screens fit a phone', () => {
 		await expectPhoneFit(page);
 	});
 
-	test('an unavailable artifact runner offers a way back without opening a frame', async ({
+	test('an old web-app viewer link cannot frame or substitute a missing runner', async ({
 		page
 	}) => {
 		const id = '0'.repeat(64);
 		const ref = '0'.repeat(40);
-		await page.goto(`/mobile/artifacts/view?id=${id}&kind=version&ref=${ref}`);
-		await expect(page.getByRole('heading', { name: 'This runner is not available' })).toBeVisible();
-		await expect(page.getByRole('navigation', { name: 'Sections' })).toHaveCount(0);
+		const response = await page.goto(`/mobile/artifacts/view?id=${id}&kind=version&ref=${ref}`);
+		expect(response?.status()).toBe(404);
+		await expect(page).toHaveURL(`/artifact-app/${id}/?kind=version&ref=${ref}`);
 		await expect(page.locator('iframe')).toHaveCount(0);
-		await page.getByRole('link', { name: 'Back to Artifacts' }).first().click();
-		await expect(page.getByRole('heading', { name: 'Artifacts', level: 1 })).toBeVisible();
 	});
 
 	test('container detail and visible controls', async ({ page }) => {

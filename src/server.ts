@@ -38,6 +38,7 @@ import {
 } from './lib/server/editor/sessions.js';
 import { createBrainServer } from './lib/server/brain/gateway.js';
 import { startLocalAiMcp } from './lib/server/brain/local.js';
+import { resolveWebAppLaunchRunner } from './lib/server/artifacts/webapps.js';
 import { handleArtifactMcp, handleLocalArtifactMcp } from './lib/server/artifacts/agentTools.js';
 import { closeAllBrowserSessions } from './lib/server/brain/browser.js';
 import { stopAllExecutions } from './lib/server/brain/executions.js';
@@ -121,6 +122,7 @@ const tailscaleRuntime =
 	tailscale && tailscaleClient
 		? await startTailscaleServices({
 				settings: tailscale,
+				resolveArtifact: resolveWebAppLaunchRunner,
 				client: tailscaleClient,
 				allocate: allocateServePort,
 				inspect: (id) => {

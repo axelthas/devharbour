@@ -13,6 +13,7 @@ import { isDeepStrictEqual } from 'node:util';
 import { hostname } from 'node:os';
 import { createConnection } from 'node:net';
 import type { Duplex } from 'node:stream';
+import { artifactLaunchPath, parseArtifactLaunch, type ArtifactLaunch } from '../artifactLaunch.ts';
 import type { ServeConfig } from './tailscaleServe.js';
 
 type Inspection = {
@@ -26,6 +27,7 @@ type Entry = {
 	id: string;
 	port: string;
 	hostPort: number;
+	app?: ArtifactLaunch;
 	servePort: number;
 	hostname: string;
 	proxy: string;
@@ -43,6 +45,7 @@ export type TailscaleSettings = {
 	last: number;
 	listenPort: number;
 	stateFile: string;
+	appRange?: { first: number; last: number };
 	/** Explicit opt-in; original published ports keep their existing exposure. */
 	allowWildcardBindings?: boolean;
 };
@@ -68,12 +71,14 @@ type Options = {
 	 * Only these scripts can be registered. `Service-Worker-Allowed` stays removed, so a
 	 * worker controls only its own directory.
 	 */
+	resolveArtifact?: (id: string, launch: ArtifactLaunch) => Promise<string | undefined>;
 	workerScripts?: (id: string) => RegExp | undefined;
 	/** Only tests override the cadence; production reconciles every five seconds. */
 	reconcileMs?: number;
 };
 type Runtime = {
 	ensure: (id: string, port: string) => Promise<string>;
+	ensureArtifact: (id: string, launch: ArtifactLaunch) => Promise<string>;
 	close: () => Promise<void>;
 };
 const shared = globalThis as typeof globalThis & { __ddashTailscaleRuntime?: Runtime };
@@ -128,6 +133,19 @@ export function tailscaleSettings(env: NodeJS.ProcessEnv): TailscaleSettings | n
 	) {
 		throw new Error('Tailscale port ranges must not overlap dashboard or gateway listeners');
 	}
+	// Keep persistent app origins out of the reusable container-service port pool.
+	const appPorts = /^([1-9]\d{0,4})-([1-9]\d{0,4})$/.exec(env.TAILSCALE_APP_PORTS ?? '8500-8599');
+	const appFirst = Number(appPorts?.[1]);
+	const appLast = Number(appPorts?.[2]);
+	const appRange =
+		appPorts &&
+		appFirst <= appLast &&
+		appLast <= 65535 &&
+		appLast - appFirst <= 255 &&
+		(appLast < first || appFirst > last) &&
+		![mainPort, dashboardPort, listenPort, 443].some((port) => port >= appFirst && port <= appLast)
+			? { first: appFirst, last: appLast }
+			: undefined;
 	const stateFile = env.TAILSCALE_STATE_FILE ?? '/data/tailscale-serve.json';
 	if (!isAbsolute(stateFile)) throw new Error('TAILSCALE_STATE_FILE must be absolute');
 	return {
@@ -138,6 +156,7 @@ export function tailscaleSettings(env: NodeJS.ProcessEnv): TailscaleSettings | n
 		last,
 		listenPort,
 		stateFile,
+		appRange,
 		allowWildcardBindings: env.TAILSCALE_ALLOW_WILDCARD_BINDINGS === '1'
 	};
 }
@@ -148,6 +167,14 @@ export function launchTailscaleService(id: string, port: string): Promise<string
 		throw new Error('Tailscale service runtime unavailable. Use the production launcher.');
 	}
 	return shared.__ddashTailscaleRuntime.ensure(id, port);
+}
+
+/** Return the actual private app origin, never a runner address or a dashboard URL. */
+export function launchTailscaleArtifact(id: string, launch: ArtifactLaunch): Promise<string> {
+	if (!shared.__ddashTailscaleRuntime) {
+		throw new Error('Stable app HTTPS is unavailable on this host.');
+	}
+	return shared.__ddashTailscaleRuntime.ensureArtifact(id, launch);
 }
 
 /** Expected owned entries use only fields supported by tailscaled, never an invented tag. */
@@ -253,14 +280,20 @@ function parseJournal(value: unknown): Journal {
 		state.version !== 1 ||
 		typeof state.owner !== 'string' ||
 		!Array.isArray(state.entries) ||
-		state.entries.length > 256 ||
+		state.entries.length > 512 ||
 		state.entries.some(
 			(entry) =>
 				!/^[a-f0-9]{64}$/.test(entry.id) ||
 				!/^[1-9]\d{0,4}$/.test(entry.port) ||
 				Number(entry.port) > 65535 ||
 				!Number.isInteger(entry.hostPort) ||
-				entry.hostPort < 1 ||
+				(entry.app
+					? entry.hostPort !== 0 ||
+						!isDeepStrictEqual(
+							entry.app,
+							parseArtifactLaunch(entry.app.kind, 'ref' in entry.app ? entry.app.ref : null)
+						)
+					: entry.hostPort < 1) ||
 				entry.hostPort > 65535 ||
 				!Number.isInteger(entry.servePort) ||
 				entry.servePort < 1 ||
@@ -444,7 +477,7 @@ export async function startTailscaleServices(options: Options): Promise<Runtime>
 			const service = await inspect(id, port);
 			await probeService(service.hostPort);
 			const existing = journal.entries.find(
-				(entry) => entry.id === service.id && entry.port === port
+				(entry) => !entry.app && entry.id === service.id && entry.port === port
 			);
 			if (existing) {
 				const snapshot = await client.get();
@@ -457,7 +490,7 @@ export async function startTailscaleServices(options: Options): Promise<Runtime>
 			await client.update(async (config) => {
 				// A previous retry's intent did not commit (HTTP 412). Replace that intent.
 				if (selected) journal.entries = journal.entries.filter((entry) => entry !== selected);
-				const servePort = options.allocate(config, settings.first, settings.last);
+				const servePort = unreservedPort(config, settings.first, settings.last);
 				selected = {
 					id: service.id,
 					hostPort: service.hostPort,
@@ -478,9 +511,90 @@ export async function startTailscaleServices(options: Options): Promise<Runtime>
 		});
 	}
 
-	/** Resolve an exact allocated Host, authenticate, and revalidate live Docker before proxying. */
+	/** Reserve durable origins even when their Serve entry is missing or disabled. */
+	function unreservedPort(config: ServeConfig, first: number, last: number) {
+		const reserved = { ...config.TCP };
+		for (const entry of journal.entries) if (entry.app) reserved[entry.servePort] = { HTTPS: true };
+		return options.allocate({ ...config, TCP: reserved }, first, last);
+	}
+
+	/** Restore a missing listener only at its original address, never overwrite operator config. */
+	function publishApp(config: ServeConfig, entry: Entry) {
+		if (ownsServeEntry(config, entry)) return null;
+		options.allocate(config, entry.servePort, entry.servePort);
+		const wanted = expected(entry);
+		config.TCP = { ...config.TCP, [entry.servePort]: wanted.tcp };
+		config.Web = { ...config.Web, [wanted.key]: wanted.web };
+		return config;
+	}
+
+	/** Journal the app identity before installing a listener. It stays reserved after runner removal. */
+	async function ensureArtifact(id: string, app: ArtifactLaunch) {
+		return serial(async () => {
+			const range = settings.appRange;
+			if (closing || !range || !options.resolveArtifact || !/^[a-f0-9]{64}$/.test(id))
+				throw new Error('Stable app HTTPS is unavailable on this host.');
+			let entry = journal.entries.find(
+				(value) => value.id === id && isDeepStrictEqual(value.app, app)
+			);
+			if (!entry) {
+				const { config } = await client.get();
+				entry = {
+					id,
+					app,
+					port: '13338',
+					hostPort: 0,
+					servePort: unreservedPort(config, range.first, range.last),
+					hostname: settings.hostname,
+					proxy: `http://127.0.0.1:${settings.listenPort}`
+				};
+				journal.entries.push(entry);
+				try {
+					await persist();
+				} catch (cause) {
+					journal.entries = journal.entries.filter((value) => value !== entry);
+					throw cause;
+				}
+			}
+			const owned = entry;
+			if (!validAppListener(owned))
+				throw new Error('The app HTTPS listener configuration changed.');
+			await client.update(async (config) => publishApp(config, owned));
+			return `https://${owned.hostname}:${owned.servePort}/`;
+		});
+	}
+
+	/** Ignore saved routes outside the current private host, range or gateway. */
+	function validAppListener(entry: Entry) {
+		return (
+			settings.appRange &&
+			entry.hostname === settings.hostname &&
+			entry.servePort >= settings.appRange.first &&
+			entry.servePort <= settings.appRange.last &&
+			entry.proxy === `http://127.0.0.1:${settings.listenPort}`
+		);
+	}
+
+	/** Never redirect app API calls, manifests, or subframes into the operator UI. */
+	function documentNavigation(request: IncomingMessage) {
+		return (
+			request.method === 'GET' &&
+			((request.headers['sec-fetch-mode'] === 'navigate' &&
+				request.headers['sec-fetch-dest'] === 'document') ||
+				(!request.headers['sec-fetch-mode'] && request.headers.accept?.includes('text/html')))
+		);
+	}
+
+	/** Recovery always returns to the dashboard and keeps the exact app selector. */
+	function appRecovery(entry: Entry, retry: boolean) {
+		const url = new URL(artifactLaunchPath(entry.id, entry.app), settings.origin);
+		if (retry) url.searchParams.set('retry', '1');
+		return url.href;
+	}
+
+	/** Accept only the exact allocated origin and same-origin app requests. */
 	async function target(request: IncomingMessage, upgrade: boolean) {
-		if (closing || !options.authenticated(request.headers.cookie)) throw new Error('Unauthorized');
+		if (closing) throw new Error('Gateway is closing');
 		const entry = journal.entries.find(
 			(item) => request.headers.host === `${item.hostname}:${item.servePort}`
 		);
@@ -492,7 +606,9 @@ export async function startTailscaleServices(options: Options): Promise<Runtime>
 				request.headers.origin !== origin) ||
 			(request.headers['service-worker'] &&
 				!(
-					request.method === 'GET' && options.workerScripts?.(entry.id)?.test(request.url ?? '')
+					!entry.app &&
+					request.method === 'GET' &&
+					options.workerScripts?.(entry.id)?.test(request.url ?? '')
 				)) ||
 			(!request.headers.origin &&
 				request.headers['sec-fetch-site'] &&
@@ -502,9 +618,30 @@ export async function startTailscaleServices(options: Options): Promise<Runtime>
 			throw new Error('Service origin required');
 		if (!request.url?.startsWith('/') || request.url.startsWith('//'))
 			throw new Error('Invalid path');
+		const recoverable = entry.app && !upgrade && documentNavigation(request);
+		if (
+			entry.app &&
+			(!validAppListener(entry) || !ownsServeEntry((await client.get()).config, entry))
+		)
+			throw new Error('Private app listener is unavailable');
+		if (!options.authenticated(request.headers.cookie)) {
+			if (recoverable) return { location: appRecovery(entry, false) };
+			throw new Error('Unauthorized');
+		}
+		if (entry.app) {
+			try {
+				const id = await options.resolveArtifact?.(entry.id, entry.app);
+				if (!id) throw new Error('Runner not running');
+				const live = await inspect(id, entry.port);
+				return { entry, origin, protocol: live.protocol, live };
+			} catch {
+				if (recoverable) return { location: appRecovery(entry, true) };
+				throw new Error('Runner not running');
+			}
+		}
 		const live = await inspect(entry.id, entry.port);
 		if (live.hostPort !== entry.hostPort) throw new Error('Service binding changed');
-		return { entry, origin, protocol: live.protocol };
+		return { entry, origin, protocol: live.protocol, live };
 	}
 
 	/** Proxy service cookies under a port-specific name, never forward the dashboard session. */
@@ -544,7 +681,8 @@ export async function startTailscaleServices(options: Options): Promise<Runtime>
 		incoming: IncomingMessage,
 		entry: Entry,
 		origin: string,
-		protocol: string
+		protocol: string,
+		hostPort: number
 	) {
 		const headers = clean(incoming.headers);
 		for (const name of Object.keys(headers)) {
@@ -555,6 +693,15 @@ export async function startTailscaleServices(options: Options): Promise<Runtime>
 		}
 		headers['cache-control'] = 'no-store';
 		headers['referrer-policy'] = 'no-referrer';
+		if (entry.app) {
+			const csp = incoming.headers['content-security-policy'];
+			headers['content-security-policy'] = csp
+				? `${csp}, frame-ancestors 'none'`
+				: "frame-ancestors 'none'";
+			headers['x-frame-options'] = 'DENY';
+			headers['origin-agent-cluster'] = '?1';
+		}
+
 		const cookies = incoming.headers['set-cookie']?.flatMap((cookie) => {
 			const [pair, ...attributes] = cookie.split(';');
 			const at = pair.indexOf('=');
@@ -573,7 +720,7 @@ export async function startTailscaleServices(options: Options): Promise<Runtime>
 		if (cookies?.length) headers['set-cookie'] = cookies;
 		if (incoming.headers.location) {
 			const redirect = new URL(incoming.headers.location, origin);
-			if (![origin, `${protocol}://127.0.0.1:${entry.hostPort}`].includes(redirect.origin)) {
+			if (![origin, `${protocol}://127.0.0.1:${hostPort}`].includes(redirect.origin)) {
 				throw new Error('Cross-origin service redirect refused');
 			}
 			headers.location = `${origin}${redirect.pathname}${redirect.search}${redirect.hash}`;
@@ -582,15 +729,20 @@ export async function startTailscaleServices(options: Options): Promise<Runtime>
 	}
 
 	/** Open the validated host-loopback upstream with the service's configured protocol. */
-	function upstream(request: IncomingMessage, entry: Entry, origin: string, protocol: string) {
-		return (protocol === 'https' ? https : http).request({
+	function upstream(
+		request: IncomingMessage,
+		entry: Entry,
+		origin: string,
+		live: Awaited<ReturnType<typeof inspect>>
+	) {
+		return (live.protocol === 'https' ? https : http).request({
 			hostname: '127.0.0.1',
-			port: entry.hostPort,
+			port: live.hostPort,
 			method: request.method,
 			path: request.url,
 			headers: {
 				...requestHeaders(request, entry, origin),
-				...(options.upstreamHeaders?.(entry.id) ?? {})
+				...(options.upstreamHeaders?.(live.id) ?? {})
 			}
 		});
 	}
@@ -607,8 +759,30 @@ export async function startTailscaleServices(options: Options): Promise<Runtime>
 	/** Stream HTTP and SSE with bounded initial response time and backpressure. */
 	async function handle(request: IncomingMessage, response: ServerResponse) {
 		try {
-			const { entry, origin, protocol } = await target(request, false);
-			const peer = upstream(request, entry, origin, protocol);
+			const route = await target(request, false);
+			if (!route.entry) {
+				response
+					.writeHead(303, {
+						location: route.location,
+						'cache-control': 'no-store',
+						'referrer-policy': 'no-referrer'
+					})
+					.end();
+				return;
+			}
+			const { entry, origin, protocol, live } = route;
+			const recover = entry.app && documentNavigation(request);
+			/** A lost first-hop connection redirects only top-level app navigation. */
+			function retryDocument() {
+				response
+					.writeHead(303, {
+						location: appRecovery(entry, true),
+						'cache-control': 'no-store',
+						'referrer-policy': 'no-referrer'
+					})
+					.end();
+			}
+			const peer = upstream(request, entry, origin, live);
 			const timer = setTimeout(() => peer.destroy(new Error('Upstream timeout')), 10_000);
 			const authTimer = lease(request.headers.cookie, entry, () => response.destroy());
 			responses.add(response);
@@ -623,6 +797,7 @@ export async function startTailscaleServices(options: Options): Promise<Runtime>
 				clearTimeout(timer);
 				if (response.destroyed) return;
 				if (response.headersSent) response.destroy();
+				else if (recover) retryDocument();
 				else
 					reply(
 						response,
@@ -632,10 +807,15 @@ export async function startTailscaleServices(options: Options): Promise<Runtime>
 			});
 			peer.once('response', (incoming) => {
 				clearTimeout(timer);
+				if (recover && incoming.statusCode === 502) {
+					incoming.resume();
+					retryDocument();
+					return;
+				}
 				try {
 					response.writeHead(
 						incoming.statusCode ?? 502,
-						responseHeaders(incoming, entry, origin, protocol)
+						responseHeaders(incoming, entry, origin, protocol, live.hostPort)
 					);
 					incoming.once('error', () => response.destroy());
 					incoming.once('aborted', () => response.destroy());
@@ -656,12 +836,13 @@ export async function startTailscaleServices(options: Options): Promise<Runtime>
 	async function upgrade(request: IncomingMessage, socket: Duplex, head: Buffer) {
 		socket.on('error', () => socket.destroy());
 		try {
-			const { entry, origin, protocol } = await target(request, true);
+			const { entry, origin, protocol, live } = await target(request, true);
+			if (!entry) throw new Error('WebSocket needs a running service');
 			if (socket.destroyed || request.headers.upgrade?.toLowerCase() !== 'websocket') {
 				socket.destroy();
 				return;
 			}
-			const peer = upstream(request, entry, origin, protocol);
+			const peer = upstream(request, entry, origin, live);
 			peer.setHeader('connection', 'Upgrade');
 			peer.setHeader('upgrade', 'websocket');
 			const timer = setTimeout(() => peer.destroy(new Error('Upgrade timeout')), 10_000);
@@ -682,7 +863,7 @@ export async function startTailscaleServices(options: Options): Promise<Runtime>
 			peer.once('upgrade', (incoming, remote, remoteHead) => {
 				clearTimeout(timer);
 				try {
-					const headers = responseHeaders(incoming, entry, origin, protocol);
+					const headers = responseHeaders(incoming, entry, origin, protocol, live.hostPort);
 					headers.connection = 'Upgrade';
 					headers.upgrade = 'websocket';
 					const lines = Object.entries(headers).flatMap(([name, values]) =>
@@ -711,6 +892,7 @@ export async function startTailscaleServices(options: Options): Promise<Runtime>
 	/** Retire only confirmed vanished/stopped/changed services; transient Docker failures keep intents. */
 	async function reconcile() {
 		for (const entry of [...journal.entries]) {
+			if (entry.app) continue;
 			let remove: boolean;
 			try {
 				const info = await lookup(entry.id);
@@ -742,8 +924,15 @@ export async function startTailscaleServices(options: Options): Promise<Runtime>
 				throw error;
 		}
 		await client.get();
-		// Every old entry is stale after startup. Conditional removal never touches operator edits.
-		for (const entry of [...journal.entries]) await retire(entry);
+		// Runner listeners are ephemeral; saved app origins must survive a server restart.
+		for (const entry of [...journal.entries]) {
+			if (!entry.app) await retire(entry);
+			else if (validAppListener(entry)) {
+				await client
+					.update(async (config) => publishApp(config, entry))
+					.catch(() => console.error('[tailscale] A saved app HTTPS listener is unavailable'));
+			}
+		}
 		await persist();
 		await new Promise<void>((resolve, reject) => {
 			server.once('error', reject);
@@ -775,14 +964,20 @@ export async function startTailscaleServices(options: Options): Promise<Runtime>
 		await new Promise<void>((resolve) => server.close(() => resolve()));
 		try {
 			await serial(async () => {
-				for (const entry of [...journal.entries]) await retire(entry);
+				for (const entry of [...journal.entries]) {
+					if (entry.app)
+						await client.update(async (config) =>
+							removeOwnedServeEntry(config, entry) ? config : null
+						);
+					else await retire(entry);
+				}
 			});
 		} finally {
 			if (shared.__ddashTailscaleRuntime === runtime) delete shared.__ddashTailscaleRuntime;
 			await rm(lock, { recursive: true, force: true });
 		}
 	}
-	const runtime = { ensure, close };
+	const runtime = { ensure, ensureArtifact, close };
 	shared.__ddashTailscaleRuntime = runtime;
 	return runtime;
 }

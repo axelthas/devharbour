@@ -1,310 +1,365 @@
-/** Verify the mobile viewer and app Home Screen launcher against a disposable compiled server. */
+/** Test compiled mobile launch routes and the private gateway over disposable HTTPS.
+ * Run after npm run build && npm run build:server.
+ * Optional: METAR_STATE_FILE=/path/to/copied/webapp.json METAR_HOST=node.tailnet.ts.net
+ * connects to the real METAR runners by their verified Docker identities. It does not write their state.
+ */
 import assert from 'node:assert/strict';
-import { execFileSync, spawn } from 'node:child_process';
+import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { once } from 'node:events';
+import { createServer, request } from 'node:http';
+import { createServer as createTls } from 'node:https';
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
-import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { setTimeout as sleep } from 'node:timers/promises';
-import { chromium, expect } from '@playwright/test';
-import { createPageLibrary } from '../../build/lib/server/artifacts/pages.js';
+import { chromium, devices, expect } from '@playwright/test';
+import { isCookieHeaderAuthenticated } from '../../build/lib/server/auth.js';
+import { allocateServePort } from '../../build/lib/server/tailscaleServe.js';
+import { startTailscaleServices } from '../../build/lib/server/tailscaleServiceRuntime.js';
+import {
+	artifactUpstreamHeaders,
+	closeArtifactBridges,
+	inspectArtifactBridge
+} from '../../build/lib/server/artifacts/bridge.js';
 
-const id = '1'.repeat(64);
-const commit = '2'.repeat(40);
-const launch = `/artifact-app/${id}/`;
-const customId = '4'.repeat(64);
-const icon = `${launch}icon.png`;
-const manifest = `${launch}manifest.webmanifest`;
+const live = Boolean(process.env.METAR_STATE_FILE);
+const host = process.env.METAR_HOST ?? 'mobile-launch.example.ts.net';
 const password = randomUUID();
+const runnerIds = ['a', 'b', 'c', 'd'].map((letter) => letter.repeat(64));
+const selectedCommit = '2'.repeat(40);
+const oldCommit = '3'.repeat(40);
 
-/** Reserve a loopback port for the fixture. */
-async function localOrigin() {
-	const socket = createServer().listen(0, '127.0.0.1');
-	await once(socket, 'listening');
-	const { port } = socket.address();
-	await new Promise((done) => socket.close(done));
-	return new URL(`http://127.0.0.1:${port}`);
+/** Start an isolated listener and register cleanup. */
+async function listen(server, cleanups, port = 0) {
+	await new Promise((resolve, reject) => {
+		server.once('error', reject).listen(port, '127.0.0.1', resolve);
+	});
+	cleanups.push(
+		() =>
+			new Promise((resolve) => {
+				server.close(resolve);
+				server.closeAllConnections();
+			})
+	);
+	return server.address().port;
 }
 
-/** Wait for the compiled server, without requiring Docker. */
-async function ready(origin, server) {
-	for (let attempt = 0; attempt < 100; attempt++) {
-		assert.equal(server.exitCode, null);
-		const response = await fetch(new URL('/healthz', origin)).catch(() => null);
-		if (response?.ok) return;
-		await sleep(100);
+/** Simulate the Tailscale TLS reverse proxy while preserving the real browser origin. */
+function forward(port, req, res) {
+	const peer = request(
+		{ hostname: '127.0.0.1', port, path: req.url, method: req.method, headers: req.headers },
+		(upstream) => {
+			res.writeHead(upstream.statusCode, upstream.headers);
+			upstream.pipe(res);
+		}
+	);
+	peer.on('error', () => res.writeHead(502).end());
+	res.on('close', () => peer.destroy());
+	req.pipe(peer);
+}
+
+/** Reserve contiguous HTTPS origins without touching the actual Tailscale daemon. */
+async function appListeners(tls, cleanups, proxy) {
+	for (let i = 0; i < 12; i++) {
+		const first = 20000 + Math.floor(Math.random() * 20000);
+		const batch = [];
+		try {
+			for (let offset = 0; offset < 6; offset++)
+				await listen(createTls(tls, proxy), batch, first + offset);
+			cleanups.push(...batch);
+			return first;
+		} catch {
+			for (const close of batch.reverse()) await close();
+		}
 	}
-	throw new Error('The compiled DevHarbour server did not start.');
+	throw new Error('No isolated HTTPS ports available');
 }
 
-/** Seed a selected release with a committed custom icon. */
-async function customIconFixture(artifacts) {
-	const root = join(artifacts, customId);
-	const repo = join(root, 'repo.git');
-	await mkdir(root, { recursive: true });
-	const image = await readFile('static/apple-touch-icon.png');
-	execFileSync('git', ['init', '--bare', '--quiet', '--template=', '--object-format=sha1', repo]);
-	const git = (args, input) =>
-		execFileSync('git', ['--git-dir', repo, ...args], { input, encoding: 'utf8' }).trim();
-	const blob = git(['hash-object', '-w', '--stdin'], image);
-	const colour = git(['hash-object', '-w', '--stdin'], '#0B1220\n');
-	const tree = git(
-		['mktree'],
-		`100644 blob ${blob}\tapple-touch-icon.png\n100644 blob ${colour}\ttheme-color.txt\n`
-	);
-	const selected = git([
-		'-c',
-		'user.name=Fixture',
-		'-c',
-		'user.email=fixture@example.test',
-		'commit-tree',
-		tree,
-		'-m',
-		'Fixture icon'
-	]);
-	await writeFile(
-		join(root, 'webapp.json'),
-		JSON.stringify({
-			id: customId,
-			commit: selected,
-			name: 'Custom icon fixture',
-			bindings: [],
-			manifest: { kind: 'webapp', templateVersion: 1, needs: [] }
-		})
-	);
+/** Seed the portable fixture, or copy only the test inputs for the live case. */
+async function seed(directory) {
+	const root = join(directory, 'artifacts');
+	const state = live
+		? JSON.parse(await readFile(process.env.METAR_STATE_FILE, 'utf8'))
+		: {
+				id: '1'.repeat(64),
+				commit: selectedCommit,
+				name: 'Weather fixture',
+				created: Date.now(),
+				bindings: [],
+				manifest: { kind: 'webapp', templateVersion: 1, needs: [] },
+				branches: {
+					'working-copy': { active: true, container: runnerIds[1], base: selectedCommit }
+				},
+				versions: [oldCommit],
+				installedVersions: { v1: oldCommit, v2: selectedCommit },
+				running: { id: runnerIds[0], build: {} },
+				runners: { [oldCommit]: { id: runnerIds[2], build: {} } }
+			};
+	const file = join(root, state.id, 'webapp.json');
+	await mkdir(join(root, state.id), { recursive: true });
+	await writeFile(file, JSON.stringify(state));
+	return { root, state, file };
 }
 
-/** Seed one stopped web app and one active Page, without starting a runner. */
-async function fixtures(artifacts, sessions) {
-	await mkdir(sessions);
-	await customIconFixture(artifacts);
-	await mkdir(join(artifacts, id), { recursive: true });
-	await writeFile(
-		join(artifacts, id, 'webapp.json'),
-		JSON.stringify({
-			id,
-			commit,
-			name: 'Weather fixture',
-			bindings: [],
-			manifest: { kind: 'webapp', templateVersion: 1, needs: [] }
-		})
-	);
-	return await createPageLibrary(artifacts, sessions).create(
-		'Viewport fixture',
-		'<h1>Frame content</h1>'
-	);
-}
-
-/** Check that the app's identity is private and login and start stay scoped to this app. */
-async function checkLaunch(page, origin) {
-	const rejected = await page.request.post(`${launch}?/start`, {
-		headers: { Origin: origin.origin, Accept: 'application/json', 'x-sveltekit-action': 'true' },
-		form: { commit },
-		maxRedirects: 0
-	});
-	assert.equal((await rejected.json()).status, 401);
-	assert.equal((await page.request.get(manifest, { maxRedirects: 0 })).status(), 303);
-	assert.equal((await page.request.get(icon, { maxRedirects: 0 })).status(), 303);
-	await page.goto(`${launch}?install=1`);
-	await expect(page).toHaveTitle('Sign in to DevHarbour');
-	await expect(page.locator('link[rel="manifest"]')).toHaveCount(0);
-	await page.getByLabel('DevHarbour password').fill(password);
-	await page.getByRole('button', { name: 'Sign in' }).click();
-	await expect(page).toHaveURL(new URL(`${launch}?install=1`, origin).href);
-	await expect(page.getByRole('heading', { name: 'Weather fixture' })).toBeVisible();
-	await expect(page.getByRole('heading', { name: 'Add to Home Screen' })).toBeVisible();
-	await expect(page.getByText('Open DevHarbour over HTTPS', { exact: false })).toBeVisible();
-	await expect(page.locator('link[rel="manifest"]')).toHaveAttribute('href', manifest);
-	const response = await page.request.get(manifest);
-	assert.equal(response.status(), 200);
-	const app = await response.json();
-	assert.deepEqual([app.id, app.start_url, app.scope], [launch, launch, launch]);
-	assert.equal(app.name, 'Weather fixture');
-	assert.equal(app.display, 'standalone');
-	assert.deepEqual(app.icons, [{ src: icon, sizes: '180x180', type: 'image/png' }]);
-	await expect(page.locator('link[rel="apple-touch-icon"]')).toHaveJSProperty(
-		'href',
-		new URL(icon, origin).href
-	);
-	await expect(page.locator('meta[name="apple-mobile-web-app-status-bar-style"]')).toHaveAttribute(
-		'content',
-		'black-translucent'
-	);
-	const fallback = await page.request.get(icon);
-	assert.equal(fallback.headers()['content-type'], 'image/png');
-	assert.equal(fallback.headers()['cache-control'], 'private, no-store');
-	const fallbackImage = await fallback.body();
-	assert.equal(fallbackImage.readUInt32BE(16), 180);
-	assert.equal(fallbackImage.readUInt32BE(20), 180);
-	assert.deepEqual(
-		await page.evaluate(async (path) => {
-			const image = new Image();
-			image.src = path;
-			await image.decode();
-			return [image.naturalWidth, image.naturalHeight];
-		}, icon),
-		[180, 180]
-	);
-	const custom = await page.request.get(`/artifact-app/${customId}/icon.png`);
-	assert.equal(custom.status(), 200);
-	assert.deepEqual(await custom.body(), await readFile('static/apple-touch-icon.png'));
-	assert.notDeepEqual(fallbackImage, await custom.body());
-	await page.getByRole('link', { name: 'Open app' }).click();
-	await expect(page.getByRole('button', { name: 'Start app' })).toBeVisible();
-	await expect(page.locator('iframe')).toHaveCount(0);
-	const changed = await page.request.post(`${launch}?/start`, {
-		headers: { Origin: origin.origin, Accept: 'application/json', 'x-sveltekit-action': 'true' },
-		form: { commit: '3'.repeat(40) }
-	});
-	assert.equal((await changed.json()).status, 409);
-	await page.addInitScript(() => Object.defineProperty(navigator, 'standalone', { value: true }));
-	await page.goto(`${launch}?install=1`);
-	await expect(page).toHaveURL(new URL(launch, origin).href);
-	await expect(page.getByRole('button', { name: 'Start app' })).toBeVisible();
-}
-
-/** Confirm that the selected release declares its own colour, without leaking onto the library. */
-async function checkAppTheme(page) {
-	await page.goto(`/artifact-app/${customId}/`);
-	await expect(page.locator('meta[name="theme-color"]')).toHaveAttribute('content', '#0b1220');
-	await page.goto('/mobile/artifacts');
-	await expect(page.locator('meta[name="apple-mobile-web-app-status-bar-style"]')).toHaveAttribute(
-		'content',
-		'black-translucent'
-	);
-	await expect(page.getByTestId('mobile-top-safe-area')).toBeVisible();
-	await expect(page.locator('meta[name="theme-color"]')).toHaveCount(1);
-	await expect(page.locator('meta[name="theme-color"]')).not.toHaveAttribute('content', '#0b1220');
-}
-
-/** Check standalone-only header clearance without shrinking the artifact frame. */
-async function checkStatusClearance(page) {
-	await page.goto('/mobile/artifacts');
-	await page.getByTestId('mobile-app').evaluate((element) => {
-		element.style.setProperty('--mobile-safe-area-top', '59px');
-	});
-	const header = page.getByTestId('mobile-nav-bar');
-	await expect(header).toHaveCSS('padding-top', '87px');
-	await expect(header).toHaveCSS('backdrop-filter', 'none');
-	await expect(page.getByTestId('mobile-top-safe-area')).toHaveCSS('height', '59px');
-}
-
-/** Check the exact URL, no navigation, and a selectable fallback on copy failure. */
-async function checkCopyAppLink(page, origin) {
-	const library = new URL('/mobile/artifacts', origin).href;
-	const expected = new URL(launch, origin).href;
-	await page
-		.context()
-		.grantPermissions(['clipboard-read', 'clipboard-write'], { origin: origin.origin });
-	await page.goto(library);
-	await page.locator('summary').filter({ hasText: 'for Weather fixture' }).click();
-	const button = page.getByRole('button', { name: 'Copy app link for Weather fixture' });
-	await button.click();
-	await expect(page.getByText('Link copied. Paste it in Safari to open the app.')).toBeVisible();
-	assert.equal(await page.evaluate(() => navigator.clipboard.readText()), expected);
-	await expect(page).toHaveURL(library);
-	assert.equal(page.context().pages().length, 1);
-	await page.evaluate(() => {
-		navigator.clipboard.writeText = () => Promise.reject(new Error('Copy not allowed'));
-	});
-	await button.click();
-	await expect(page.getByLabel('Copy this link and paste it in Safari.')).toHaveValue(expected);
-}
-
-/** Simulate a device with a Home indicator and verify the browser applies the inset. */
-async function emulateBottomInset(page) {
-	const session = await page.context().newCDPSession(page);
-	await session.send('Emulation.setSafeAreaInsetsOverride', { insets: { bottom: 34 } });
-	assert.equal(
-		await page.evaluate(() => {
-			const probe = document.createElement('div');
-			probe.style.paddingBottom = 'env(safe-area-inset-bottom, 0px)';
-			document.body.append(probe);
-			const inset = getComputedStyle(probe).paddingBottom;
-			probe.remove();
-			return inset;
+/** Return a fixture representing the actual app-owned HTML and root resources. */
+async function fixtureRunner(label, cleanups) {
+	const icon = await readFile('static/apple-touch-icon.png');
+	return listen(
+		createServer((req, res) => {
+			assert.ok(!req.headers.cookie?.includes('devcontainer-dashboard-session='));
+			if (req.url === '/manifest.webmanifest') {
+				res.writeHead(200, { 'content-type': 'application/manifest+json' }).end(
+					JSON.stringify({
+						id: '/',
+						start_url: '/',
+						scope: '/',
+						display: 'standalone',
+						name: 'Weather fixture',
+						icons: [{ src: '/apple-touch-icon.png', sizes: '180x180', type: 'image/png' }]
+					})
+				);
+			} else if (req.url === '/apple-touch-icon.png') {
+				res.writeHead(200, { 'content-type': 'image/png' }).end(icon);
+			} else {
+				res.writeHead(200, { 'content-type': 'text/html' }).end(`<!doctype html><html><head>
+				<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+				<meta name="theme-color" content="#0b1220"><title>App document</title>
+				<link rel="manifest" href="/manifest.webmanifest" crossorigin="use-credentials">
+				<link rel="apple-touch-icon" href="/apple-touch-icon.png"></head>
+				<body style="background-color:#0b1220;color:white"><main style="min-height:200vh"><h1>${label}</h1></main></body></html>`);
+			}
 		}),
-		'34px'
+		cleanups
 	);
 }
 
-/** Check the active frame size and reachable controls in portrait and landscape. */
-async function checkViewer(page, pageId) {
-	await page.goto(`/mobile/artifacts/view?id=${pageId}&kind=page`);
-	const frame = page.locator('iframe[title="Viewport fixture"]');
-	const response = await page.request.get(`/api/artifacts/pages/${pageId}/open`);
-	const policy = response.headers()['content-security-policy'];
-	assert.match(policy, /sandbox allow-scripts/);
-	assert.match(policy, /frame-ancestors 'self'/);
-	await expect(frame.contentFrame().getByRole('heading', { name: 'Frame content' })).toBeVisible();
-	await expect(page.getByRole('navigation', { name: 'Sections' })).toHaveCount(0);
-	await emulateBottomInset(page);
-	for (const viewport of [
-		{ width: 393, height: 852 },
-		{ width: 852, height: 393 }
-	]) {
-		await page.setViewportSize(viewport);
-		await expect.poll(() => frame.boundingBox()).toEqual({ x: 0, y: 0, ...viewport });
-	}
-	await page.getByRole('button', { name: 'Artifact controls' }).click();
-	const sheet = page.getByRole('dialog');
-	await expect(sheet.getByRole('link', { name: 'Back to Artifacts' })).toBeVisible();
-	await expect(sheet.getByRole('button', { name: 'Reload' })).toBeVisible();
-	await expect(frame).toHaveCount(1);
-	if (await page.evaluate(() => document.fullscreenEnabled)) {
-		await sheet.getByRole('button', { name: 'Enter native fullscreen' }).click();
-		await expect
-			.poll(() => page.evaluate(() => document.fullscreenElement?.getAttribute('data-testid')))
-			.toBe('artifact-viewer');
-		await page.getByRole('button', { name: 'Artifact controls' }).click();
-		await sheet.getByRole('button', { name: 'Exit native fullscreen' }).click();
-		await expect.poll(() => page.evaluate(() => document.fullscreenElement)).toBeNull();
-	}
+/** Verify clipboard writes without changing tabs and return the copied private URL. */
+async function copy(page, origin, appName, label) {
+	await page.goto(`${origin}/mobile/artifacts`);
+	await page.locator('summary').filter({ hasText: appName }).click();
+	const opened = page.context().pages().length;
+	await page.getByRole('button', { name: `${label} for ${appName}`, exact: true }).click();
+	await expect(page.getByText(/Link copied|Branch link copied/i)).toBeVisible();
+	assert.equal(page.context().pages().length, opened);
+	assert.equal(new URL(page.url()).origin, origin);
+	return page.evaluate(() => navigator.clipboard.readText());
 }
 
-/** Create, test and remove only the fixture resources owned by this process. */
+/** Confirm each navigation reaches app HTML in the tab, not an operator wrapper. */
+async function assertDocument(page, marker) {
+	assert.equal(await page.evaluate(() => window === window.top), true);
+	await expect(page.locator('iframe')).toHaveCount(0);
+	await expect(page.getByRole('button', { name: 'Artifact controls' })).toHaveCount(0);
+	if (marker) await expect(page.getByText('WORKING COPY', { exact: false })).toBeVisible();
+	else await expect(page.getByText('WORKING COPY', { exact: false })).toHaveCount(0);
+}
+
+/** Start only disposable listeners, test both identities, then remove fixture files. */
 async function main() {
-	const temp = await mkdtemp(join(tmpdir(), 'devharbour-mobile-launch-'));
-	let server;
+	const directory = await mkdtemp(join(tmpdir(), 'devharbour-mobile-launch-'));
+	const cleanups = [];
+	let gateway;
 	let browser;
+	let page;
 	try {
-		const artifacts = join(temp, 'artifacts');
-		const sessions = join(temp, 'sessions');
-		const item = await fixtures(artifacts, sessions);
-		const origin = await localOrigin();
-		server = spawn(process.execPath, ['build/server.js'], {
-			env: {
-				...process.env,
-				DASHBOARD_PASSWORD: password,
-				DASHBOARD_ARTIFACT_ROOT: artifacts,
-				DASHBOARD_AGENT_ROOT: sessions,
-				ORIGIN: origin.origin,
-				HOST: '127.0.0.1',
-				PORT: origin.port,
-				TAILSCALE_SOCKET: '',
-				LOCAL_SERVICE_DOCK: ''
-			},
-			stdio: 'inherit'
+		const { root, state } = await seed(directory);
+		const cert = join(directory, 'cert.pem');
+		const key = join(directory, 'key.pem');
+		execFileSync(
+			'openssl',
+			[
+				'req',
+				'-x509',
+				'-newkey',
+				'rsa:2048',
+				'-noenc',
+				'-days',
+				'1',
+				'-subj',
+				`/CN=${host}`,
+				'-keyout',
+				key,
+				'-out',
+				cert
+			],
+			{ stdio: 'ignore' }
+		);
+		const tls = { cert: await readFile(cert), key: await readFile(key) };
+		let handler;
+		const dashboardPort = await listen(
+			createTls(tls, (req, res) => handler(req, res)),
+			cleanups
+		);
+		const origin = `https://${host}:${dashboardPort}`;
+		Object.assign(process.env, {
+			ORIGIN: origin,
+			DASHBOARD_PASSWORD: password,
+			DASHBOARD_ARTIFACT_ROOT: root,
+			TAILSCALE_SOCKET: '/fixture/unused.sock'
 		});
-		await ready(origin, server);
-		browser = await chromium.launch();
-		const page = await browser.newPage({ baseURL: origin.origin, isMobile: true, hasTouch: true });
-		await checkLaunch(page, origin);
-		await checkCopyAppLink(page, origin);
-		await checkAppTheme(page);
-		await checkStatusClearance(page);
-		await checkViewer(page, item.id);
-		console.log('Mobile artifact launch smoke passed.');
+		({ handler } = await import('../../build/handler.js'));
+		const { resolveWebAppLaunchRunner } =
+			await import('../../build/lib/server/artifacts/webapps.js');
+		let config = {};
+		const client = {
+			get: async () => ({ config: structuredClone(config), etag: '' }),
+			update: async (merge) => {
+				config = (await merge(structuredClone(config))) ?? config;
+				return config;
+			}
+		};
+		const first = await appListeners(tls, cleanups, (req, res) => {
+			const target = config.Web?.[req.headers.host]?.Handlers['/']?.Proxy;
+			if (!target) return res.writeHead(404).end();
+			forward(Number(new URL(target).port), req, res);
+		});
+		const temporary = createServer();
+		const gatewayPort = await listen(temporary, []);
+		await new Promise((resolve) => temporary.close(resolve));
+		const labels = ['Selected release', 'WORKING COPY', 'Pinned version v1', 'Replacement release'];
+		const ports = live
+			? []
+			: await Promise.all(labels.map((label) => fixtureRunner(label, cleanups)));
+		let current = runnerIds[0];
+		let working = runnerIds[1];
+		gateway = await startTailscaleServices({
+			settings: {
+				origin,
+				hostname: host,
+				stateFile: join(directory, 'state.json'),
+				socket: '/fixture/unused.sock',
+				first,
+				last: first + 1,
+				appRange: { first: first + 2, last: first + 5 },
+				listenPort: gatewayPort
+			},
+			allocate: allocateServePort,
+			client,
+			ports: { 13338: 'http' },
+			authenticated: isCookieHeaderAuthenticated,
+			inspect: async (id) =>
+				live
+					? inspectArtifactBridge(id)
+					: {
+							Id: id,
+							State: { Running: true },
+							NetworkSettings: {
+								Ports: {
+									'13338/tcp': [
+										{ HostIp: '127.0.0.1', HostPort: `${ports[runnerIds.indexOf(id)]}` }
+									]
+								}
+							}
+						},
+			resolveArtifact: live
+				? resolveWebAppLaunchRunner
+				: async (_id, launch) =>
+						launch.kind === 'branch' ? working : launch.kind === 'version' ? runnerIds[2] : current,
+			upstreamHeaders: artifactUpstreamHeaders
+		});
+		browser = await chromium.launch({
+			args: [`--host-resolver-rules=MAP ${host} 127.0.0.1`, '--no-proxy-server']
+		});
+		const context = await browser.newContext({
+			...devices['iPhone 13'],
+			ignoreHTTPSErrors: true,
+			permissions: ['clipboard-read', 'clipboard-write']
+		});
+		page = await context.newPage();
+		page.setDefaultTimeout(10_000);
+		const library = `${origin}/mobile/artifacts`;
+		await page.goto(library);
+		await page.locator('input[name=password]').fill(password);
+		await page.getByRole('button', { name: 'Sign in' }).click();
+		await expect(page).toHaveURL(library);
+		const release = await copy(page, origin, state.name, 'Copy app link');
+		const branch = await copy(page, origin, state.name, 'Copy working-copy link');
+		assert.notEqual(new URL(release).origin, new URL(branch).origin);
+		for (const [url, marked] of [
+			[branch, true],
+			[release, false]
+		]) {
+			await page.goto(url);
+			await assertDocument(page, marked);
+			assert.equal(page.url(), url);
+		}
+		await page.goto(library);
+		await page.getByRole('link', { name: `Open ${state.name}`, exact: true }).click();
+		await expect(page).toHaveURL(release);
+		await assertDocument(page, false);
+		const releaseHeading = await page.getByRole('heading', { level: 1 }).first().innerText();
+		await page.goto(library);
+		await page.locator('summary').filter({ hasText: state.name }).click();
+		await page.getByRole('link', { name: 'Open working-copy', exact: true }).click();
+		await expect(page).toHaveURL(branch);
+		await assertDocument(page, true);
+		await expect(page.locator('meta[name="theme-color"]')).toHaveAttribute('content', '#0b1220');
+		await expect(page.locator('meta[name="viewport"]')).toHaveCount(1);
+		const manifest = await page.evaluate(async () => (await fetch('/manifest.webmanifest')).json());
+		assert.equal(manifest.display, 'standalone');
+		assert.equal(manifest.start_url, '/');
+		assert.equal(
+			await page.evaluate(async (icon) => (await fetch(icon)).status, manifest.icons[0].src),
+			200
+		);
+		const signedOut = await browser.newContext({ ignoreHTTPSErrors: true });
+		const privatePage = await signedOut.newPage();
+		await privatePage.goto(branch);
+		await expect(privatePage.getByRole('heading', { name: 'Sign in to DevHarbour' })).toBeVisible();
+		await expect(privatePage.locator('iframe')).toHaveCount(0);
+		await signedOut.close();
+		if (live) {
+			const desktop = await browser.newContext({
+				ignoreHTTPSErrors: true,
+				storageState: await context.storageState()
+			});
+			const canvas = await desktop.newPage();
+			await canvas.goto(`${origin}/apps/devharbour/artifacts?app=${state.id}`);
+			await expect(canvas.locator('iframe').filter({ visible: true }).first()).toBeVisible();
+			await expect(
+				canvas
+					.frameLocator(`iframe[title="${state.name}"]`)
+					.first()
+					.frameLocator('iframe[title="Container service"]')
+					.getByRole('heading', { name: releaseHeading, exact: true })
+			).toBeVisible();
+			await desktop.close();
+		} else {
+			await page.goto(library);
+			await page.locator('summary').filter({ hasText: state.name }).click();
+			await page.getByRole('link', { name: 'Open v1', exact: true }).click();
+			await expect(page.getByRole('heading', { name: labels[2] })).toBeVisible();
+			current = runnerIds[3];
+			await page.goto(release);
+			await expect(page.getByRole('heading', { name: labels[3] })).toBeVisible();
+			assert.equal(page.url(), release);
+			working = undefined;
+			await page.goto(branch);
+			await expect(page.getByText('Branch: working-copy')).toBeVisible();
+			await expect(page.getByRole('button', { name: 'Start runner' })).toBeVisible();
+			await expect(page.locator('iframe')).toHaveCount(0);
+		}
+		if (live) console.log(`Installed release heading: ${releaseHeading}`);
+		console.log(
+			`Mobile HTTPS launch browser smoke passed (${live ? 'live METAR runners' : 'disposable runners'}).`
+		);
+	} catch (cause) {
+		if (page)
+			console.error(
+				page.url(),
+				(
+					await page
+						.locator('body')
+						.innerText()
+						.catch(() => '')
+				).slice(0, 1500)
+			);
+		throw cause;
 	} finally {
 		await browser?.close();
-		if (server && server.exitCode === null && server.signalCode === null) {
-			const stopped = once(server, 'exit');
-			server.kill();
-			await stopped;
-		}
-		await rm(temp, { recursive: true, force: true });
+		await gateway?.close();
+		await closeArtifactBridges();
+		for (const close of cleanups.reverse()) await close();
+		await rm(directory, { recursive: true, force: true });
 	}
 }
 
