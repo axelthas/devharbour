@@ -87,9 +87,10 @@ describe('Devcontainer row', () => {
 		await expect.element(page.getByText('vscode', { exact: true })).toBeVisible();
 		const ports = page.getByRole('list', { name: 'Ports' });
 		await expect.element(ports).toHaveTextContent('3000 → 43000');
+		await expect.element(ports).toHaveTextContent('6904 → 46904');
 		await expect.element(page.getByText(`${EXEC_PREFIX} zsh -l`)).toBeVisible();
 		await expect
-			.element(page.getByText('Copy OpenCode TUI command'))
+			.element(page.getByRole('button', { name: 'Copy OpenCode TUI command' }))
 			.toBeVisible();
 	});
 
@@ -118,8 +119,10 @@ describe('Devcontainer row', () => {
 		});
 		await page.getByRole('button', { name: 'Details: fixture' }).click();
 		await expect.element(page.getByText(remoteUserError, { exact: true })).toBeVisible();
+		await expect.element(page.getByText(`Unavailable: ${remoteUserError}`).first()).toBeVisible();
 		await expect
-			.element(page.getByText(`Unavailable: ${remoteUserError}`)).toBeVisible();
+			.element(page.getByRole('button', { name: 'Copy Terminal command' }))
+			.not.toBeInTheDocument();
 		expect(onOpenTerminal).not.toHaveBeenCalled();
 	});
 
