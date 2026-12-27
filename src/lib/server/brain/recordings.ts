@@ -25,6 +25,9 @@ const STOP = Symbol('Finish recording');
 export const recordingScope = new AsyncLocalStorage<DisplayRecordings>();
 
 type Options = { seconds: number; fps: number; crop?: Crop };
+type FrameSource = { read: () => Promise<Frame>; close: () => unknown };
+/** Opens the frames of one recording; VNC by default, a browser page for browser grants. */
+export type FrameOpener = (crop: Crop | undefined, signal: AbortSignal) => Promise<FrameSource>;
 type Job = {
 	id: string;
 	grant: BrainGrant;
@@ -151,7 +154,7 @@ function watchGrant(job: Job) {
 async function writeFrames(
 	job: Job,
 	options: Options,
-	frames: Awaited<ReturnType<typeof openRecordingFrames>>,
+	frames: FrameSource,
 	first: Frame,
 	encoder: ReturnType<typeof startEncoder>
 ) {
@@ -205,9 +208,10 @@ export class DisplayRecordings {
 	/** Reserve one slot and return before connecting to VNC or opening the encoder. */
 	start(
 		grant: BrainGrant,
-		info: ContainerInspectInfo,
+		info: ContainerInspectInfo | undefined,
 		options: Options,
-		authorize: () => Promise<void>
+		authorize: () => Promise<void>,
+		open?: FrameOpener
 	) {
 		this.sweep();
 		if (!current(grant)) throw new ScreenshotError('Display recording access ended.', 409);
@@ -237,12 +241,18 @@ export class DisplayRecordings {
 			frames: 0
 		};
 		this.jobs.set(job.id, job);
-		void this.run(job, info, options);
+		const frames: FrameOpener =
+			open ??
+			((crop, signal) => {
+				if (!info) throw new ScreenshotError('Display recording needs a container.', 409);
+				return this.connect(info, crop, signal);
+			});
+		void this.run(job, frames, options);
 		return this.view(job);
 	}
 
 	/** Record, finalize on normal stop, and never publish an incomplete or revoked file. */
-	private async run(job: Job, info: ContainerInspectInfo, options: Options): Promise<void> {
+	private async run(job: Job, open: FrameOpener, options: Options): Promise<void> {
 		const limit = setTimeout(() => job.stop.abort(STOP), Math.max(0, job.until - Date.now()));
 		limit.unref();
 		const poll = watchGrant(job);
@@ -253,12 +263,12 @@ export class DisplayRecordings {
 		);
 		hardLimit.unref();
 		const signal = AbortSignal.any([job.stop.signal, job.cancel.signal]);
-		let frames: Awaited<ReturnType<typeof openRecordingFrames>> | undefined;
+		let frames: FrameSource | undefined;
 		let encoder: ReturnType<typeof startEncoder> | undefined;
 		try {
 			job.directory = await mkdtemp(join(tmpdir(), 'devharbour-recording-'));
 			signal.throwIfAborted();
-			frames = await this.connect(info, options.crop, signal);
+			frames = await open(options.crop, signal);
 			await job.authorize();
 			const first = await frames.read();
 			signal.throwIfAborted();

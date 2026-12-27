@@ -332,6 +332,24 @@ function scaleFrame(frame: Frame, maxWidth: number, boost: boolean): Frame {
 	return { width, height, pixels };
 }
 
+/** Scale one RGBX frame with a quality preset and encode it as a JPEG. */
+export async function encodeFrame(
+	frame: Frame,
+	options: { quality?: ScreenshotQuality; boost?: boolean } = {}
+): Promise<{ image: Buffer; imageSize: { width: number; height: number } }> {
+	const { default: jpeg } = await import('jpeg-js');
+	const [maxEdge, jpegQuality] = PRESETS[options.quality ?? 'balanced'];
+	const scaled =
+		maxEdge === Infinity && !options.boost
+			? frame
+			: scaleFrame(frame, maxEdge, options.boost ?? false);
+	const image = jpeg.encode(
+		{ data: scaled.pixels, width: scaled.width, height: scaled.height },
+		jpegQuality
+	).data;
+	return { image, imageSize: { width: scaled.width, height: scaled.height } };
+}
+
 /**
  * Capture only the declared display on an already authorized container. Keep no screenshot
  * on disk. Input and crop refusals keep their own errors; other failures become one 502.
@@ -346,21 +364,10 @@ export async function captureDisplay(
 	active++;
 	try {
 		const { frame, display } = await capture(host, options);
-		const { default: jpeg } = await import('jpeg-js');
-		const [maxEdge, jpegQuality] = PRESETS[options.quality ?? 'balanced'];
-		const scaled =
-			maxEdge === Infinity && !options.boost
-				? frame
-				: scaleFrame(frame, maxEdge, options.boost ?? false);
-		const image = jpeg.encode(
-			{ data: scaled.pixels, width: scaled.width, height: scaled.height },
-			jpegQuality
-		).data;
 		return {
-			image,
+			...(await encodeFrame(frame, options)),
 			display,
-			region: options.crop ?? { x: 0, y: 0, ...display },
-			imageSize: { width: scaled.width, height: scaled.height }
+			region: options.crop ?? { x: 0, y: 0, ...display }
 		};
 	} catch (cause) {
 		if (cause instanceof CaptureAbort) throw cause.reason;
