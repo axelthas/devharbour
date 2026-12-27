@@ -62,8 +62,8 @@ workflow. Its data is simulated. The requirements below govern production behavi
   upstream** is shown only when GitLab reports contributor access on the upstream project.
 - The Marketplace lists every verified version of a project, newest first (at most 20). A version is verified when its version tag and its `marketplace/` marker point to the same commit. The Marketplace drawer shows a Versions list. Each version shows its tag, commit and date. A version that the Library already holds shows **In Library** and opens that copy; the other versions show **Install**. The server refuses to install a version that the Library already holds; fork it for a second copy. The Library can hold copies of different versions of one project and labels each copy with its version.
 - The card image of a web app is `/app/preview.png` in the working copy. Capture or upload puts it there as an uncommitted change, so it follows Changes, Commits, Versions and Marketplace like any other file. The published revision does not change. An older local card image override is removed when a new image is set.
-- The Published view shows only the published version, its commit and its Marketplace state. The workflow lane appears only in the Working copy view.
-- A web app has two runners: the published runner and the working-copy runner. They are separate containers. **Stop** on the editor header and the Library card stops both runners. The working copy keeps its files.
+- A version view shows only the version, its commit and its Marketplace state. The workflow lane appears only in a branch view.
+- Each running version and each branch has its own container. **Stop** on a version view stops the runner of that version. **Pause** on a branch view stops the container of that branch. The branch keeps its files and commits.
 - The workflow lane highlights the stage of the current working copy or commit. It states the next action and keeps earlier saved and published versions visible without implying that new work is published. If the working copy has not been checked, it asks the operator to check it.
 - Review the working preview before committing or discarding. Both actions reject a stale working revision.
   Discarding a web app also requires ending agent access first. Saving a version and publishing a saved version
@@ -234,9 +234,9 @@ DevHarbour has exactly two artifact kinds. Each kind has a fixed contract.
   The runners of the other versions keep running.
 - **View** shows a running version in the preview. It does not build or restart: the runner and
   its state are the ones the operator left.
-- The editor keeps one loaded preview for each running version. View and the **Running versions**
-  switcher in the Published header show another loaded preview at once. They do not reload a
-  preview, so each page keeps its state while its runner runs.
+- The editor keeps one loaded preview for each running version and each running branch. View and
+  the tabs of the strip show another loaded preview at once. They do not reload a preview, so each
+  page keeps its state while its container runs.
 - **Stop** on a row removes the runner of that version only. The toolbar **Stop** applies to the
   viewed version. Stop clears the state of that runner. Deleting the artifact stops every runner.
 - After the viewed version changes, reload the Published preview for that commit. Keep the working
@@ -255,6 +255,42 @@ DevHarbour has exactly two artifact kinds. Each kind has a fixed contract.
   An active working copy stays running; a paused working copy can reopen on its own revision.
 - When GitLab is unavailable, show locally known versions and report that the Marketplace list could
   not be loaded. **Refresh versions** rescans the Marketplace without changing the runner.
+
+### Resizable side panes
+
+- The Brimi pane and the Inspector have a drag handle on the edge next to the preview. The
+  operator drags the handle to set the pane width.
+- A pane is 280 px wide at minimum. The preview keeps 320 px at minimum.
+- The handle is a window splitter: the arrow keys move the edge in steps of 16 px, and Home or a
+  double-click restores the default width of 384 px.
+- The browser stores the two widths. They apply to all artifacts and stay after a reload.
+- The rows of the Versions tab wrap their actions to a second line, so the content fits the
+  minimum width without a horizontal scroll.
+- When the editor is narrow, the panes stack and the handles are hidden.
+
+### Web app branches
+
+- The editor has one strip of tabs: one tab for each running version and one tab for each branch.
+  There is no Published / Working copy switch. A version tab is read only.
+- A branch is a working copy of one version. **New branch** and **Branch from** take a version and
+  a name of lowercase letters, digits and hyphens (40 characters maximum). An app without a
+  version starts its first branch from its current revision.
+- Each branch has its own container, its own workspace volume and its own Brimi conversation.
+  Several branches run at the same time. There is no limit.
+- Commit, Discard, Brimi and the release steps exist only in a branch view. Agent access is given
+  for one branch.
+- **Save version** merges the branch into the default branch of the GitLab project and tags the
+  result with the next version number. Version numbers follow the save order.
+- If the default branch changed the same files, the version is not saved. The operator selects one
+  of these options:
+  - **Overwrite**: create a merge commit that keeps the files of the branch. The history of the
+    default branch stays. DevHarbour does not force push.
+  - **Resolve on GitLab**: push the branch as `devharbour/<name>` and open a merge request.
+  - **Cancel**: change nothing.
+- A branch stays after its version is saved. The operator deletes it in the Versions tab. Delete
+  removes the container, the workspace and the commits that are not in a version.
+- The Versions tab shows each branch below the version that it starts from.
+- A working copy from an earlier release becomes the branch `working-copy`.
 
 ## Interfaces and constraints
 
@@ -313,6 +349,8 @@ DevHarbour has exactly two artifact kinds. Each kind has a fixed contract.
 - Run installed and first-time versions with unchanged access declarations directly. For changed
   access declarations, stay in the Inspector and offer a separate connections review. Confirm switching keeps history and does not restore revoked permissions.
 - Stop a web app version. Its runner is removed; the other running versions, the artifact, its versions and bindings remain.
+- Create two branches from different versions. Each preview shows its base version. Delete one branch: its container is removed and the other branch remains.
+- Merge a branch (`branchMerge.test.ts`): fast-forward, clean merge, conflict report and overwrite that keeps history.
 - Run two versions of one web app. Both runners serve at the same time. View the first version again and confirm that its runner was not restarted. Confirm that its preview page was not reloaded.
 
 ## Library and app screens

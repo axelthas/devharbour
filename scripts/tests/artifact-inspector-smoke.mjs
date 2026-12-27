@@ -134,6 +134,7 @@ async function checkWebApp(page, origin, id) {
 	await expect(panel.getByText('Earlier revisions', { exact: true })).toHaveCount(0);
 	if (process.env.INSPECTOR_SCREENSHOT_DIR)
 		await page.screenshot({ path: join(process.env.INSPECTOR_SCREENSHOT_DIR, 'app-versions.png') });
+	await checkResize(page, panel);
 	await panel.getByRole('button', { name: 'Networks' }).click();
 	await expect(panel.getByRole('heading', { name: 'Service connections' })).toBeVisible();
 	await expect(page.getByRole('button', { name: 'Start', exact: true }).first()).toBeEnabled();
@@ -144,6 +145,49 @@ async function checkWebApp(page, origin, id) {
 		previewBox && panelBox && panelBox.y > previewBox.y,
 		'Inspector stacks below the preview at narrow widths'
 	);
+}
+
+/** Drag the Inspector edge: the width follows, stays after a reload, and the rows fit the minimum width. */
+async function checkResize(page, panel) {
+	const splitter = page.getByRole('separator', { name: 'Resize the Inspector' });
+	const width = async () => Math.round((await panel.boundingBox()).width);
+	/** Drag the handle by a horizontal distance in pixels. */
+	const drag = async (distance) => {
+		const box = await splitter.boundingBox();
+		await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+		await page.mouse.down();
+		await page.mouse.move(box.x + box.width / 2 + distance, box.y + box.height / 2, { steps: 5 });
+		await page.mouse.up();
+	};
+	assert.equal(await width(), 384, 'the Inspector starts at its default width');
+	await drag(-100);
+	assert.equal(await width(), 484, 'the Inspector follows the drag');
+	await page.reload();
+	if (!(await panel.count()))
+		await page.getByRole('button', { name: 'Artifact Inspector' }).click();
+	await panel.getByRole('button', { name: 'Versions' }).click();
+	await expect(panel.getByRole('button', { name: 'Run v1' })).toBeVisible();
+	assert.equal(await width(), 484, 'the width stays after a reload');
+	await drag(-900);
+	const preview = await page
+		.getByText('Web app stopped', { exact: true })
+		.locator('..')
+		.boundingBox();
+	assert.ok(preview.width >= 320, 'the preview keeps its minimum width');
+	await drag(600);
+	assert.equal(await width(), 280, 'the Inspector stops at its minimum width');
+	const overflow = await panel
+		.locator('> div')
+		.last()
+		.evaluate((node) => node.scrollWidth - node.clientWidth);
+	assert.equal(overflow, 0, 'the version rows fit the minimum width');
+	if (process.env.INSPECTOR_SCREENSHOT_DIR)
+		await page.screenshot({ path: join(process.env.INSPECTOR_SCREENSHOT_DIR, 'app-narrow.png') });
+	await splitter.focus();
+	await page.keyboard.press('ArrowLeft');
+	assert.equal(await width(), 296, 'arrow keys move the edge');
+	await splitter.dblclick();
+	assert.equal(await width(), 384, 'a double-click restores the default width');
 }
 
 /** Build the fixture, run the browser checks and clean up only the disposable state. */

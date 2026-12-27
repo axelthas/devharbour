@@ -1,9 +1,13 @@
 import type { InstalledRelease } from '../../artifactRelease.js';
 import { artifactCommitMessage } from './commitMessage.js';
 import { execFile } from 'node:child_process';
+import { mergeBranch } from './branchMerge.js';
 import {
+	artifactBranch,
 	artifactVersion,
 	backupSource,
+	branchMergeRequest,
+	defaultBranchTip,
 	webAppOriginLink,
 	type BackupOptions,
 	type SourceLink
@@ -115,12 +119,34 @@ interface Review {
 		runVersion?: boolean;
 	};
 }
+/** One working copy of a web app. It starts from a version and keeps its own commits. */
+type Draft = DraftBuild & {
+	active: boolean;
+	saved?: string;
+	base: string;
+	reviewNeeded?: boolean;
+	/** The version that this branch started from. */
+	baseTag?: string;
+	/** The last version saved from this branch, with the branch commit that it merged. */
+	merged?: { tag: string; commit: string };
+	/** The GitLab merge request that resolves a conflict with the default branch. */
+	mergeRequest?: string;
+};
+/** The name of a working copy that was created before branches had names. */
+const UNNAMED_BRANCH = 'working-copy';
+const BRANCH = /^[a-z0-9][a-z0-9-]{0,39}$/;
+
 interface WebApp extends Review {
 	bindings: AppBinding[];
 	versions?: string[];
 	/** Previously installed tags and exact commits, not arbitrary fetched revisions. */
 	installedVersions?: Record<string, string>;
-	draft?: DraftBuild & { active: boolean; saved?: string; base: string; reviewNeeded?: boolean };
+	/** A view of one branch: the branch named by `branch`. It is never stored. */
+	draft?: Draft;
+	/** The name of the branch that `draft` shows. It is never stored. */
+	branch?: string;
+	/** Working copies by branch name. Each branch has its own container and workspace volume. */
+	branches?: Record<string, Draft>;
 	createdAt?: string;
 	/** Docker network IDs that both runners join, besides the managed internet network. */
 	networks?: string[];
@@ -200,10 +226,49 @@ async function template() {
 
 /** Write a private state file atomically. Its contents never travel with Git. */
 async function state(path: string, name: string, value: Review | WebApp) {
-	if (name === 'webapp.json') value = await stamp(path, value as WebApp);
+	if (name === 'webapp.json') value = await stamp(path, foldBranch(value as WebApp));
 	const tmp = join(path, `.write-${randomUUID()}`);
 	await writeFile(tmp, JSON.stringify(value), { flag: 'wx', mode: 0o600 });
 	await rename(tmp, join(path, name));
+}
+
+/** Reject a branch name that is not a short lowercase slug. */
+function requireBranchName(branch: string) {
+	if (!BRANCH.test(branch))
+		throw new Error('Use a branch name of lowercase letters, digits and hyphens.');
+}
+
+/** Show one branch of a stored app as `draft`. Without a name, show the only branch if there is one. */
+function viewBranch(stored: WebApp, branch?: string): WebApp {
+	const { draft: unnamed, ...rest } = stored;
+	const branches = stored.branches ?? (unnamed ? { [UNNAMED_BRANCH]: unnamed } : {});
+	const names = Object.keys(branches);
+	const name = branch ?? (names.length === 1 ? names[0] : undefined);
+	return { ...rest, branches, branch: name, draft: name ? branches[name] : undefined };
+}
+
+/** Write the viewed branch back into the stored branches. A view without a draft removes its branch. */
+function foldBranch(app: WebApp): WebApp {
+	const { draft, branch, ...rest } = app;
+	const branches = { ...app.branches };
+	const name = branch ?? (draft ? UNNAMED_BRANCH : undefined);
+	if (name && draft) branches[name] = draft;
+	else if (name) delete branches[name];
+	return { ...rest, branches };
+}
+
+/** The container name part of one branch. An unnamed working copy keeps the earlier name. */
+function branchSlug(id: string, branch?: string) {
+	if (!branch || branch === UNNAMED_BRANCH) return id.slice(0, 20);
+	return id.slice(0, 12) + createHash('sha256').update(branch).digest('hex').slice(0, 8);
+}
+
+/** The saved commits of all branches, to detect a change of code. */
+function savedCommits(app?: WebApp) {
+	return Object.entries(app?.branches ?? {})
+		.map(([name, value]) => `${name}:${value.saved ?? ''}`)
+		.sort()
+		.join();
 }
 
 /** Keep the creation time and move the update time only when the code revision changes. */
@@ -214,7 +279,7 @@ async function stamp(path: string, value: WebApp): Promise<WebApp> {
 	const now = new Date().toISOString();
 	const createdAt = previous?.createdAt ?? value.createdAt ?? now;
 	const changed =
-		!previous || previous.commit !== value.commit || previous.draft?.saved !== value.draft?.saved;
+		!previous || previous.commit !== value.commit || savedCommits(previous) !== savedCommits(value);
 	const updatedAt = changed ? now : (previous?.updatedAt ?? value.updatedAt ?? createdAt);
 	return { ...value, createdAt, updatedAt };
 }
@@ -423,10 +488,11 @@ export async function createWebApp(name: string) {
 }
 
 /** Read stored app metadata without Git or Docker work. */
-export async function findWebApp(id: string): Promise<WebApp | undefined> {
+export async function findWebApp(id: string, branch?: string): Promise<WebApp | undefined> {
 	return readFile(join(pathOf(id), 'webapp.json'), 'utf8')
 		.then((data) => JSON.parse(data) as WebApp)
 		.then(datedApp)
+		.then((app) => viewBranch(app, branch))
 		.catch((cause: NodeJS.ErrnoException) => {
 			if (cause.code !== 'ENOENT') throw cause;
 			return undefined;
@@ -451,18 +517,42 @@ export async function deleteWebApp(id: string) {
 		await stop(app);
 		for (const recorded of Object.values(app.runners ?? {})) await removeRunner(app, recorded);
 		const current = await requireWebApp(id);
-		if (current.draft) {
-			if (current.draft.active) await pauseDraft(current);
-			for (const grant of [...brainState.grants.values()]) {
-				if (grant.containerId === current.draft.container) revokeGrant(grant.id, 'app-deleted');
-			}
-			await removeDraftWorkspace(docker, id, current.draft.workspace).catch((cause) => {
-				if (cause?.statusCode !== 404) throw cause;
-			});
-		}
+		for (const name of Object.keys(current.branches ?? {})) await removeBranch(id, name);
 		await rm(pathOf(id), { recursive: true, force: true });
 		return { id, name: current.name };
 	});
+}
+
+/** Stop one branch, end its agent access and remove its workspace. The caller holds the app lock. */
+async function removeBranch(id: string, branch: string) {
+	const app = await requireWebApp(id, branch);
+	const draft = app.draft;
+	if (!draft) throw new Error('Branch not found.');
+	if (draft.active) await pauseDraft(app);
+	for (const grant of [...brainState.grants.values()]) {
+		if (grant.containerId === draft.container) revokeGrant(grant.id, 'app-deleted');
+	}
+	await removeDraftWorkspace(docker, id, draft.workspace).catch((cause) => {
+		if (cause?.statusCode !== 404) throw cause;
+	});
+	await state(pathOf(id), 'webapp.json', {
+		...(await requireWebApp(id, branch)),
+		draft: undefined
+	});
+}
+
+/** Delete one branch with its container and files. Versions that it produced stay. */
+export async function deleteWebAppBranch(id: string, branch: string) {
+	requireBranchName(branch);
+	return exclusive(id, () => removeBranch(id, branch));
+}
+
+/** Return the name of the branch that owns a working-copy container. */
+export async function webAppBranchOf(id: string, container: string) {
+	const app = await findWebApp(id);
+	return Object.entries(app?.branches ?? {}).find(
+		([, value]) => value.container === container
+	)?.[0];
 }
 
 /** Return the current runner only if it still belongs to this app and this build. */
@@ -552,8 +642,8 @@ export async function startWebApp(id: string, expectedCommit?: string) {
 }
 
 /** Require an existing installed app. */
-async function requireWebApp(id: string) {
-	const app = await findWebApp(id);
+async function requireWebApp(id: string, branch?: string) {
+	const app = await findWebApp(id, branch);
 	if (!app) throw new Error('Web app not found.');
 	return app;
 }
@@ -756,13 +846,43 @@ export async function runWebAppVersion(id: string, tag: string, start = true) {
 }
 
 /** Start an isolated draft preview from the approved revision or its existing draft volume. */
-export async function editWebApp(id: string) {
+export async function editWebApp(id: string, branch?: string, from?: string) {
 	monitorDrafts();
-	return exclusive(id, async () => openDraft(await requireWebApp(id)));
+	if (branch !== undefined) requireBranchName(branch);
+	return exclusive(id, async () => {
+		const app = await requireWebApp(id, branch);
+		if (app.draft) return openDraft(app);
+		// A view without a name shows no branch when there are several. Do not replace one of them.
+		if (branch === undefined) {
+			if (Object.keys(app.branches ?? {}).length) throw new Error('Select a branch.');
+			return openDraft(app);
+		}
+		const versioned =
+			Object.keys(app.installedVersions ?? {}).length +
+			Object.keys(app.sourceLink?.versions ?? {}).length;
+		// An app without a version has one revision. Its first branch starts from that revision.
+		if (!from && !versioned) return openDraft(app);
+		if (!from) throw new Error('Select the version that this branch starts from.');
+		return openDraft(app, { tag: from, commit: await versionStart(app, from) });
+	});
+}
+
+/** Return the local commit of a version that a branch can start from. */
+async function versionStart(app: WebApp, tag: string) {
+	const saved = app.sourceLink?.versions?.[tag];
+	const commit = app.installedVersions?.[tag] ?? saved?.workingCommit ?? saved?.commit;
+	const local =
+		commit && /^[a-f0-9]{40}$/.test(commit)
+			? await git(pathOf(app.id), '--git-dir=repo.git', 'cat-file', '-e', `${commit}^{commit}`)
+					.then(() => true)
+					.catch(() => false)
+			: false;
+	if (!commit || !local) throw new Error(`Run ${tag} one time before you branch from it.`);
+	return commit;
 }
 
 /** Start the working copy after its caller has locked the app. A running copy is kept. */
-async function openDraft(app: WebApp) {
+async function openDraft(app: WebApp, start?: { tag: string; commit: string }) {
 	const id = app.id;
 	await requireEditableApp(app);
 	const path = pathOf(id);
@@ -772,12 +892,12 @@ async function openDraft(app: WebApp) {
 	if (old) await stopDraftApp(docker, id, old);
 	const source = old
 		? undefined
-		: await git(path, '--git-dir=repo.git', 'archive', '--format=tar', app.commit);
+		: await git(path, '--git-dir=repo.git', 'archive', '--format=tar', start?.commit ?? app.commit);
 	const draftHost = process.env.ORIGIN ? new URL(process.env.ORIGIN).hostname : undefined;
 	const launched = await startDraftApp(
 		docker,
 		id,
-		id.slice(0, 20),
+		branchSlug(id, app.branch),
 		source,
 		runnerImage,
 		old?.workspace,
@@ -788,11 +908,11 @@ async function openDraft(app: WebApp) {
 		await state(path, 'webapp.json', {
 			...app,
 			draft: {
+				...old,
 				...launched,
 				active: true,
-				saved: old?.saved,
-				base: old?.base ?? app.commit,
-				reviewNeeded: old?.reviewNeeded
+				base: old?.base ?? start?.commit ?? app.commit,
+				baseTag: old?.baseTag ?? start?.tag
 			}
 		});
 	} catch (cause) {
@@ -802,8 +922,8 @@ async function openDraft(app: WebApp) {
 }
 
 /** Stop the draft but leave its editable volume. This does not stop the published runner. */
-export async function pauseWebAppEdit(id: string) {
-	return exclusive(id, async () => pauseDraft(await requireWebApp(id)));
+export async function pauseWebAppEdit(id: string, branch?: string) {
+	return exclusive(id, async () => pauseDraft(await requireWebApp(id, branch)));
 }
 
 /** Stop a draft after its caller has locked the corresponding app. */
@@ -825,22 +945,24 @@ function monitorDrafts() {
 /** Keep a preview stream or a live Agent exec active; remove only the matching idle draft. */
 async function sweepDrafts(now = Date.now()) {
 	for (const app of await listWebApps()) {
-		if (!app.draft?.active || busy.has(app.id)) continue;
-		await exclusive(app.id, async () => {
-			const current = await requireWebApp(app.id);
-			const draft = current.draft;
-			if (!draft?.active) return;
-			const inspected = await inspectDraftApp(docker, app.id, draft);
-			if (!inspected?.running) return pauseDraft(current);
-			const preview = artifactBridgeActivity(draft.container);
-			if (preview?.busy || inspected.commands) draftActivity.set(draft.container, now);
-			const lastActivity = Math.max(
-				Date.parse(inspected.startedAt),
-				preview?.last ?? 0,
-				draftActivity.get(draft.container) ?? 0
-			);
-			if (now - lastActivity >= draftIdleMs) await pauseDraft(current);
-		}).catch(() => {});
+		for (const branch of app.branches) {
+			if (!branch.active || busy.has(app.id)) continue;
+			await exclusive(app.id, async () => {
+				const current = await requireWebApp(app.id, branch.name);
+				const draft = current.draft;
+				if (!draft?.active) return;
+				const inspected = await inspectDraftApp(docker, app.id, draft);
+				if (!inspected?.running) return pauseDraft(current);
+				const preview = artifactBridgeActivity(draft.container);
+				if (preview?.busy || inspected.commands) draftActivity.set(draft.container, now);
+				const lastActivity = Math.max(
+					Date.parse(inspected.startedAt),
+					preview?.last ?? 0,
+					draftActivity.get(draft.container) ?? 0
+				);
+				if (now - lastActivity >= draftIdleMs) await pauseDraft(current);
+			}).catch(() => {});
+		}
 	}
 }
 
@@ -878,9 +1000,13 @@ async function connectOrigin(app: WebApp): Promise<WebApp> {
 }
 
 /** Prevent starts of new commands while a working-copy mutation holds the same app lock. */
-export async function withArtifactCommand<T>(id: string, action: () => Promise<T>) {
+export async function withArtifactCommand<T>(
+	id: string,
+	action: () => Promise<T>,
+	branch?: string
+) {
 	return exclusive(id, async () => {
-		const app = await requireWebApp(id);
+		const app = await requireWebApp(id, branch);
 		if (app.draft?.active && !app.draft.reviewNeeded)
 			await state(pathOf(id), 'webapp.json', {
 				...app,
@@ -925,9 +1051,9 @@ async function currentAppTree(app: WebApp) {
 }
 
 /** Read a compare-and-commit token and the changed paths without committing. */
-export async function webAppWorking(id: string) {
+export async function webAppWorking(id: string, branch?: string) {
 	return exclusive(id, async () => {
-		const app = await requireWebApp(id);
+		const app = await requireWebApp(id, branch);
 		const result = await currentAppTree(app);
 		if (app.draft?.reviewNeeded && result && !result.files.length)
 			await state(pathOf(id), 'webapp.json', {
@@ -943,10 +1069,11 @@ export async function saveWebAppDraft(
 	id: string,
 	requireAccess?: (containerId: string) => Promise<void>,
 	message?: unknown,
-	expectedTree?: string
+	expectedTree?: string,
+	branch?: string
 ) {
 	return exclusive(id, async () => {
-		const app = await requireWebApp(id);
+		const app = await requireWebApp(id, branch);
 		await requireEditableApp(app);
 		const draft = app.draft;
 		if (!draft?.active) throw new Error('Open the working copy before committing.');
@@ -989,9 +1116,9 @@ export async function saveWebAppDraft(
 }
 
 /** Replace the exact reviewed uncommitted tree, keeping the latest commit and live release. */
-export async function discardWebAppChanges(id: string, expectedTree: string) {
+export async function discardWebAppChanges(id: string, expectedTree: string, branch?: string) {
 	return exclusive(id, async () => {
-		const app = await requireWebApp(id);
+		const app = await requireWebApp(id, branch);
 		await requireEditableApp(app);
 		const previous = app.draft;
 		const reviewed = await currentAppTree(app);
@@ -1011,7 +1138,7 @@ export async function discardWebAppChanges(id: string, expectedTree: string) {
 		const draft = await startDraftApp(
 			docker,
 			id,
-			id.slice(0, 20),
+			branchSlug(id, app.branch),
 			source,
 			runnerImage,
 			undefined,
@@ -1021,7 +1148,7 @@ export async function discardWebAppChanges(id: string, expectedTree: string) {
 		try {
 			await state(path, 'webapp.json', {
 				...app,
-				draft: { ...draft, active: true, saved: previous.saved, base: previous.base }
+				draft: { ...previous, ...draft, active: true, reviewNeeded: false }
 			});
 		} catch (cause) {
 			await stopDraftApp(docker, id, draft).catch(() => undefined);
@@ -1561,6 +1688,92 @@ export async function webAppVersion(id: string, tag?: string) {
 	});
 }
 
+export type BranchSave =
+	| { tag: string; projectName: string; kind: string }
+	| { conflict: string[] }
+	| { mergeRequest: string };
+
+/**
+ * Save a branch as the next version: merge it into the default branch, push, and tag the result.
+ * On a conflict nothing changes. `overwrite` keeps the branch files. `gitlab` opens a merge request.
+ */
+export async function saveWebAppBranch(
+	id: string,
+	branch: string,
+	mode: 'merge' | 'overwrite' | 'gitlab' = 'merge'
+): Promise<BranchSave> {
+	requireBranchName(branch);
+	return exclusive(id, async () => {
+		const app = await requireWebApp(id, branch);
+		await requireEditableApp(app);
+		const draft = app.draft;
+		if (!draft) throw new Error('Branch not found.');
+		const snapshot = await currentAppTree(app);
+		if (snapshot?.files.length)
+			throw new Error('Commit the changes of this branch before you save a version.');
+		const head = draft.saved;
+		if (!head || head === draft.base || head === draft.merged?.commit)
+			throw new Error('Commit a change on this branch before you save a version.');
+		const link = app.sourceLink;
+		if (!link) throw new Error('Back up this artifact to GitLab before you save a version.');
+		const path = pathOf(id);
+		const repo = join(path, 'repo.git');
+		const merge = await mergeBranch(repo, {
+			tip: await defaultBranchTip(repo, link),
+			head,
+			branch,
+			target: artifactBranch(link.branch),
+			overwrite: mode === 'overwrite'
+		});
+		if ('conflict' in merge) {
+			if (mode !== 'gitlab') return merge;
+			const mergeRequest = await branchMergeRequest(repo, link, branch, head);
+			await state(path, 'webapp.json', { ...app, draft: { ...draft, mergeRequest } });
+			return { mergeRequest };
+		}
+		const commit = merge.commit;
+		const reviewed = await reviewAppCommit(repo, commit, await template());
+		await git(
+			path,
+			'--git-dir=repo.git',
+			'update-ref',
+			`refs/devharbour/versions/${commit}`,
+			commit
+		);
+		const description = artifactDescription(app.description) ?? '';
+		const image = await readFile(join(path, 'preview.png')).catch(() => undefined);
+		const versionCommit =
+			image && validPreview(image)
+				? await publicationCommit(
+						{ ...app, commit },
+						description || reviewed.manifest.description || ''
+					)
+				: undefined;
+		let current = app;
+		const result = await artifactVersion(
+			{
+				name: app.name,
+				commit,
+				repo,
+				link,
+				options: { slug: '', visibility: 'private' },
+				save: (sourceLink) => {
+					current = { ...current, sourceLink };
+					return state(path, 'webapp.json', current);
+				}
+			},
+			undefined,
+			description,
+			versionCommit
+		);
+		await state(path, 'webapp.json', {
+			...current,
+			draft: { ...draft, merged: { tag: result.tag, commit: head }, mergeRequest: undefined }
+		});
+		return { ...result, kind: merge.kind };
+	});
+}
+
 /** Stop exactly the recorded runner and keep the Git repository and bindings. */
 async function stop(app: WebApp) {
 	const recorded = app.running;
@@ -1598,8 +1811,6 @@ export async function stopWebApp(id: string) {
 		const app = await findWebApp(id);
 		if (!app) throw new Error('Web app not found.');
 		await stop(app);
-		const current = await requireWebApp(id);
-		if (current.draft?.active) await pauseDraft(current);
 	});
 }
 
@@ -1621,8 +1832,8 @@ export async function webAppPreview(id: string) {
  * Return a runner ID for isolated framing only once live ownership is verified.
  * With a commit, return the runner of that version, viewed or not.
  */
-export async function openWebApp(id: string, draft = false, commit?: string) {
-	const app = await findWebApp(id);
+export async function openWebApp(id: string, draft: boolean | string = false, commit?: string) {
+	const app = await findWebApp(id, typeof draft === 'string' ? draft : undefined);
 	if (!app || busy.has(id)) return;
 	const owned = draft
 		? app.draft?.active && (await inspectDraftApp(docker, id, app.draft))
@@ -1665,6 +1876,8 @@ export function appSummary({
 	installedVersions,
 	share,
 	draft,
+	branch,
+	branches,
 	createdAt,
 	updatedAt,
 	networks,
@@ -1699,13 +1912,26 @@ export function appSummary({
 		draft: draft
 			? {
 					id: draft.active ? draft.container.slice(0, 12) : undefined,
-					name: `devharbour-app-${id.slice(0, 20)}-draft`,
+					name: `devharbour-app-${branchSlug(id, branch)}-draft`,
 					saved: draft.saved,
 					base: draft.base,
 					reviewNeeded: draft.reviewNeeded,
 					active: draft.active
 				}
 			: undefined,
+		/** The branch that `draft` shows, and every branch with its state. */
+		branch,
+		branches: Object.entries(branches ?? {}).map(([name, value]) => ({
+			name,
+			base: value.base,
+			baseTag: value.baseTag,
+			saved: value.saved,
+			active: value.active,
+			reviewNeeded: value.reviewNeeded,
+			merged: value.merged,
+			mergeRequest: value.mergeRequest,
+			runner: `devharbour-app-${branchSlug(id, name)}-draft`
+		})),
 		started: Boolean(running),
 		/** Exact commits with a runner: the viewed version first, then the other versions. */
 		runningCommits: [...(running ? [commit] : []), ...Object.keys(runners ?? {})],
@@ -1756,7 +1982,9 @@ function liveRunners(app: WebApp) {
 	return [
 		app.running?.id,
 		...Object.values(app.runners ?? {}).map((runner) => runner.id),
-		app.draft?.active ? app.draft.container : undefined
+		...Object.values(app.branches ?? {}).map((value) =>
+			value.active ? value.container : undefined
+		)
 	].filter((value): value is string => Boolean(value));
 }
 

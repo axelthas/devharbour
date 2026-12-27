@@ -8,10 +8,16 @@
 	} from '$lib/components/NativeChat.svelte';
 	import { useBrainAccess } from '$lib/brainAccess.svelte';
 	import { btn, iconBtn, segment, segments } from '$lib/artifactUi';
+	import PaneSplitter from './PaneSplitter.svelte';
+	import { artifactPanes } from '$lib/artifactPanes.svelte';
 
 	interface Props {
 		id: string;
 		kind: 'page' | 'webapp';
+		/** The branch of a web app that this conversation edits. */
+		branch?: string;
+		/** The container of that branch, for the activity list. */
+		runner?: string;
 		name: string;
 		editable: boolean;
 		initialActivity?: boolean;
@@ -24,6 +30,8 @@
 	let {
 		id,
 		kind,
+		branch,
+		runner,
 		name,
 		editable,
 		initialActivity = false,
@@ -34,10 +42,13 @@
 		onBusy
 	}: Props = $props();
 	const access = useBrainAccess();
-	const runner = $derived(
-		kind === 'webapp' ? `devharbour-app-${id.slice(0, 20)}-draft` : undefined
+	const grant = $derived(
+		access?.status?.grants.find(
+			(entry) =>
+				entry.artifactId === id &&
+				(!branch || !entry.artifactBranch || entry.artifactBranch === branch)
+		)
 	);
-	const grant = $derived(access?.status?.grants.find((entry) => entry.artifactId === id));
 	const external = $derived(Boolean(grant && grant.artifactAgent !== 'Brimi'));
 	let selection = $state<'chat' | 'activity'>();
 	const tab = $derived(
@@ -63,7 +74,7 @@
 			return;
 		}
 		void fetch(
-			`/api/ai/chat?${new URLSearchParams({ action: 'artifactSession', artifact: id, kind })}`,
+			`/api/ai/chat?${new URLSearchParams({ action: 'artifactSession', artifact: id, kind, ...(branch ? { branch } : {}) })}`,
 			{ signal: controller.signal, cache: 'no-store' }
 		)
 			.then(async (response) => {
@@ -93,7 +104,9 @@
 </script>
 
 <aside
-	class="flex min-h-0 w-full flex-col border-r border-[#d8dee9] bg-[#eceff4] @3xl/artifact-editor:w-96 @3xl/artifact-editor:max-w-[30%] @3xl/artifact-editor:shrink-0 dark:border-[#434c5e] dark:bg-[#2e3440]"
+	id="artifact-agent"
+	style:--pane-width={`${artifactPanes.widths.agent}px`}
+	class="flex min-h-0 w-full flex-col border-b border-[#d8dee9] bg-[#eceff4] @3xl/artifact-editor:w-(--pane-width) @3xl/artifact-editor:max-w-[45%] @3xl/artifact-editor:shrink-0 @3xl/artifact-editor:border-b-0 dark:border-[#434c5e] dark:bg-[#2e3440]"
 	aria-label="Artifact agent"
 >
 	<header class="space-y-2 border-b border-[#d8dee9] px-4 py-3 dark:border-[#434c5e]">
@@ -158,7 +171,7 @@
 				visible={tab === 'chat'}
 				{spec}
 				placeholder={`Ask Brimi to change ${name}`}
-				artifactEditor={{ id, kind }}
+				artifactEditor={{ id, kind, ...(branch ? { branch } : {}) }}
 				containerOf={() => undefined}
 				onSpec={(patch) => (spec = { ...spec, ...patch })}
 				onCreated={(value) => (session = value)}
@@ -220,3 +233,4 @@
 		</div>
 	{/if}
 </aside>
+<PaneSplitter pane="agent" controls="artifact-agent" side="left" label="Resize the Brimi pane" />
