@@ -119,8 +119,7 @@ describe('Devcontainer row', () => {
 		await page.getByRole('button', { name: 'Details: fixture' }).click();
 		await expect.element(page.getByText(remoteUserError, { exact: true })).toBeVisible();
 		await expect
-			.element(page.getByRole('button', { name: 'Copy Terminal command' }))
-			.not.toBeInTheDocument();
+			.element(page.getByText(`Unavailable: ${remoteUserError}`)).toBeVisible();
 		expect(onOpenTerminal).not.toHaveBeenCalled();
 	});
 
