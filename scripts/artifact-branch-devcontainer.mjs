@@ -73,7 +73,7 @@ async function main() {
 	if (
 		!/^sha256:[a-f0-9]{64}$/.test(base) ||
 		!/^[a-f0-9]{64}$/.test(artifact) ||
-		!/^[a-f0-9]{64}$/.test(network) ||
+		(network !== 'none' && !/^[a-f0-9]{64}$/.test(network)) ||
 		!/^[a-f0-9-]{36}$/.test(launch) ||
 		!/^devharbour-app-[a-z0-9-]{1,40}-draft$/.test(name)
 	) {

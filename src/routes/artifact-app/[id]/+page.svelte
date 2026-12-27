@@ -16,6 +16,16 @@
 		<h1 id="launch-title" class="text-2xl font-semibold">{title}</h1>
 		{#if data.app}<p class="font-semibold">{data.app.label}</p>{/if}
 		{#if form?.message}<p role="alert" class="text-[#ffc1bd]">{form.message}</p>{/if}
+		{#if data.missingNetworks?.length}
+			<p role="status" class="rounded-lg bg-[#ebcb8b]/15 p-3">
+				Previously connected Docker {data.missingNetworks.length === 1
+					? 'network is'
+					: 'networks are'}
+				no longer available: {data.missingNetworks.map(({ name }) => name).join(', ')}. You can
+				still open the app. To restore access to its services, connect another network in desktop
+				Artifacts.
+			</p>
+		{/if}
 		{#if !data.app}
 			<form action={`?/signIn${query}`} method="POST" class="space-y-4">
 				<label class="block space-y-2">
@@ -46,7 +56,9 @@
 		{:else if data.running}
 			<p>The requested runner is running. Retry the private app link.</p>
 			<!-- eslint-disable-next-line svelte/no-navigation-without-resolve -- The server returns a verified private external origin. -->
-			<a class="block py-2 font-semibold text-[#88c0d0]" href={data.target}>Retry app</a>
+			<a class="block py-2 font-semibold text-[#88c0d0]" href={data.target}
+				>{data.missingNetworks?.length ? 'Open app' : 'Retry app'}</a
+			>
 		{:else}
 			<p>This runner is stopped or unavailable. No other runner was opened.</p>
 			<form action={`?/start&retry=1${query}`} method="POST">

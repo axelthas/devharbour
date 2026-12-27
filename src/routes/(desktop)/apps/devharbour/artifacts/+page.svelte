@@ -835,6 +835,20 @@
 			{/if}
 			{@render inspectorToggle(app.id)}
 		</header>
+		{#if 'networks' in data && data.networks?.missing.length}
+			<div role="status" class="flex shrink-0 items-center gap-2 bg-[#ebcb8b]/20 px-4 py-2 text-sm">
+				<p class="flex-1">
+					Previously connected Docker {data.networks.missing.length === 1
+						? 'network is'
+						: 'networks are'}
+					no longer available: {data.networks.missing.map(({ name }) => name).join(', ')}. The app
+					can run without them, but some data or services may be unavailable.
+				</p>
+				<button type="button" class={btn} onclick={() => void openInspector(app.id, 'networks')}>
+					Manage networks
+				</button>
+			</div>
+		{/if}
 		<nav
 			class="flex min-h-10 shrink-0 items-end gap-1 overflow-x-auto border-b border-[#d8dee9] bg-[#e5e9f0] px-2 pt-1.5 text-xs dark:border-[#434c5e] dark:bg-[#2b303b]"
 			aria-label="Versions and branches"

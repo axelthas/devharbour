@@ -155,4 +155,51 @@ describe.skipIf(!image)('web app networks', () => {
 		for (const id of [reopened!.container, restarted.running!.id])
 			expect(await endpoints(id)).toEqual(['devharbour-apps', networkName].sort());
 	}, 180_000);
+
+	it('starts both runners offline until the operator reconnects a replaced network', async () => {
+		const apps = await import('./webapps');
+		const name = `devharbour-test-replaced-${suffix}`;
+		const original = await docker.createNetwork({ Name: name, Driver: 'bridge' });
+		let replacement: Awaited<ReturnType<typeof docker.createNetwork>> | undefined;
+		try {
+			const created = await call('artifact_create', {
+				kind: 'webapp',
+				name: 'Missing network probe'
+			});
+			appId = String(created.id);
+			await apps.connectWebAppNetwork(appId, original.id);
+			await apps.setWebAppInternetNetwork(appId, false);
+			await apps.pauseWebAppEdit(appId);
+			await original.remove();
+			replacement = await docker.createNetwork({ Name: name, Driver: 'bridge' });
+			const endpoints = async (id: string) =>
+				Object.keys((await docker.getContainer(id).inspect()).NetworkSettings.Networks);
+			const published = await apps.startWebApp(appId);
+			await call('artifact_edit', { id: appId });
+			const draft = (await apps.findWebApp(appId))?.draft;
+			for (const id of [published.running!.id, draft!.container])
+				expect(await endpoints(id)).toEqual(['none']);
+			expect(await apps.webAppNetworks(appId)).toMatchObject({
+				internet: { connected: false },
+				missing: [{ id: original.id, name }],
+				attached: [],
+				available: expect.arrayContaining([expect.objectContaining({ id: replacement.id, name })])
+			});
+			await apps.connectWebAppNetwork(appId, replacement.id);
+			await apps.disconnectWebAppNetwork(appId, original.id);
+			await apps.pauseWebAppEdit(appId);
+			await apps.stopWebApp(appId);
+			const restarted = await apps.startWebApp(appId);
+			await call('artifact_edit', { id: appId });
+			const reopened = (await apps.findWebApp(appId))?.draft;
+			for (const id of [restarted.running!.id, reopened!.container])
+				expect(await endpoints(id)).toEqual([name]);
+			expect((await apps.webAppNetworks(appId)).missing).toEqual([]);
+		} finally {
+			if (appId) await apps.deleteWebApp(appId);
+			appId = '';
+			await original.remove().catch(() => {});
+			await replacement?.remove().catch(() => {});
+		}
+	}, 180_000);
 });
