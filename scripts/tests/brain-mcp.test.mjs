@@ -34,6 +34,8 @@ test('the tool set is fixed and offers no grant, Docker or host tools', async ()
 			'interact_display',
 			'start_display_recording',
 			'navigate_browser',
+			'read_browser_page',
+			'act_in_browser',
 			'get_display_recording',
 			'stop_display_recording',
 			'open_shell',

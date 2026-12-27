@@ -876,6 +876,10 @@ test('dashboard policy refuses service-origin writes and reads while allowing lo
 			"const AUTH_COOKIE_NAME = 'session'; const assertAuthConfigured = () => {}; const isSessionValid = (token: string) => token === 'valid';"
 		],
 		[
+			"import { browserAuthTokens } from '$lib/server/brain/browser';",
+			'const browserAuthTokens: Set<string> = ((globalThis as any).__hookTestBrowserTokens ??= new Set());'
+		],
+		[
 			"import { sameOrigin } from '$lib/server/requestPolicy';",
 			`import { sameOrigin } from ${JSON.stringify(
 				new URL('../../src/lib/server/requestPolicy.ts', import.meta.url).href
@@ -909,6 +913,12 @@ test('dashboard policy refuses service-origin writes and reads while allowing lo
 	);
 	assert.equal((await invoke('POST', {})).status, 403);
 	assert.equal((await invoke('GET', {})).status, 200);
+	// The dashboard session of a Brain browser cannot manage Brain access, but uses the rest.
+	globalThis.__hookTestBrowserTokens.add('valid');
+	t.after(() => globalThis.__hookTestBrowserTokens.clear());
+	assert.equal((await invoke('GET', {}, '/api/brain/grants')).status, 403);
+	assert.equal((await invoke('GET', {})).status, 200);
+	globalThis.__hookTestBrowserTokens.clear();
 	assert.equal((await invoke('POST', { origin: dashboardOrigin })).status, 200);
 	assert.equal((await invoke('POST', { origin: dashboardOrigin }, '/login', false)).status, 200);
 	assert.equal((await invoke('GET', {}, '/api/containers', false)).status, 401);

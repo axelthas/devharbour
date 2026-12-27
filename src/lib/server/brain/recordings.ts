@@ -9,6 +9,7 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import type { ContainerInspectInfo } from 'dockerode';
 import type { Crop } from '../displayInput.js';
 import { openRecordingFrames, ScreenshotError, type Frame } from '../vncScreenshot.js';
+import { browserActionLog } from './browser.js';
 import { brainState, type BrainGrant } from './state.js';
 
 export const RECORDING_FILE_ROUTE = /^\/mcp\/recording-files\/(r_[a-f0-9]{48})$/;
@@ -29,6 +30,8 @@ type FrameSource = { read: () => Promise<Frame>; close: () => unknown };
 /** Opens the frames of one recording; VNC by default, a browser page for browser grants. */
 export type FrameOpener = (crop: Crop | undefined, signal: AbortSignal) => Promise<FrameSource>;
 type Job = {
+	/** When frame capture ended; bounds the action log of a browser recording */
+	ended?: number;
 	id: string;
 	grant: BrainGrant;
 	authorize: () => Promise<void>;
@@ -281,6 +284,7 @@ export class DisplayRecordings {
 			});
 			await writeFrames(job, options, frames, first, encoder);
 			frames.close();
+			job.ended = Date.now();
 			job.status = 'finalizing';
 			encoder.finish();
 			const finalize = setTimeout(() => job.cancel.abort(), ENCODER_MS);
@@ -422,6 +426,14 @@ export class DisplayRecordings {
 			frames: job.frames,
 			started_at: new Date(job.started).toISOString(),
 			stop_at: new Date(job.until).toISOString(),
+			// A browser recording lists what Brain did, timed from the first frame, for narration.
+			...(job.grant.kind === 'browser' && {
+				actions: browserActionLog(
+					job.grant.id,
+					job.started,
+					job.ended ?? Math.min(Date.now(), job.until)
+				)
+			}),
 			...(job.error && { error: job.error }),
 			...(job.status === 'ready' &&
 				job.expires !== undefined && {

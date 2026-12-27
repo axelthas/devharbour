@@ -109,6 +109,17 @@ async function driveBrowser(targetId) {
 		]
 	});
 	assert.equal(moved.isError, undefined, moved.content[0].text);
+	const read = await tool('read_browser_page', { target_id: targetId });
+	assert.match(read.content[0].text, /^Page "/, 'read_browser_page returned no page read');
+	const acted = await tool('act_in_browser', {
+		target_id: targetId,
+		actions: [
+			{ type: 'scroll', direction: 'down', amount: 1 },
+			{ type: 'wait', ms: 200 }
+		]
+	});
+	assert.equal(acted.isError, undefined, acted.content[0].text);
+	assert.match(acted.content[0].text, /^Done: scroll down; wait 200 ms\./);
 	return recordingId;
 }
 
@@ -127,7 +138,32 @@ async function checkRecording(recordingId) {
 	const bytes = Buffer.from(await video.arrayBuffer());
 	assert.equal(video.status, 200);
 	assert.equal(bytes.subarray(4, 8).toString('ascii'), 'ftyp');
+	assert.ok(
+		status.actions?.some((entry) => entry.action === 'scroll down'),
+		`The recording has no action log: ${JSON.stringify(status.actions)}`
+	);
 	return { frames: status.frames, bytes: bytes.length };
+}
+
+/** Read the first part of the operator live view and confirm it carries a JPEG. */
+async function checkLiveView(cookie) {
+	const stop = new AbortController();
+	const response = await fetch(new URL('/api/brain/browser/live', BASE), {
+		headers: { Cookie: cookie },
+		signal: stop.signal
+	});
+	assert.equal(response.status, 200);
+	assert.match(response.headers.get('content-type') ?? '', /^multipart\/x-mixed-replace/);
+	const reader = response.body.getReader();
+	let received = Buffer.alloc(0);
+	while (received.length < 4096) {
+		const { value, done } = await reader.read();
+		if (done) break;
+		received = Buffer.concat([received, Buffer.from(value)]);
+	}
+	stop.abort();
+	assert.ok(received.includes('Content-Type: image/jpeg'), 'The live view sent no JPEG part');
+	assert.ok(received.includes(Buffer.from([0xff, 0xd8, 0xff])), 'The live view part is not a JPEG');
 }
 
 /** Grant, use, revoke, and confirm that a capture-only grant refuses input. */
@@ -153,6 +189,13 @@ async function main() {
 	const target = targets.find((entry) => entry.kind === 'browser');
 	assert.equal(target?.input_allowed, true);
 	await checkHostIdentity();
+	// The Brain browser acts as the operator but cannot manage Brain access.
+	const guarded = await tool('navigate_browser', {
+		target_id: target.target_id,
+		path: '/api/brain/grants'
+	});
+	assert.equal(guarded.structuredContent?.status, 403, JSON.stringify(guarded));
+	await checkLiveView(cookie);
 	const shell = await tool('execute', {
 		target_id: target.target_id,
 		command: 'id',

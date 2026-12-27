@@ -4,6 +4,7 @@ import { AUTH_COOKIE_NAME, createSession, revokeSession } from '$lib/server/auth
 import { createGrant, grantView, pruneExpiredGrants } from '$lib/server/brain/access';
 import {
 	bindBrowserSession,
+	browserAuthTokens,
 	BROWSER_TARGET_ID,
 	BROWSER_TARGET_NAME,
 	browserOrigin,
@@ -74,15 +75,20 @@ export const POST: RequestHandler = async ({ request }) => {
 	if ([...brainState.grants.values()].some((grant) => grant.kind === 'browser'))
 		throw error(409, 'Brain already has a DevHarbour browser. Revoke it first.');
 	const token = createSession();
+	browserAuthTokens.add(token);
+	const endAuth = () => {
+		browserAuthTokens.delete(token);
+		revokeSession(token);
+	};
 	let session: BrowserSession;
 	try {
 		session = await openBrowserSession({
 			startPath,
 			cookie: { name: AUTH_COOKIE_NAME, value: token },
-			revokeAuth: () => revokeSession(token)
+			revokeAuth: endAuth
 		});
 	} catch (cause) {
-		revokeSession(token);
+		endAuth();
 		if (cause instanceof DisplayInputError) throw error(400, cause.message);
 		if (cause instanceof ScreenshotError) throw error(cause.status, cause.message);
 		brainHttpError(cause);
