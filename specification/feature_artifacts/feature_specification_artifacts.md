@@ -415,17 +415,23 @@ DevHarbour has exactly two artifact kinds. Each kind has a fixed contract.
 
 ## Web app networks
 
-- Every draft and published runner joins `devharbour-apps`, a bridge network that DevHarbour
-  creates and that has outbound internet access. Drafts are no longer networkless.
+- Draft and published runners join `devharbour-apps` by default. DevHarbour creates this bridge
+  for outbound internet access. In **Inspector → Networks**, the operator can disconnect or
+  reconnect the bridge for the entire app. Another attached network is required before disconnecting.
+  The setting changes running containers and persists when DevHarbour recreates them. It is local
+  to this install and does not prevent internet access through other networks.
 - Each app keeps a local list of extra Docker networks. Both runners join them: at start, and at
   once when a runner is already running. The list stays on this install and is not pushed to Git.
 - Apps can join local `bridge`, `macvlan` and `ipvlan` networks. `host`, `none` and the default `bridge` network are refused.
-- The **Networks** section in the Inspector lists the networks and connects or disconnects them. The Agent tools `artifact_networks`, `artifact_connect_network` and
-  `artifact_disconnect_network` do the same. DevHarbour logs each change.
+- The **Networks** section in the Inspector lists the networks and connects or disconnects them.
+  The Agent tools `artifact_networks`, `artifact_connect_network` and `artifact_disconnect_network`
+  can list networks and change extra attachments. Only the operator can change the managed bridge.
+  DevHarbour logs each change.
 - gRPC and NATS reach sibling services by their container or service names. Multicast works
   between containers on one bridge network. The template helper
   `src/lib/server/multicast.ts` picks the interface on the subnet of the chosen network,
-  because a runner on several networks otherwise sends multicast through its first network.
+  so the app does not depend on Docker interface order. If a receiver cannot select its interface,
+  disconnect the managed bridge and leave only the multicast network attached when possible.
 - DevHarbour runs on the host network, so an app can reach host ports that listen on all
   interfaces. Service bindings and secrets stay operator-only and published-runner-only.
 

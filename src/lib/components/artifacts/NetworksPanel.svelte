@@ -7,26 +7,59 @@
 	let {
 		appId,
 		draft,
+		branch,
 		networks,
 		pending,
 		submit
 	}: {
 		appId: string;
 		draft: boolean;
-		networks: { internet: { name: string }; attached: Network[]; available: Network[] };
+		branch?: string;
+		networks: {
+			internet: { name: string; connected: boolean };
+			attached: Network[];
+			available: Network[];
+		};
 		pending: boolean;
 		submit: Parameters<typeof enhance>[1];
 	} = $props();
-	const suffix = $derived(`&app=${appId}${draft ? '&draft=1' : ''}`);
+	const suffix = $derived(
+		`&app=${appId}${draft ? '&working=1' : ''}${draft && branch ? `&branch=${encodeURIComponent(branch)}` : ''}`
+	);
 	const heading = 'text-xs font-semibold tracking-wide uppercase opacity-60';
 </script>
 
 <div class="space-y-5 overflow-auto p-4 text-sm">
 	<section class="space-y-1">
 		<h4 class={heading}>Internet</h4>
-		<p>
-			<code>{networks.internet.name}</code>
-			<span class="text-xs opacity-60">always connected</span>
+		<form
+			method="POST"
+			action={`?/setInternetNetwork${suffix}`}
+			use:enhance={submit}
+			class="flex items-center gap-2"
+		>
+			<input type="hidden" name="id" value={appId} />
+			<input type="hidden" name="connected" value={String(!networks.internet.connected)} />
+			<span class="min-w-0 flex-1">
+				<code>{networks.internet.name}</code>
+				<span class="block text-xs opacity-60"
+					>{networks.internet.connected ? 'Connected' : 'Disconnected'}</span
+				>
+			</span>
+			<button
+				class={btn}
+				disabled={pending || (networks.internet.connected && !networks.attached.length)}
+			>
+				{networks.internet.connected ? 'Disconnect' : 'Reconnect'} internet network
+			</button>
+		</form>
+		<p class="text-xs opacity-60">
+			{#if networks.internet.connected && !networks.attached.length}
+				Connect another network first.
+			{:else}
+				Disconnect this bridge to use another network for multicast. Other networks may still
+				provide internet access.
+			{/if}
 		</p>
 	</section>
 	<section class="space-y-2">

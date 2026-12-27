@@ -1171,7 +1171,14 @@
 						{/snippet}
 						{#snippet networks()}
 							{#if 'networks' in data && data.networks}
-								<NetworksPanel appId={app.id} {draft} networks={data.networks} {pending} {submit} />
+								<NetworksPanel
+									appId={app.id}
+									{draft}
+									branch={branchName}
+									networks={data.networks}
+									{pending}
+									{submit}
+								/>
 							{:else}
 								<p class="p-4 text-sm" role="status">Could not load networks.</p>
 							{/if}

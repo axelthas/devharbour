@@ -37,6 +37,7 @@ import {
 	webAppVersion,
 	disconnectWebAppNetwork,
 	webAppNetworks,
+	setWebAppInternetNetwork,
 	webAppWorking,
 	discardWebAppChanges,
 	webAppPublishedTag
@@ -288,6 +289,15 @@ function branchName(value: unknown) {
 /** The query of the working view of one branch. */
 function workingQuery(id: string, branch?: string) {
 	return `app=${id}&working=1${branch ? `&branch=${branch}` : ''}`;
+}
+
+/** Return to the same working branch or to the published app after a network change. */
+function networkReturnUrl(url: URL, id: string) {
+	const working = url.searchParams.get('working') === '1' || url.searchParams.get('draft') === '1';
+	const query = working
+		? workingQuery(id, branchName(url.searchParams.get('branch')))
+		: `app=${id}`;
+	return `${url.pathname}?${query}`;
 }
 
 export const actions: Actions = {
@@ -777,10 +787,21 @@ export const actions: Actions = {
 		} catch (cause) {
 			return failure(cause, 'Could not connect the network.');
 		}
-		redirect(
-			303,
-			`${url.pathname}?app=${id}${url.searchParams.get('draft') === '1' ? '&draft=1' : ''}`
-		);
+		redirect(303, networkReturnUrl(url, id));
+	},
+	setInternetNetwork: async ({ request, url }) => {
+		let id: string;
+		try {
+			const data = await request.formData();
+			id = field(data, 'id');
+			const connected = field(data, 'connected');
+			if (connected !== 'true' && connected !== 'false')
+				throw new Error('Invalid network setting.');
+			await setWebAppInternetNetwork(id, connected === 'true');
+		} catch (cause) {
+			return failure(cause, 'Could not change the internet network.');
+		}
+		redirect(303, networkReturnUrl(url, id));
 	},
 	disconnectNetwork: async ({ request, url }) => {
 		let id: string;
@@ -791,10 +812,7 @@ export const actions: Actions = {
 		} catch (cause) {
 			return failure(cause, 'Could not disconnect the network.');
 		}
-		redirect(
-			303,
-			`${url.pathname}?app=${id}${url.searchParams.get('draft') === '1' ? '&draft=1' : ''}`
-		);
+		redirect(303, networkReturnUrl(url, id));
 	},
 	stop: async ({ request, url }) => {
 		let id: string;
