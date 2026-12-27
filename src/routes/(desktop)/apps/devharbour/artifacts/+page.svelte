@@ -51,6 +51,7 @@
 		Tag
 	} from 'lucide-svelte';
 	import Timestamp from '$lib/components/artifacts/Timestamp.svelte';
+	import ArtifactOpenWith from '$lib/components/artifacts/ArtifactOpenWith.svelte';
 	import NetworksPanel from '$lib/components/artifacts/NetworksPanel.svelte';
 	import { withArtifactCsp } from '$lib/agentArtifactPreview';
 	import { groupArtifactIds, versionMenuRows } from '$lib/artifactFamilies';
@@ -748,8 +749,20 @@
 							: ''}</span
 					>
 				{/if}
+				{#if app.draft?.active && app.draft.id && appEditable && app.draft.devcontainer}
+					<ArtifactOpenWith
+						runner={app.draft.id}
+						runnerName={app.draft.name}
+						checkout={app.draft.checkout}
+						branch={branchName}
+						vscodeSshHost={data.vscodeSshHost}
+						disabled={pending}
+					/>
+				{:else if app.draft?.active && appEditable && !app.draft.devcontainer}
+					<span class="text-xs opacity-60">Pause and resume to open this branch in an editor.</span>
+				{/if}
 
-				{#if app.work?.files.length && appEditable}<button
+				{#if app.work?.files.length && appEditable && !app.draft?.checkout}<button
 						type="button"
 						class={btn}
 						disabled={pending || brimiBusy[app.id] || Boolean(artifactGrant(app.id))}

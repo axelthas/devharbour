@@ -141,6 +141,7 @@ describe('artifact PNG preview', () => {
 	});
 	it('writes a replacement PNG to the working copy without changing the installed image', async () => {
 		directory = await mkdtemp(join(tmpdir(), 'devharbour-draft-preview-'));
+		vi.stubEnv('WORKSPACE_ROOT', undefined);
 		vi.stubEnv('DASHBOARD_ARTIFACT_ROOT', directory);
 		vi.stubEnv('DEVHARBOUR_APP_TEMPLATE', resolve('integrations/artifact-runner/template'));
 		vi.resetModules();

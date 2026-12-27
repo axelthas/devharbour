@@ -60,7 +60,7 @@ ENV PATH="/opt/dashboard-tools/bin:${PATH}"
 ARG OPENCODE_VERSION=2.4.4
 # Seed a user-writable persistent installation at runtime, as dev-bootstrap does.
 RUN set -eu; \
-    npm install -g npm@latest @devcontainers/cli; \
+    npm install -g npm@latest @devcontainers/cli@0.93.0; \
     curl -fsSL https://opencode.ai/v2/install -o /tmp/install-opencode; \
     HOME=/tmp/opencode-seed SHELL=/bin/bash bash /tmp/install-opencode --version "$OPENCODE_VERSION" --no-modify-path; \
     version="$(/tmp/opencode-seed/.opencode/bin/opencode --version)"; \
@@ -97,6 +97,8 @@ RUN node node_modules/playwright/cli.js install --with-deps --only-shell chromiu
     && rm -rf /var/lib/apt/lists/*
 COPY --from=builder /app/build /app/build
 COPY scripts/devcontainer-agent.mjs /app/scripts/devcontainer-agent.mjs
+COPY scripts/artifact-branch-devcontainer.mjs /app/scripts/artifact-branch-devcontainer.mjs
+COPY integrations/artifact-runner/branch-profile.mjs integrations/artifact-runner/Dev.Dockerfile /app/integrations/artifact-runner/
 COPY scripts/tests/runtime-browser-smoke.mjs /app/scripts/tests/runtime-browser-smoke.mjs
 COPY scripts/browser-host.mjs /app/scripts/browser-host.mjs
 # Settings reuses Python validation and the same host-CLI lock, never a second writer.

@@ -10,15 +10,24 @@ function normalizeContainerName(name: string): string {
 	return name.startsWith('/') ? name : `/${name}`;
 }
 
-export function buildAttachedContainerUri(containerName: string, vscodeSshHost?: string): string {
+/**
+ * VS Code link that attaches to a running container. `folder` is an absolute path in the
+ * container that VS Code opens; without it, VS Code opens the container without a folder.
+ */
+export function buildAttachedContainerUri(
+	containerName: string,
+	vscodeSshHost?: string,
+	folder = ''
+): string {
 	const config = JSON.stringify({ containerName: normalizeContainerName(containerName) });
 	const target = `attached-container+${hexEncode(config)}`;
+	const path = folder.startsWith('/') ? folder.split('/').map(encodeURIComponent).join('/') : '';
 
 	if (vscodeSshHost) {
-		return `vscode://vscode-remote/${target}@ssh-remote+${vscodeSshHost}?windowId=_blank`;
+		return `vscode://vscode-remote/${target}@ssh-remote+${vscodeSshHost}${path}?windowId=_blank`;
 	}
 
-	return `vscode://vscode-remote/${target}?windowId=_blank`;
+	return `vscode://vscode-remote/${target}${path}?windowId=_blank`;
 }
 
 /**

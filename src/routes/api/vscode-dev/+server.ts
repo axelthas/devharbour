@@ -35,6 +35,11 @@ export const POST: RequestHandler = async ({ request }) => {
 	if (typeof body?.container !== 'string') error(400, 'Name a container.');
 	try {
 		const spec = await containerEditorSpec(body.container);
+		if (spec.artifactBranch)
+			error(
+				409,
+				'vscode.dev sign-in is not isolated from branch processes. Use Editor or desktop VS Code.'
+			);
 		if (body.accept === true) await acceptTerms();
 		if (!(await termsAccepted())) error(409, 'Accept the terms of the tunnel first.');
 		return json(startTunnel(spec), { headers });

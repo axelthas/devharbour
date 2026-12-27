@@ -1,10 +1,23 @@
+import { execFile } from 'node:child_process';
+import { resolve } from 'node:path';
+import { promisify } from 'node:util';
 import { randomUUID } from 'node:crypto';
 import type Docker from 'dockerode';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { execCapture } from '../editor/exec.js';
-import { privateFilesTar } from '../editor/runtime.js';
+import { EDITOR_ROOT, EDITOR_VOLUME, privateFilesTar } from '../editor/runtime.js';
+import { saveDraftTree } from './draftSnapshot.js';
 import { APP_SECRET_DIR } from './secrets.js';
 import type { planBindings } from './bindings.js';
+
+/** Keep a safe operator message and retain the underlying launcher diagnostics. */
+class BranchLaunchError extends Error {
+	readonly cause: unknown;
+	constructor(message: string, { cause }: { cause: unknown }) {
+		super(message);
+		this.cause = cause;
+	}
+}
 
 export const RUNNER_TEMPLATE_VERSION = 1;
 export const DEFAULT_RUNNER_IMAGE = 'devharbour/app-runner:template-v1';
@@ -37,6 +50,10 @@ export interface AppBuild {
 export interface DraftBuild {
 	container: string;
 	workspace: string;
+	/** The fixed preview process runs as a detached exec in managed branch containers. */
+	previewExec?: string;
+	/** Verified host repository bound to /app instead of a legacy volume. */
+	checkout?: string;
 }
 
 const DRAFT_COMMAND = [
@@ -408,7 +425,64 @@ async function draftVolume(docker: Docker, artifact: string, workspace: string) 
 	return volume;
 }
 
-/** Create a non-root Vite runner with no published port. */
+/** Check actual Docker settings before the idle devcontainer starts executing app code. */
+export function verifyBranchContainer(
+	info: Docker.ContainerInspectInfo,
+	expected: {
+		artifact: string;
+		workspace: string;
+		launch: string;
+		image: string;
+		checkout?: string;
+	}
+) {
+	const labels = info.Config.Labels ?? {};
+	const host = info.HostConfig;
+	const mounts = info.Mounts.filter(({ Type }) => Type !== 'tmpfs');
+	const matches = (name: string, target: string, writable: boolean) =>
+		mounts.some(
+			(item) =>
+				item.Type === 'volume' &&
+				item.Name === name &&
+				item.Destination === target &&
+				item.RW === writable
+		);
+	if (
+		!info.State.Running ||
+		info.Image !== expected.image ||
+		info.Config.User !== 'node' ||
+		labels[ARTIFACT_LABEL] !== expected.artifact ||
+		labels[ROLE_LABEL] !== 'draft' ||
+		labels[BUILD_LABEL] !== expected.workspace ||
+		labels['devharbour.artifact.launch'] !== expected.launch ||
+		host.Privileged ||
+		!host.ReadonlyRootfs ||
+		!host.CapDrop?.includes('ALL') ||
+		host.CapAdd?.length ||
+		!host.SecurityOpt?.includes('no-new-privileges:true') ||
+		Object.keys(host.PortBindings ?? {}).length ||
+		info.Config.Env?.some((entry) => entry.startsWith('SSH_AUTH_SOCK=')) ||
+		mounts.length !== (expected.checkout ? 3 : 2) ||
+		!(expected.checkout
+			? mounts.some(
+					({ Type, Source, Destination, RW }) =>
+						Type === 'bind' && Source === expected.checkout && Destination === '/app' && RW
+				)
+			: matches(expected.workspace, '/app', true)) ||
+		(expected.checkout &&
+			!mounts.some(
+				({ Type, Source, Destination, RW }) =>
+					Type === 'bind' &&
+					Source === `${expected.checkout}/.git` &&
+					Destination === '/app/.git' &&
+					!RW
+			)) ||
+		!matches(EDITOR_VOLUME, EDITOR_ROOT, false)
+	)
+		throw new Error('Docker did not apply the managed branch sandbox.');
+}
+
+/** Create a non-root branch devcontainer with a private preview and no published port. */
 export async function startDraftApp(
 	docker: Docker,
 	artifact: string,
@@ -418,52 +492,130 @@ export async function startDraftApp(
 	workspace?: string,
 	draftHost?: string,
 	networkIds: readonly string[] = [],
-	internetConnected = true
+	internetConnected = true,
+	checkout?: string
 ): Promise<DraftBuild> {
 	requireId(artifact);
-	if (!SLUG.test(slug) || Boolean(source) === Boolean(workspace))
+	if (!SLUG.test(slug) || (checkout ? Boolean(source) : Boolean(source) === Boolean(workspace)))
 		throw new Error('Invalid draft workspace.');
 	const pinned = await runnerImage(docker, image);
 	if (!/^sha256:[a-f0-9]{64}$/.test(pinned.Id)) throw new Error('Could not pin the runner image.');
 	const primary = await primaryAppNetwork(docker, networkIds, internetConnected);
 	const name = workspace ?? `devharbour-artifact-draft-${randomUUID()}`;
-	if (workspace) await draftVolume(docker, artifact, workspace);
-	else await appVolume(docker, name, artifact, 'draft-workspace');
+	if (!checkout) {
+		if (workspace) await draftVolume(docker, artifact, workspace);
+		else await appVolume(docker, name, artifact, 'draft-workspace');
+	}
+	const launch = randomUUID();
 	let container: Docker.Container | undefined;
 	try {
-		container = await docker.createContainer({
-			name: `devharbour-app-${slug}-draft`,
-			Image: pinned.Id,
-			User: 'node',
-			WorkingDir: '/app',
-			Entrypoint: ['/bin/sh', '-ec'],
-			Cmd: [DRAFT_COMMAND],
-			Env: [
-				'HOME=/tmp',
-				`SOCKET_PATH=${APP_SOCKET}`,
-				...(draftHost ? [`DEVHARBOUR_DRAFT_HOST=${draftHost}`] : [])
+		const launcher = resolve('scripts/artifact-branch-devcontainer.mjs');
+		const { stdout } = await promisify(execFile)(
+			process.execPath,
+			[
+				launcher,
+				pinned.Id,
+				name,
+				`devharbour-app-${slug}-draft`,
+				primary.Id,
+				artifact,
+				launch,
+				draftHost ?? '',
+				checkout ?? ''
 			],
-			Labels: {
-				...BASE_LABELS,
-				[ARTIFACT_LABEL]: artifact,
-				[ROLE_LABEL]: 'draft',
-				[BUILD_LABEL]: name
-			},
-			HostConfig: { ...isolatedHost(primary.Name), Mounts: [mount(name, '/app', false)] }
+			{ timeout: 390_000, maxBuffer: 1024 * 1024 }
+		);
+		const started = JSON.parse(stdout) as { id: string; image: string };
+		requireId(started.id);
+		const candidate = docker.getContainer(started.id);
+		const info = await candidate.inspect();
+		if (info.Config.Labels?.['devharbour.artifact.launch'] !== launch)
+			throw new Error('The branch launcher returned an unrelated container.');
+		container = candidate;
+		verifyBranchContainer(info, {
+			artifact,
+			workspace: name,
+			image: started.image,
+			launch,
+			checkout
 		});
+		if (
+			Object.values(info.NetworkSettings.Networks)
+				.map(({ NetworkID }) => NetworkID)
+				.join() !== primary.Id
+		)
+			throw new Error('Docker did not apply the primary branch network.');
 		await joinNetworks(docker, container, networkIds, new Set([primary.Id]));
 		if (source) await container.putArchive(source, { path: '/app', copyUIDGID: '1' });
-		await container.start();
+		const preview = await container.exec({
+			User: 'node',
+			WorkingDir: '/app',
+			Cmd: ['/bin/sh', '-ec', DRAFT_COMMAND]
+		});
+		await preview.start({ Detach: true });
 		await ready(container, [...new Set([primary.Id, ...networkIds])]);
-		return { container: container.id, workspace: name };
+		return {
+			container: container.id,
+			workspace: name,
+			previewExec: preview.id,
+			...(checkout ? { checkout } : {})
+		};
 	} catch (cause) {
-		await container?.remove({ force: true }).catch(() => {});
-		if (!workspace)
+		if (container) await container.remove({ force: true }).catch(() => {});
+		else {
+			const partial = await docker
+				.listContainers({ all: true, filters: { label: [`devharbour.artifact.launch=${launch}`] } })
+				.catch(() => []);
+			for (const entry of partial)
+				await docker
+					.getContainer(entry.Id)
+					.remove({ force: true })
+					.catch(() => {});
+		}
+		if (!workspace && !checkout)
 			await docker
 				.getVolume(name)
 				.remove()
 				.catch(() => {});
+		if (cause instanceof Error && 'stderr' in cause) {
+			console.error(
+				'[artifacts] Could not start the branch devcontainer:',
+				String(cause.stderr).slice(-4000)
+			);
+			throw new BranchLaunchError(
+				'Could not start the branch devcontainer. Check the dashboard logs.',
+				{
+					cause
+				}
+			);
+		}
 		throw cause;
+	}
+}
+
+/** Copy source from an owned legacy volume without starting its app or modifying it. */
+export async function snapshotLegacyVolume(
+	docker: Docker,
+	artifact: string,
+	workspace: string,
+	image: string,
+	destination: string
+) {
+	await draftVolume(docker, artifact, workspace);
+	const base = await runnerImage(docker, image);
+	const helper = await docker.createContainer({
+		Image: base.Id,
+		User: 'node',
+		Entrypoint: ['sleep'],
+		Cmd: ['60'],
+		Labels: { ...BASE_LABELS, [ARTIFACT_LABEL]: artifact, [ROLE_LABEL]: 'migration' },
+		HostConfig: { ...isolatedHost('none'), Mounts: [mount(workspace, '/app', true)] }
+	});
+	try {
+		await helper.start();
+		await saveDraftTree(helper.id, destination);
+	} finally {
+		await helper.remove({ force: true });
 	}
 }
 
@@ -487,7 +639,7 @@ export async function inspectDraftApp(docker: Docker, artifact: string, draft: D
 		container,
 		running: info.State.Running,
 		startedAt: info.State.StartedAt,
-		commands: info.ExecIDs?.length ?? 0
+		commands: info.ExecIDs?.filter((id) => id !== draft.previewExec).length ?? 0
 	};
 }
 
