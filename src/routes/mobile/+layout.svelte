@@ -6,7 +6,8 @@
 	 */
 	import { page } from '$app/state';
 	import { provideBrainAccess } from '$lib/brainAccess.svelte';
-	import { trackVisualViewport } from '$lib/visualViewport.svelte';
+	import { KEYBOARD_THRESHOLD_PX } from '$lib/keyboardInset';
+	import { trackVisualViewport, visualViewportState } from '$lib/visualViewport.svelte';
 	import { provideMobileDashboard, type MobileInitialData } from '$lib/mobile/dashboard.svelte';
 	import SettingsBanner from '$lib/settings/SettingsBanner.svelte';
 	import MHostSheet from '$lib/components/mobile/MHostSheet.svelte';
@@ -14,7 +15,7 @@
 	import MBrainStrip from '$lib/components/mobile/MBrainStrip.svelte';
 	import { buildActivity } from '$lib/brainActivity';
 	import { isEndingSoon } from '$lib/brainAlerts';
-	import { untrack, type Snippet } from 'svelte';
+	import { onMount, untrack, type Snippet } from 'svelte';
 
 	interface Props {
 		data: MobileInitialData;
@@ -44,8 +45,8 @@
 		};
 	});
 
-	// Keyboard inset for the terminal and for sheets with text fields.
-	$effect(() => trackVisualViewport());
+	// Visible viewport for the terminal, Brimi and sheets with text fields.
+	onMount(() => trackVisualViewport());
 
 	/** Terminal screens and the service viewer use the whole screen, without the tab bar. */
 	const FULL_SCREEN = [
@@ -68,11 +69,34 @@
 	const brainStrip = $derived(
 		brainRunning || (brain.status?.grants ?? []).some((grant) => isEndingSoon(grant, brain.now))
 	);
+	const brimi = $derived(section === 'brimi');
 	const fullscreen = $derived(
 		FULL_SCREEN.some((prefix) => (page.route.id ?? '').startsWith(prefix)) ||
-			(page.route.id === '/mobile/brimi' && Boolean(dashboard.ui.brimiSession))
+			(brimi && Boolean(dashboard.ui.brimiSession))
 	);
+
+	let composerFocusHeight = $state(0);
+	// Some browsers reduce both heights. Compare with the pre-keyboard height as well
+	// so Brimi does not reserve home-indicator or tab space over a visible keyboard.
+	const viewportShrankOnFocus = $derived(
+		composerFocusHeight - visualViewportState.height > KEYBOARD_THRESHOLD_PX
+	);
+	const brimiKeyboard = $derived(
+		brimi && (visualViewportState.viewportReduced || viewportShrankOnFocus)
+	);
+
+	/** Capture the viewport before the keyboard opens. Focus alone is not a keyboard. */
+	function trackComposerFocus(event: FocusEvent) {
+		if (
+			!(event.target instanceof HTMLTextAreaElement) ||
+			!event.target.closest('.brimi-frame [data-brimi-composer]')
+		)
+			return;
+		composerFocusHeight = event.type === 'focusin' ? visualViewportState.height : 0;
+	}
 </script>
+
+<svelte:window onfocusin={trackComposerFocus} onfocusout={trackComposerFocus} />
 
 <svelte:head>
 	<title>DevHarbour</title>
@@ -96,27 +120,34 @@
 		aria-hidden="true"
 		data-testid="mobile-top-safe-area"
 	></div>
-	<div
-		class={fullscreen
-			? ''
-			: brainStrip && section !== 'brain'
-				? 'pb-[calc(156px+env(safe-area-inset-bottom))]'
-				: 'pb-[calc(76px+env(safe-area-inset-bottom))]'}
-		style:padding-left="env(safe-area-inset-left)"
-		style:padding-right="env(safe-area-inset-right)"
-	>
-		{#if !fullscreen}<SettingsBanner />{/if}
-		{@render children()}
+	<div class:brimi-frame={brimi} class:brimi-keyboard={brimiKeyboard}>
+		<div
+			class:brimi-content={brimi}
+			class={fullscreen
+				? ''
+				: brainStrip && section !== 'brain'
+					? 'pb-[calc(156px+env(safe-area-inset-bottom))]'
+					: 'pb-[calc(76px+env(safe-area-inset-bottom))]'}
+			style:padding-left="env(safe-area-inset-left)"
+			style:padding-right="env(safe-area-inset-right)"
+		>
+			{#if !fullscreen}
+				<div class:brimi-chrome={brimi}><SettingsBanner /></div>
+			{/if}
+			{@render children()}
+		</div>
+		{#if !fullscreen}
+			<div class:brimi-chrome={brimi}>
+				{#if section !== 'brain'}<MBrainStrip />{/if}
+				<MTabBar
+					current={section}
+					terminalCount={dashboard.sessions.length}
+					brainEnabled={Boolean(brain.status?.enabled)}
+					{brainRunning}
+				/>
+			</div>
+		{/if}
 	</div>
-	{#if !fullscreen}
-		{#if section !== 'brain'}<MBrainStrip />{/if}
-		<MTabBar
-			current={section}
-			terminalCount={dashboard.sessions.length}
-			brainEnabled={Boolean(brain.status?.enabled)}
-			{brainRunning}
-		/>
-	{/if}
 	<MHostSheet />
 	{#if dashboard.toastMessage}
 		<div
@@ -129,3 +160,46 @@
 		</div>
 	{/if}
 </div>
+
+<style>
+	/* Start out locked: WebKit can pan on focus before it reports a keyboard resize. */
+	:global(html:has(.brimi-frame)),
+	:global(html:has(.brimi-frame) body) {
+		overflow: hidden;
+		overscroll-behavior: none;
+	}
+
+	:global(html:has(.brimi-frame) body) {
+		position: fixed;
+		inset: 0;
+	}
+
+	.brimi-frame {
+		position: fixed;
+		inset: 0 0 auto;
+		display: flex;
+		flex-direction: column;
+		height: var(--visual-viewport-height, 100dvh);
+		overflow: clip;
+		/* Keep the tabs and activity strip in the same containing block as the chat. */
+		transform: translateY(var(--visual-viewport-top, 0px));
+	}
+
+	.brimi-content {
+		display: flex;
+		min-height: 0;
+		flex: 1;
+		flex-direction: column;
+	}
+
+	.brimi-frame:is(.brimi-keyboard, :has(:global([data-brimi-composer] textarea:focus)))
+		.brimi-chrome {
+		display: none;
+	}
+
+	/* Keep the pre-keyboard geometry on focus. Release this space when the viewport shrinks. */
+	.brimi-keyboard .brimi-content {
+		padding-bottom: 0;
+		--brimi-composer-safe-bottom: 0px;
+	}
+</style>

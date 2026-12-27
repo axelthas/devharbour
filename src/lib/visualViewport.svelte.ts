@@ -5,7 +5,12 @@
  * as runes for components and as CSS custom properties on the document element:
  * `--keyboard-inset`, `--visual-viewport-height` and `--visual-viewport-top`.
  */
-import { isKeyboardOpen, keyboardInset, type ViewportMetrics } from './keyboardInset';
+import {
+	KEYBOARD_THRESHOLD_PX,
+	isKeyboardOpen,
+	keyboardInset,
+	type ViewportMetrics
+} from './keyboardInset';
 
 /** Reactive visual viewport metrics. Values stay at their defaults until tracking starts. */
 class VisualViewportState {
@@ -16,6 +21,8 @@ class VisualViewportState {
 	inset = $derived(keyboardInset(this.metrics()));
 	/** True while an on-screen keyboard is open. */
 	keyboardOpen = $derived(isKeyboardOpen(this.metrics()));
+	/** Significant height loss regardless of how far the browser pans the viewport. */
+	viewportReduced = $derived(this.layoutHeight - this.height > KEYBOARD_THRESHOLD_PX);
 
 	/** Current values as plain metrics. */
 	metrics(): ViewportMetrics {

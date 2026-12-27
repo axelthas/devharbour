@@ -533,10 +533,21 @@
 	$effect(() => {
 		// Read nested content so streaming deltas also trigger pinned autoscroll.
 		void JSON.stringify([messages, inbox, permissions]);
+		if (mobile) void errorText;
 		if (visible && nearBottom)
 			void tick().then(() => {
 				if (feed && nearBottom) feed.scrollTop = feed.scrollHeight;
 			});
+	});
+	$effect(() => {
+		const scroll = feed;
+		if (!mobile || !session || !visible || !scroll) return;
+		// The keyboard and composer can resize the feed without changing any messages.
+		const observer = new ResizeObserver(() => {
+			if (nearBottom) scroll.scrollTop = scroll.scrollHeight;
+		});
+		observer.observe(scroll);
+		return () => observer.disconnect();
 	});
 	$effect(() => {
 		// Reload artifacts when a write finishes, and once per shown session.
@@ -555,13 +566,40 @@
 	});
 </script>
 
+{#snippet welcome()}
+	{#if !session}
+		<div class={mobile ? 'mb-3 text-left' : 'mb-6 text-center'}>
+			<h2 class="text-2xl font-semibold tracking-tight">What are we working on?</h2>
+			<p class="mt-2 text-sm opacity-80">
+				Chat with Brimi, or choose the containers he can work in.
+			</p>
+		</div>
+	{/if}
+{/snippet}
+
+{#snippet notices()}
+	<RequestError message={errorText} source="Brimi" />
+	{#if ((openwork?.available && !openwork.connected) || openworkDone) && !openworkHidden}
+		<div class="mb-3">
+			<AgentOpenWork onDone={signedIn} onDismiss={() => (openworkHidden = true)} />
+		</div>
+	{/if}
+	{#if asking}<p class="mb-2 text-sm text-[#b48ead]">
+			OpenCode waits for your answer above. Stop ends the turn.
+		</p>{/if}
+{/snippet}
+
 <div class="flex h-full min-h-0">
-	<div class="flex h-full min-h-0 min-w-0 flex-[3] flex-col" class:overflow-y-auto={!session}>
+	<div
+		class="flex h-full min-h-0 min-w-0 flex-[3] flex-col"
+		class:overflow-y-auto={!mobile && !session}
+	>
 		<div
 			bind:this={feed}
 			onscroll={watchScroll}
-			class="min-h-0 flex-1 overflow-y-auto"
-			hidden={!session}
+			class="min-h-0 flex-1 overflow-y-auto {mobile ? 'overscroll-contain' : ''}"
+			data-brimi-scroll
+			hidden={!mobile && !session}
 		>
 			{#if session}
 				<div class="mx-auto max-w-3xl space-y-4 {mobile ? 'px-4 py-4' : 'px-6 py-8'}">
@@ -652,35 +690,23 @@
 					{/if}
 				</div>
 			{/if}
+			{#if mobile}
+				<div class="mx-auto w-full max-w-3xl px-3">
+					{@render welcome()}
+					{#if !session && start}{@render start((text) => (draft = text))}{/if}
+					{@render notices()}
+				</div>
+			{/if}
 		</div>
 
 		<div
-			class="mx-auto w-full max-w-3xl {mobile ? 'px-3 pb-2' : 'px-6'} {!session
-				? mobile
-					? 'mt-auto pb-2'
-					: 'my-auto py-8'
-				: mobile
-					? 'pb-2'
-					: 'pb-5'}"
+			class="mx-auto w-full max-w-3xl {mobile
+				? 'shrink-0 px-3 pb-2'
+				: session
+					? 'px-6 pb-5'
+					: 'my-auto px-6 py-8'}"
 		>
-			{#if !session}
-				<div class={mobile ? 'mb-3 text-left' : 'mb-6 text-center'}>
-					<h2 class="text-2xl font-semibold tracking-tight">What are we working on?</h2>
-					<p class="mt-2 text-sm opacity-80">
-						Chat with Brimi, or choose the containers he can work in.
-					</p>
-				</div>
-			{/if}
-			{#if mobile && !session && start}{@render start((text) => (draft = text))}{/if}
-			<RequestError message={errorText} source="Brimi" />
-			{#if ((openwork?.available && !openwork.connected) || openworkDone) && !openworkHidden}
-				<div class="mb-3">
-					<AgentOpenWork onDone={signedIn} onDismiss={() => (openworkHidden = true)} />
-				</div>
-			{/if}
-			{#if asking}<p class="mb-2 text-sm text-[#b48ead]">
-					OpenCode waits for your answer above. Stop ends the turn.
-				</p>{/if}
+			{#if !mobile}{@render welcome()}{@render notices()}{/if}
 			<div class={mobile ? 'mt-2' : 'mt-14'}>
 				<div
 					data-brimi-composer
@@ -704,7 +730,9 @@
 						rows={Math.min(8, Math.max(2, draft.split('\n').length))}
 						{placeholder}
 						aria-label="Message to Brimi"
-						class="block w-full resize-none border-0 bg-transparent px-4 pt-3 text-[15px] leading-6 shadow-none ring-0 outline-none placeholder:opacity-60 focus:ring-0 focus:outline-none focus-visible:outline-none"
+						class="block w-full resize-none border-0 bg-transparent px-4 pt-3 {mobile
+							? 'max-h-[min(7rem,calc(var(--visual-viewport-height,100dvh)*0.32))] text-base'
+							: 'text-[15px]'} leading-6 shadow-none ring-0 outline-none placeholder:opacity-60 focus:ring-0 focus:outline-none focus-visible:outline-none"
 						onkeydown={(event) => {
 							if (event.key === 'Enter' && !event.shiftKey && !event.isComposing) {
 								event.preventDefault();
