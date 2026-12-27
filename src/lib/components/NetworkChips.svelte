@@ -4,12 +4,15 @@
 	 * After a rebuild, a saved connection shows as a Reconnect chip. Without connections,
 	 * a network that devcontainer.json declares shows as a Join suggestion.
 	 */
-	import { Loader2, Network, Plus, RefreshCw, Unplug } from 'lucide-svelte';
+	import { FileText, Loader2, Network, Plus, RefreshCw, Unplug } from 'lucide-svelte';
 	import type { ContainerData } from '$lib/types';
+	import { hostsStatus } from '$lib/composeHostsClient';
+	import { latestRequest } from '$lib/requests';
 	import { lastOctet, userNetworks } from '$lib/networkRules';
 	import { networkMemory } from '$lib/networkMemory.svelte';
 	import type { NetworkActions } from '$lib/networkActions.svelte';
 	import RowMenu from './RowMenu.svelte';
+	import ComposeHostsImport from './ComposeHostsImport.svelte';
 
 	interface Props {
 		container: ContainerData;
@@ -17,9 +20,44 @@
 		onConnectNetwork?: (container: ContainerData, network?: string, seatIp?: string) => void;
 	}
 	let { container, actions, onConnectNetwork }: Props = $props();
-
+	let hostsNetwork = $state('');
+	let activeNetwork = $state('');
+	const hostsRequest = latestRequest();
+	const containerId = $derived(container.id);
 	const running = $derived(container.state === 'running');
 	const attached = $derived(userNetworks(container));
+	const attachedKey = $derived(
+		attached
+			.map((network) => network.name)
+			.sort()
+			.join('|')
+	);
+
+	// Ignore replacement snapshots for the same running container and attachments.
+	$effect(() => {
+		const id = containerId;
+		activeNetwork = '';
+		if (!running || !attachedKey) return;
+		const refresh = () =>
+			void hostsRequest
+				.run(
+					(signal) => hostsStatus(id, signal),
+					(result) => {
+						activeNetwork = result.activeNetwork ?? '';
+					}
+				)
+				.catch(() => {
+					activeNetwork = '';
+				});
+		const eventName = `devharbour:hosts:${id}`;
+		window.addEventListener(eventName, refresh);
+		refresh();
+		return () => {
+			window.removeEventListener(eventName, refresh);
+			hostsRequest.cancel();
+		};
+	});
+
 	const pending = $derived(running ? networkMemory.pending(container) : []);
 	const suggestion = $derived(
 		running && onConnectNetwork && attached.length === 0 && pending.length === 0
@@ -37,7 +75,7 @@
 		menuLabel={`Network ${network.name}`}
 		title={address || 'No address while the container is stopped'}
 		width={248}
-		height={112}
+		height={146}
 		triggerClass="{chip} border-[#8fbcbb]/40 bg-[#8fbcbb]/15 text-[#4f8584] hover:bg-[#8fbcbb]/25 aria-expanded:bg-[#8fbcbb]/25 dark:text-[#8fbcbb]"
 	>
 		{#snippet trigger()}
@@ -47,6 +85,9 @@
 				<Network size={10} />
 			{/if}
 			<span class="font-mono">{network.name}</span>
+			{#if activeNetwork === network.name}<span class="flex items-center gap-1"
+					><FileText size={10} /> Hosts</span
+				>{/if}
 			{#if network.aliases[0]}<span>as {network.aliases[0]}</span>{/if}
 			{#if address}<span class="font-mono opacity-80">{lastOctet(address)}</span>{/if}
 		{/snippet}
@@ -63,6 +104,20 @@
 				}}
 			>
 				<Network size={14} />Change address or alias…
+			</button>
+			<button
+				role="menuitem"
+				tabindex="-1"
+				type="button"
+				disabled={!running || Boolean(actions.working)}
+				onclick={() => {
+					close();
+					hostsNetwork = network.name;
+				}}
+			>
+				<FileText size={14} />{activeNetwork === network.name
+					? 'Manage imported hosts…'
+					: 'Import hosts from Compose…'}
 			</button>
 			<div class="menu-divider" role="separator"></div>
 			<button
@@ -81,16 +136,31 @@
 	</RowMenu>
 {/each}
 
+{#if hostsNetwork}
+	{#key containerId}
+		<ComposeHostsImport
+			id={containerId}
+			network={hostsNetwork}
+			onClose={() => (hostsNetwork = '')}
+		/>
+	{/key}
+{/if}
+
 {#each pending as saved (saved.network)}
 	<button
 		type="button"
 		disabled={Boolean(actions.working)}
 		title="A rebuild made a new container without this network"
-		onclick={() => void actions.reconnect(saved)}
+		onclick={() => {
+			if (saved.hosts && onConnectNetwork) onConnectNetwork(container, saved.network);
+			else void actions.reconnect(saved);
+		}}
 		class="{chip} border-[#ebcb8b]/50 bg-[#ebcb8b]/15 text-[#a07d2c] hover:bg-[#ebcb8b]/25 dark:text-[#ebcb8b]"
 	>
 		<RefreshCw size={10} class={actions.working === saved.network ? 'animate-spin' : ''} />
-		Reconnect {saved.network}{saved.alias ? ` as ${saved.alias}` : ''}
+		Reconnect {saved.network}{saved.alias ? ` as ${saved.alias}` : ''}{saved.hosts
+			? ' and review hosts'
+			: ''}
 	</button>
 {/each}
 

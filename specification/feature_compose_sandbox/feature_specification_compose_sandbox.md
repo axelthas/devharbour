@@ -49,6 +49,26 @@ Cancelling an operation stops the process, not resources that it already created
 After startup, the stack appears under **Docker Services**. Use a Dev Container's
 network controls to connect it to the sandbox.
 
+### Import hosts when connecting
+
+- In the desktop **Connect** drawer, select a Compose network and, optionally,
+  one running source container. DevHarbour connects the devcontainer before it
+  reads the source hosts file. You can also import from an attached network chip.
+- The review compares a source container’s effective `/etc/hosts` with the
+  devcontainer’s current mappings. Matching aliases stay untouched. The review
+  shows additions, changed address lists, and skipped rows. Select **Apply** to
+  approve the exact preview. If there are no changes, DevHarbour writes nothing.
+- The source is read-only. DevHarbour preserves address order for aliases that
+  have several addresses. It does not import Docker DNS aliases or repair the
+  source. Entries excluded by the existing network and identity rules stay excluded.
+- A single reversible import can be active per devcontainer. The source network
+  chip shows **Hosts**. Open it to change the source, check again, or remove the
+  import. A dashboard disconnect restores a tracked import first on a running
+  container. Remove an older untracked import manually before disconnecting.
+- With reconnect enabled, the desktop browser remembers the selected source.
+  After a rebuild, **Reconnect** offers a fresh review, not an automatic write.
+  If the old source is gone, choose another running source or connect without hosts.
+
 ### Remove a sandbox
 
 Removal is separate from stopping. Review the target and current Docker
