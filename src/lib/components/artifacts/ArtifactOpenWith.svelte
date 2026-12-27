@@ -1,5 +1,6 @@
 <script lang="ts">
 	/** Open the verified working tree of a running web app branch. */
+	import { onMount } from 'svelte';
 	import { ChevronDown, Code, SquareCode } from 'lucide-svelte';
 	import { resolve } from '$app/paths';
 	import { btn } from '$lib/artifactUi';
@@ -21,15 +22,19 @@
 		resolve('/(desktop)/containers/[id]/[app]', { id: runner, app: 'editor' })
 	);
 	let ssh = $state<{ saved: string | null; hostname: string }>({ saved: null, hostname: '' });
-	const vscodeHref = $derived(artifactVscodeUri(runnerName, vscodeSshHost, ssh.saved, ssh.hostname));
+	const vscodeHref = $derived(
+		artifactVscodeUri(runnerName, vscodeSshHost, ssh.saved, ssh.hostname)
+	);
 
 	/** Read the browser preference at startup and immediately before desktop launch. */
 	function readSshHost() {
-		ssh = { saved: localStorage.getItem(ARTIFACT_SSH_HOST_KEY), hostname: location.hostname };
-		return artifactVscodeUri(runnerName, vscodeSshHost, ssh.saved, ssh.hostname);
+		const saved = localStorage.getItem(ARTIFACT_SSH_HOST_KEY);
+		const hostname = location.hostname;
+		ssh = { saved, hostname };
+		return artifactVscodeUri(runnerName, vscodeSshHost, saved, hostname);
 	}
 
-	$effect(() => {
+	onMount(() => {
 		readSshHost();
 	});
 </script>
