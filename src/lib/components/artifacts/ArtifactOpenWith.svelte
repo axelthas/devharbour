@@ -1,13 +1,10 @@
 <script lang="ts">
-	/**
-	 * Open with menu of a running web app branch. Every choice opens the branch working tree
-	 * (`/app`) in its draft runner. The server verifies the runner before an editor starts.
-	 */
+	/** Open the verified working tree of a running web app branch. */
 	import { ChevronDown, Code, SquareCode } from 'lucide-svelte';
 	import { resolve } from '$app/paths';
 	import { btn } from '$lib/artifactUi';
+	import { ARTIFACT_SSH_HOST_KEY, artifactVscodeUri } from '$lib/artifactVscode';
 	import RowMenu from '$lib/components/RowMenu.svelte';
-	import { buildAttachedContainerUri } from '$lib/vscode';
 
 	interface Props {
 		/** Twelve-character Docker ID of the running draft runner. */
@@ -20,12 +17,21 @@
 	}
 	let { runner, runnerName, branch, vscodeSshHost = '', disabled = false }: Props = $props();
 
-	/** The branch working tree in the draft runner. */
-	const FOLDER = '/app';
 	const editorHref = $derived(
 		resolve('/(desktop)/containers/[id]/[app]', { id: runner, app: 'editor' })
 	);
-	const vscodeHref = $derived(buildAttachedContainerUri(runnerName, vscodeSshHost, FOLDER));
+	let ssh = $state<{ saved: string | null; hostname: string }>({ saved: null, hostname: '' });
+	const vscodeHref = $derived(artifactVscodeUri(runnerName, vscodeSshHost, ssh.saved, ssh.hostname));
+
+	/** Read the browser preference at startup and immediately before desktop launch. */
+	function readSshHost() {
+		ssh = { saved: localStorage.getItem(ARTIFACT_SSH_HOST_KEY), hostname: location.hostname };
+		return artifactVscodeUri(runnerName, vscodeSshHost, ssh.saved, ssh.hostname);
+	}
+
+	$effect(() => {
+		readSshHost();
+	});
 </script>
 
 <RowMenu
@@ -42,15 +48,24 @@
 		Open with <ChevronDown size={13} />
 	{/snippet}
 	{#snippet children(close: () => void)}
-		<span class="menu-caption">{branch ? `Branch ${branch} · ` : ''}files in {FOLDER}</span>
+		<span class="menu-caption">{branch ? `Branch ${branch} · ` : ''}files in /app</span>
 		<!-- eslint-disable svelte/no-navigation-without-resolve -- a vscode: link -->
 		<a role="menuitem" tabindex="-1" href={editorHref} data-sveltekit-noscroll onclick={close}>
 			<SquareCode size={15} class="text-[#88c0d0]" /><span class="menu-text">Editor</span>
 			<span class="menu-hint" aria-hidden="true">code-server here</span>
 		</a>
-		<a role="menuitem" tabindex="-1" href={vscodeHref} rel="external" onclick={close}>
+		<a
+			role="menuitem"
+			tabindex="-1"
+			href={vscodeHref}
+			rel="external"
+			onclick={(event) => {
+				event.currentTarget.href = readSshHost();
+				close();
+			}}
+		>
 			<Code size={15} /><span class="menu-text">VS Code</span>
-			<span class="menu-hint" aria-hidden="true">attach · {FOLDER}</span>
+			<span class="menu-hint" aria-hidden="true">attach · /app</span>
 		</a>
 
 		<!-- eslint-enable svelte/no-navigation-without-resolve -->
