@@ -753,6 +753,7 @@
 					<ArtifactOpenWith
 						runner={app.draft.id}
 						runnerName={app.draft.name}
+						checkout={app.draft.checkout}
 						branch={branchName}
 						vscodeSshHost={data.vscodeSshHost}
 						disabled={pending}
@@ -761,7 +762,7 @@
 					<span class="text-xs opacity-60">Pause and resume to open this branch in an editor.</span>
 				{/if}
 
-				{#if app.work?.files.length && appEditable}<button
+				{#if app.work?.files.length && appEditable && !app.draft?.checkout}<button
 						type="button"
 						class={btn}
 						disabled={pending || brimiBusy[app.id] || Boolean(artifactGrant(app.id))}

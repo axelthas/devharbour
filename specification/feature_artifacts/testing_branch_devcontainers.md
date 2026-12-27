@@ -24,3 +24,12 @@ Run the source build from a Docker host using the test-instance command in the [
 5. Commit the edit and release it. Verify that the release page runs with the normal fixed runner and remains unchanged when you edit the branch again.
 
 vscode.dev is not enabled for artifact branches. Its current tunnel implementation stores sign-in state in a home directory shared with branch processes and agents. This does not change vscode.dev for regular devcontainers.
+
+## Verify the host checkout
+
+On a Linux Docker host running the dashboard as UID and GID 1000, a new editable branch uses `devharbour-workspaces/artifacts/<artifact-slug>-<id>/<branch>/<repo>`. A volume-backed branch migrates when you pause and resume it. Its previous volume remains as a backup. If a checkout already exists at a path reserved for a new branch, DevHarbour refuses to overwrite it.
+
+- Check `git status` and `git log` from the host checkout. Use **Open with → VS Code on host** to open it over the same SSH target as the container link.
+- Edit a source file on the host and verify the running preview sees the edit. The container mounts `.git` read-only; make local Git commits on the host.
+- With an old branch, migrate a working copy that has both an edit and a deletion. Verify both changes from the host. Pause and resume again and verify they persist.
+- **Commit changes** still reviews source and records the library's commit separately. Local commit objects are not imported or published automatically. Use Git on the host to discard source edits. Removing a library branch does not delete its host checkout.

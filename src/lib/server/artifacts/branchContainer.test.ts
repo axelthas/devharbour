@@ -48,6 +48,22 @@ describe('branch devcontainer sandbox', () => {
 		expect(() => verify(branch())).not.toThrow();
 	});
 
+	it('requires exactly the host checkout plus a read-only Git metadata mount', () => {
+		const info = branch();
+		const checkout = '/workspaces/artifacts/demo/main/demo';
+		const mounts = [
+			{ Type: 'bind', Source: checkout, Destination: '/app', RW: true },
+			{ Type: 'bind', Source: `${checkout}/.git`, Destination: '/app/.git', RW: false },
+			info.Mounts[1]
+		];
+		const verified = { ...info, Mounts: mounts } as unknown as Docker.ContainerInspectInfo;
+		expect(() => verifyBranchContainer(verified, { ...expected, checkout })).not.toThrow();
+		mounts[1].RW = true;
+		expect(() => verifyBranchContainer(verified, { ...expected, checkout })).toThrow(
+			'managed branch sandbox'
+		);
+	});
+
 	it.each([
 		['wrong image', (info: ReturnType<typeof branch>) => (info.Image = 'other')],
 		['wrong volume', (info: ReturnType<typeof branch>) => (info.Mounts[0].Name = 'other')],

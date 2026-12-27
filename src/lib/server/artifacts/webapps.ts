@@ -31,6 +31,7 @@ import docker from '../docker.js';
 import { revokeGrant } from '../brain/access.js';
 import { brainState } from '../brain/state.js';
 import { saveDraftTree } from './draftSnapshot.js';
+import { checkoutLocation, createHostCheckout, verifyCheckoutPath } from './hostCheckout.js';
 import { ownedFileTar } from '../editor/runtime.js';
 import { artifactSecrets } from './secrets.js';
 import { artifactBridgeActivity, closeArtifactBridge, openArtifactBridge } from './bridge.js';
@@ -47,6 +48,7 @@ import {
 	removeAppBuild,
 	startPublishedApp,
 	startDraftApp,
+	snapshotLegacyVolume,
 	inspectDraftApp,
 	removeDraftWorkspace,
 	stopDraftApp,
@@ -546,9 +548,12 @@ async function removeBranch(id: string, branch: string) {
 	for (const grant of [...brainState.grants.values()]) {
 		if (grant.containerId === draft.container) revokeGrant(grant.id, 'app-deleted');
 	}
-	await removeDraftWorkspace(docker, id, draft.workspace).catch((cause) => {
-		if (cause?.statusCode !== 404) throw cause;
-	});
+	// Keep host checkouts (and any legacy backup) so deleting the library branch cannot lose Git history.
+	if (!draft.checkout) {
+		await removeDraftWorkspace(docker, id, draft.workspace).catch((cause) => {
+			if (cause?.statusCode !== 404) throw cause;
+		});
+	}
 	await state(pathOf(id), 'webapp.json', {
 		...(await requireWebApp(id, branch)),
 		draft: undefined
@@ -928,13 +933,62 @@ async function openDraft(app: WebApp, start?: { tag: string; commit: string }) {
 	const id = app.id;
 	await requireEditableApp(app);
 	const path = pathOf(id);
-	const old = app.draft;
+	let old = app.draft;
 	const inspected = old ? await inspectDraftApp(docker, id, old) : undefined;
 	if (old && inspected?.running) return;
 	if (old) await stopDraftApp(docker, id, old);
-	const source = old
-		? undefined
-		: await git(path, '--git-dir=repo.git', 'archive', '--format=tar', start?.commit ?? app.commit);
+	const root = process.env.WORKSPACE_ROOT;
+	const branch = app.branch ?? UNNAMED_BRANCH;
+	let checkout = old?.checkout;
+	const useHost = Boolean(root && process.getuid?.() === 1000 && process.getgid?.() === 1000);
+	if (checkout && !useHost)
+		throw new Error('The checkout requires the configured UID/GID 1000 workspace.');
+	if (root && useHost && !checkout) {
+		const target = checkoutLocation(root, id, app.name, branch);
+		const legacyWorkspace = old?.workspace;
+		await createHostCheckout({
+			root,
+			path: target,
+			branch,
+			repo: join(path, 'repo.git'),
+			commit: old?.saved ?? old?.base ?? start?.commit ?? app.commit,
+			...(legacyWorkspace
+				? {
+						populate: (directory: string) =>
+							snapshotLegacyVolume(docker, id, legacyWorkspace, runnerImage, directory)
+					}
+				: {})
+		});
+		checkout = target;
+		// Record the prepared checkout before launching so a failed start can be retried.
+		old = {
+			...old,
+			container: old?.container ?? '0'.repeat(64),
+			workspace: old?.workspace ?? `devharbour-artifact-draft-${randomUUID()}`,
+			checkout,
+			active: false,
+			base: old?.base ?? start?.commit ?? app.commit,
+			baseTag: old?.baseTag ?? start?.tag
+		};
+		await state(path, 'webapp.json', { ...app, draft: old });
+	}
+	if (checkout && root) {
+		const checkoutBranch = basename(join(checkout, '..'));
+		const checkoutArtifact = basename(join(checkout, '../..'));
+		if (checkoutBranch !== branch || !checkoutArtifact.endsWith(`-${id.slice(0, 12)}`))
+			throw new Error('Checkout does not belong to this artifact branch.');
+		await verifyCheckoutPath(root, checkout);
+	}
+	const source =
+		old || checkout
+			? undefined
+			: await git(
+					path,
+					'--git-dir=repo.git',
+					'archive',
+					'--format=tar',
+					start?.commit ?? app.commit
+				);
 	const draftHost = process.env.ORIGIN ? new URL(process.env.ORIGIN).hostname : undefined;
 	const launched = await startDraftApp(
 		docker,
@@ -945,7 +999,8 @@ async function openDraft(app: WebApp, start?: { tag: string; commit: string }) {
 		old?.workspace,
 		draftHost,
 		app.networks ?? [],
-		app.internetConnected
+		app.internetConnected,
+		checkout
 	);
 	try {
 		await state(path, 'webapp.json', {
@@ -1164,6 +1219,10 @@ export async function discardWebAppChanges(id: string, expectedTree: string, bra
 		const app = await requireWebApp(id, branch);
 		await requireEditableApp(app);
 		const previous = app.draft;
+		if (previous?.checkout)
+			throw new Error(
+				'Use Git on the host checkout to discard changes. DevHarbour will not reset it.'
+			);
 		const reviewed = await currentAppTree(app);
 		if (!previous || !reviewed?.files.length || reviewed.tree !== expectedTree)
 			throw new Error('The working copy changed. Review it again before discarding.');
@@ -2079,6 +2138,7 @@ export function appSummary({
 					id: draft.active ? draft.container.slice(0, 12) : undefined,
 					name: `devharbour-app-${branchSlug(id, branch)}-draft`,
 					devcontainer: Boolean(draft.previewExec),
+					checkout: draft.checkout,
 					saved: draft.saved,
 					base: draft.base,
 					reviewNeeded: draft.reviewNeeded,

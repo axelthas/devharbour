@@ -68,7 +68,8 @@ async function devImage(base, directory) {
 
 /** Start the trusted idle command. The caller inspects Docker before running the artifact. */
 async function main() {
-	const [base, workspace, name, network, artifact, launch, draftHost] = process.argv.slice(2);
+	const [base, workspace, name, network, artifact, launch, draftHost, checkout] =
+		process.argv.slice(2);
 	if (
 		!/^sha256:[a-f0-9]{64}$/.test(base) ||
 		!/^[a-f0-9]{64}$/.test(artifact) ||
@@ -82,6 +83,14 @@ async function main() {
 	try {
 		const image = await devImage(base, directory);
 		const profile = branchProfile({ image, workspace });
+		if (checkout) {
+			if (!checkout.startsWith('/') || /[,\r\n]/.test(checkout))
+				throw new Error('Invalid checkout bind path.');
+			profile.workspaceMount = `type=bind,source=${checkout},target=/app`;
+			// Artifact processes can edit source, but cannot plant Git hooks or change host Git config.
+			profile.mounts.push(`type=bind,source=${checkout}/.git,target=/app/.git,readonly`);
+			profile.containerEnv.GIT_OPTIONAL_LOCKS = '0';
+		}
 		profile.runArgs = profile.runArgs.filter((arg) => !arg.startsWith('--network='));
 		profile.runArgs.push(`--network=${network}`, `--name=${name}`);
 		if (draftHost) profile.containerEnv.DEVHARBOUR_DRAFT_HOST = draftHost;
