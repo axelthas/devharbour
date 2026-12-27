@@ -194,9 +194,11 @@ describe('Devcontainer row', () => {
 		);
 	});
 
-	it('asks before it disconnects a network and sends no request when cancelled', async () => {
+	it('asks before it disconnects a network and does not send a disconnect request when cancelled', async () => {
 		const confirm = vi.fn(() => false);
-		const fetch = vi.fn();
+		const fetch = vi.fn<(url: string, options?: RequestInit) => Promise<Response>>(async () =>
+			Response.json({ sources: [] })
+		);
 		vi.stubGlobal('confirm', confirm);
 		vi.stubGlobal('fetch', fetch);
 		row(standingIn);
@@ -205,7 +207,14 @@ describe('Devcontainer row', () => {
 		expect(confirm).toHaveBeenCalledWith(
 			expect.stringContaining('docker network disconnect keflavik_oplan relaxed_fixture')
 		);
-		expect(fetch).not.toHaveBeenCalled();
+		// Opening the network menu can load Compose hosts. Cancelling must not write anything.
+		expect(
+			fetch.mock.calls.filter(
+				([url, options]) =>
+					url !== `/api/containers/${standingIn.id}/compose-hosts` ||
+					(options?.method ?? 'GET') !== 'GET'
+			)
+		).toEqual([]);
 	});
 
 	it('disconnects after confirmation and refreshes the row', async () => {
