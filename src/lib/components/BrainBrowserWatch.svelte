@@ -84,7 +84,7 @@
 		{#if watching}
 			{#if streamFailed}
 				<div
-					class="flex aspect-[16/10] w-full flex-col items-center justify-center gap-2 rounded bg-[#e5e9f0] text-[#4c566a] dark:bg-[#2e3440] dark:text-[#d8dee9]"
+					class="flex aspect-video w-full flex-col items-center justify-center gap-2 rounded bg-[#e5e9f0] text-[#4c566a] dark:bg-[#2e3440] dark:text-[#d8dee9]"
 				>
 					The live view stopped.
 					<button
@@ -97,7 +97,7 @@
 				<img
 					src={source}
 					alt="Live view of the page that Brain sees and controls"
-					class="aspect-[16/10] w-full rounded-md border border-[#d8dee9] bg-[#2e3440] object-contain dark:border-[#4c566a]"
+					class="aspect-video w-full rounded-md border border-[#d8dee9] bg-[#2e3440] object-contain dark:border-[#4c566a]"
 					onerror={() => (streamFailed = true)}
 				/>
 			{/if}

@@ -1,5 +1,11 @@
 import { error, json } from '@sveltejs/kit';
-import { BRAIN_GRANT_MINUTES, type BrainExposure, type BrainGrantMinutes } from '$lib/brainTypes';
+import {
+	BRAIN_GRANT_MINUTES,
+	type BrainExposure,
+	type BrainGrantMinutes,
+	BRAIN_BROWSER_DEFAULT_SIZE,
+	brainBrowserSize
+} from '$lib/brainTypes';
 import { AUTH_COOKIE_NAME, createSession, revokeSession } from '$lib/server/auth';
 import { createGrant, grantView, pruneExpiredGrants } from '$lib/server/brain/access';
 import {
@@ -62,6 +68,9 @@ export const POST: RequestHandler = async ({ request }) => {
 	}
 	const fields = (body && typeof body === 'object' ? body : {}) as Record<string, unknown>;
 	const { minutes, allowInput, startPath, acceptRisks } = fields;
+	const size =
+		fields.size === undefined ? BRAIN_BROWSER_DEFAULT_SIZE : brainBrowserSize(fields.size);
+	if (!size) throw error(400, 'size must be 1440 x 900, 1920 x 1080 or 2560 x 1440.');
 	if (
 		typeof allowInput !== 'boolean' ||
 		typeof startPath !== 'string' ||
@@ -84,6 +93,7 @@ export const POST: RequestHandler = async ({ request }) => {
 	try {
 		session = await openBrowserSession({
 			startPath,
+			viewport: { width: size.width, height: size.height },
 			cookie: { name: AUTH_COOKIE_NAME, value: token },
 			revokeAuth: endAuth
 		});

@@ -7,7 +7,13 @@
 	import { AppWindow, BrainCircuit, Loader2 } from 'lucide-svelte';
 	import type { BrainAccess } from '$lib/brainAccess.svelte';
 	import { durationLabel } from '$lib/brainAlerts';
-	import { BRAIN_GRANT_MINUTES, type BrainGrantMinutes } from '$lib/brainTypes';
+	import {
+		BRAIN_BROWSER_DEFAULT_SIZE,
+		BRAIN_BROWSER_SIZES,
+		BRAIN_GRANT_MINUTES,
+		type BrainBrowserSize,
+		type BrainGrantMinutes
+	} from '$lib/brainTypes';
 	import { errorMessage } from '$lib/requests';
 
 	interface Props {
@@ -20,6 +26,7 @@
 	let open = $state(false);
 	let minutes = $state<BrainGrantMinutes>(60);
 	let startPath = $state('/');
+	let size = $state<BrainBrowserSize>(BRAIN_BROWSER_DEFAULT_SIZE);
 	let allowInput = $state(false);
 	let accepted = $state(false);
 	let working = $state(false);
@@ -36,6 +43,7 @@
 		try {
 			await access.grantBrowser({
 				minutes,
+				size: { width: size.width, height: size.height },
 				startPath,
 				allowInput,
 				acceptRisks: allowInput && accepted
@@ -87,6 +95,31 @@
 						class="rounded-md border border-[#d8dee9] bg-white px-2 py-1 font-mono dark:border-[#4c566a] dark:bg-[#2e3440]"
 					/>
 				</label>
+				<fieldset>
+					<legend class="mb-1 font-semibold">Screen size</legend>
+					<div class="flex flex-wrap gap-1">
+						{#each BRAIN_BROWSER_SIZES as option (option.width)}
+							<label
+								class="cursor-pointer rounded-lg border px-3 py-1 font-medium tabular-nums transition-colors has-focus-visible:ring-2 has-focus-visible:ring-[#88c0d0] {size ===
+								option
+									? 'border-[#b48ead] bg-[#b48ead]/15 text-[#2e3440] dark:text-[#eceff4]'
+									: 'border-[#d8dee9] text-[#4c566a] hover:bg-[#e5e9f0] dark:border-[#4c566a] dark:text-[#d8dee9]/70 dark:hover:bg-[#434c5e]'}"
+							>
+								<input
+									type="radio"
+									name={`${uid}-size`}
+									value={option}
+									bind:group={size}
+									class="sr-only"
+								/>
+								{option.width} × {option.height}
+							</label>
+						{/each}
+					</div>
+					<p class="mt-1 text-[#4c566a] dark:text-[#d8dee9]/70">
+						Larger sizes make larger screenshots and recordings.
+					</p>
+				</fieldset>
 				<fieldset>
 					<legend class="mb-1 font-semibold">Expires after</legend>
 					<div class="flex gap-1">

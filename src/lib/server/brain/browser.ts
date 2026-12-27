@@ -36,7 +36,8 @@ import {
 /** Placeholder container ID: one browser grant at a time, never a Docker container. */
 export const BROWSER_TARGET_ID = 'devharbour-browser';
 export const BROWSER_TARGET_NAME = 'DevHarbour browser';
-export const BROWSER_VIEWPORT = { width: 1440, height: 900 } as const;
+/** Screen size when the grant names none; screenshots and recordings use the page size. */
+export const BROWSER_VIEWPORT = { width: 1920, height: 1080 } as const;
 // A variable specifier keeps the SvelteKit bundler from inlining the Playwright client.
 const PLAYWRIGHT_MODULE = 'playwright';
 const UNPRIVILEGED_ID = 65534;
@@ -102,6 +103,8 @@ export interface BrowserSessionOptions {
 	/** The dashboard session cookie for this browser only */
 	cookie: { name: string; value: string };
 	revokeAuth: () => void;
+	/** Screen size in CSS pixels; BROWSER_VIEWPORT when omitted */
+	viewport?: { width: number; height: number };
 	env?: NodeJS.ProcessEnv;
 }
 
@@ -326,7 +329,7 @@ export async function openBrowserSession(options: BrowserSessionOptions): Promis
 		)) as typeof import('playwright');
 		session.browser = await chromium.connect(endpoint, { timeout: START_MS });
 		const context = await session.browser.newContext({
-			viewport: { ...BROWSER_VIEWPORT },
+			viewport: { ...(options.viewport ?? BROWSER_VIEWPORT) },
 			deviceScaleFactor: 1,
 			serviceWorkers: 'block',
 			acceptDownloads: false,

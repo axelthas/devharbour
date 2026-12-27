@@ -72,7 +72,25 @@ export interface BrainGrantRequest {
 }
 
 /** Body of POST /api/brain/browser: open a signed-in DevHarbour browser for Brain. */
+/** Screen sizes the operator can give a Brain browser; the first full-HD size is the default. */
+export const BRAIN_BROWSER_SIZES = [
+	{ width: 1440, height: 900 },
+	{ width: 1920, height: 1080 },
+	{ width: 2560, height: 1440 }
+] as const;
+export type BrainBrowserSize = (typeof BRAIN_BROWSER_SIZES)[number];
+export const BRAIN_BROWSER_DEFAULT_SIZE: BrainBrowserSize = BRAIN_BROWSER_SIZES[1];
+
+/** The listed size that matches `value`, or undefined when it is not one of them. */
+export function brainBrowserSize(value: unknown): BrainBrowserSize | undefined {
+	if (!value || typeof value !== 'object') return undefined;
+	const { width, height } = value as Record<string, unknown>;
+	return BRAIN_BROWSER_SIZES.find((size) => size.width === width && size.height === height);
+}
+
 export interface BrainBrowserGrantRequest {
+	/** Browser screen size in CSS pixels; one of BRAIN_BROWSER_SIZES, 1920 x 1080 when omitted */
+	size?: { width: number; height: number };
 	minutes: BrainGrantMinutes;
 	/** Pointer, key and navigation input. Screenshots and recordings are always included. */
 	allowInput: boolean;
