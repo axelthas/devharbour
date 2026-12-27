@@ -102,5 +102,13 @@ describe('published release summary', () => {
 			marketplace: 'installed'
 		});
 		expect(publishedRelease({ commit: 'two', installed })).toEqual({ marketplace: 'none' });
+		// A version that was run after the first install is still an installed Marketplace version.
+		expect(
+			publishedRelease({
+				commit: 'two',
+				installed,
+				installedVersions: { v1: 'one', v2: 'two' }
+			})
+		).toEqual({ tag: 'v2', marketplace: 'installed' });
 	});
 });

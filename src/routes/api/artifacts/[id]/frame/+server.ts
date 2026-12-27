@@ -9,7 +9,9 @@ import type { RequestHandler } from './$types';
 /** Provide only an authenticated frame for a live runner of this installed app. */
 export const GET: RequestHandler = async ({ url, params, request }) => {
 	if (!/^[a-f0-9]{64}$/.test(params.id)) error(404, 'Web app not found.');
-	const runner = await openWebApp(params.id, url.searchParams.get('draft') === '1').catch(
+	const commit = url.searchParams.get('commit') ?? undefined;
+	if (commit !== undefined && !/^[a-f0-9]{40}$/.test(commit)) error(404, 'Version not found.');
+	const runner = await openWebApp(params.id, url.searchParams.get('draft') === '1', commit).catch(
 		() => undefined
 	);
 	if (!runner) error(409, 'The web app is not running. Stop it and start it again.');

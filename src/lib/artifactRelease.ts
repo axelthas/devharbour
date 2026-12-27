@@ -98,6 +98,8 @@ export function publishedRelease(input: {
 	commit: string;
 	versions?: Record<string, ReleaseVersion>;
 	installed?: InstalledRelease;
+	/** Every version this install received from the Marketplace, as tag to commit. */
+	installedVersions?: Record<string, string>;
 	listedTag?: string;
 }): PublishedRelease {
 	const saved = Object.entries(input.versions ?? {})
@@ -106,6 +108,10 @@ export function publishedRelease(input: {
 	if (saved) return { tag: saved[0], marketplace: saved[1].published ? 'listed' : 'saved' };
 	if (input.installed?.commit === input.commit)
 		return { tag: input.installed.tag, marketplace: 'installed' };
+	const received = Object.entries(input.installedVersions ?? {})
+		.filter(([, commit]) => commit === input.commit)
+		.sort(([a], [b]) => Number(b.slice(1)) - Number(a.slice(1)))[0];
+	if (received) return { tag: received[0], marketplace: 'installed' };
 	if (input.listedTag) return { tag: input.listedTag, marketplace: 'listed' };
 	return { marketplace: 'none' };
 }
