@@ -3,6 +3,41 @@ import { browserAuthTokens } from '$lib/server/brain/browser';
 import { sameOrigin } from '$lib/server/requestPolicy';
 import type { Handle } from '@sveltejs/kit';
 import { MARKETPLACE_OAUTH_CALLBACK_PATH } from '$lib/artifactMarketplace';
+import { registerAutograntHandlers } from '$lib/server/brain/autogrant';
+import { AUTOGRANT_SETTING, autograntEnabled } from '$lib/server/brain/autograntConfig';
+import { openBrowserGrant } from '$lib/server/brain/browserGrant';
+import { inspectBrainTarget } from '$lib/server/brain/targets';
+
+// Autogrant opens grants from the MCP listener with the same inspection as a manual grant.
+registerAutograntHandlers({
+	inspect: async (id) => (await inspectBrainTarget(id)).target,
+	openBrowser: (minutes) =>
+		openBrowserGrant({ minutes, allowInput: true, startPath: '/', automatic: true })
+});
+
+/** Find a key anywhere in a parsed JSON body. */
+function findSetting(value: unknown, key: string): unknown {
+	if (!value || typeof value !== 'object') return undefined;
+	if (key in value) return (value as Record<string, unknown>)[key];
+	for (const child of Object.values(value)) {
+		const found = findSetting(child, key);
+		if (found !== undefined) return found;
+	}
+	return undefined;
+}
+
+/**
+ * True when a Settings request from the Brain browser would turn Autogrant on, through the
+ * setting or through the environment. Only the operator turns Autogrant on.
+ */
+async function enablesAutogrant(request: Request): Promise<boolean> {
+	const body = await request
+		.clone()
+		.json()
+		.catch(() => undefined);
+	if (JSON.stringify(body ?? null).includes('BRAIN_AUTOGRANT')) return true;
+	return findSetting(body, AUTOGRANT_SETTING) === true && !autograntEnabled();
+}
 // The GitLab OAuth callback checks its own single-use state; see its route for the reason.
 const PUBLIC_PATHS = new Set(['/login', '/setup', '/robots.txt', MARKETPLACE_OAUTH_CALLBACK_PATH]);
 
@@ -61,6 +96,17 @@ export const handle: Handle = async ({ event, resolve }) => {
 				status: 403,
 				headers: { 'Content-Type': 'application/json' }
 			}
+		);
+	if (
+		session &&
+		browserAuthTokens.has(session) &&
+		event.url.pathname === '/api/settings' &&
+		event.request.method === 'POST' &&
+		(await enablesAutogrant(event.request))
+	)
+		return new Response(
+			JSON.stringify({ message: 'The Brain browser cannot turn on Autogrant.' }),
+			{ status: 403, headers: { 'Content-Type': 'application/json' } }
 		);
 	if (isSessionValid(session)) return protectDocument(await resolve(event), event.route.id);
 	if (event.url.pathname.startsWith('/api/'))

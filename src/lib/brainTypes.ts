@@ -121,6 +121,8 @@ export interface BrainGrantView extends BrainTargetPreview {
 	createdAt: string;
 	expiresAt: string;
 	runningExecutions: number;
+	/** True when an AI agent granted itself this access with Autogrant */
+	automatic?: boolean;
 }
 
 /**
@@ -258,6 +260,8 @@ export interface BrainStatus {
 	publicUrl?: string;
 	/** Only the private built-in OpenCode listener is running. */
 	localOnly?: boolean;
+	/** True when the Autogrant setting lets AI agents grant themselves access */
+	autogrant?: boolean;
 	grants: BrainGrantView[];
 	executions: BrainExecutionView[];
 	audit: BrainAuditEntry[];

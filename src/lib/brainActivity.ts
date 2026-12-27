@@ -153,7 +153,13 @@ function stepsOf(execution: BrainExecutionView): BrainStep[] {
 }
 
 /** Grant decisions that show in the timeline of their group. */
-export const GRANT_EVENT_TOOLS = new Set(['extend', 'request_more_time', 'dismiss_time_request']);
+export const GRANT_EVENT_TOOLS = new Set([
+	'extend',
+	'request_more_time',
+	'dismiss_time_request',
+	'auto_grant',
+	'auto_extend'
+]);
 
 /** One timeline item: a command, or an extension or time request between commands. */
 export type BrainTimelineItem =
@@ -274,6 +280,19 @@ export function grantEventText(entry: BrainAuditEntry): { title: string; detail?
 		const at = end ? Date.parse(end) : NaN;
 		return {
 			title: `You extended access by ${amount}`,
+			detail: Number.isFinite(at)
+				? `Ends ${new Date(at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`
+				: undefined
+		};
+	}
+	if (entry.tool === 'auto_grant' || entry.tool === 'auto_extend') {
+		const end = /ends (\S+?)(?:,|$)/.exec(entry.detail)?.[1];
+		const at = end ? Date.parse(end) : NaN;
+		return {
+			title:
+				entry.tool === 'auto_grant'
+					? 'Brain granted itself access (automatic access)'
+					: 'Brain renewed its access (automatic access)',
 			detail: Number.isFinite(at)
 				? `Ends ${new Date(at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`
 				: undefined

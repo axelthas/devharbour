@@ -47,6 +47,8 @@
 		'write_stdin',
 		'cancel_execution',
 		'request_more_time',
+		'acquire_access',
+		'release_access',
 		'capture_screenshot',
 		'interact_display',
 		'navigate_browser',
@@ -173,9 +175,11 @@
 							{/each}
 						</p>
 						<p class="text-[#4c566a] dark:text-[#d8dee9]/60">
-							Brain cannot create or extend grants; it can only ask for more time. Commands can
-							reach everything available inside a granted container, including its mounted sockets,
-							credentials and networks.
+							Brain cannot create or extend grants; it can only ask for more time. The exception is
+							Autogrant: when you turn it on in Settings, AI agents can grant themselves access to
+							your running containers and to a DevHarbour browser. Commands can reach everything
+							available inside a granted container, including its mounted sockets, credentials and
+							networks.
 						</p>
 					</div>
 				</details>
