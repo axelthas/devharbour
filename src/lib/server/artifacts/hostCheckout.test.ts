@@ -152,8 +152,12 @@ describe('artifact host checkout', () => {
 		expect(git(app.path, 'branch', '--show-current')).toBe('working-copy');
 		expect(git(app.path, 'rev-parse', 'main')).toBe(scaffold);
 		expect(git(app.path, 'merge-base', 'main', 'working-copy')).toBe(scaffold);
+		expect(git(app.path, 'rev-parse', 'refs/tags/initial-scaffold')).toBe(scaffold);
+		git(app.path, 'tag', '-d', 'initial-scaffold');
 		git(app.path, 'branch', '-D', 'main');
-		await syncHostCheckout({ ...app, scaffold });
+		await syncHostCheckout({ ...app, scaffold, refsOnly: true });
+		expect(git(app.path, 'rev-parse', 'refs/tags/initial-scaffold')).toBe(scaffold);
+		expect(git(app.path, 'rev-parse', 'HEAD')).toBe(app.commit);
 		expect(git(app.path, 'rev-parse', 'main')).toBe(scaffold);
 		git(app.path, 'branch', '-f', 'main', app.commit);
 		git(app.path, 'pack-refs', '--all');

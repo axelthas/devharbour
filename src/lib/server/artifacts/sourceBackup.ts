@@ -6,6 +6,8 @@ import { ownsOrigin, type ArtifactOrigin } from './ownership.js';
 
 const git = promisify(execFile);
 
+import { INITIAL_SCAFFOLD_REF } from './scaffoldRef.js';
+
 export interface SourceLink {
 	projectId: number;
 	path: string;
@@ -187,11 +189,14 @@ async function backupWebAppHistory(input: {
 		transfer(repo, auth, ['push', ...(atomic ? ['--atomic'] : []), '--', remote, ...refs]);
 	// Only an empty project gets seeded. Never reset or advance an existing main in a backup.
 	if (empty) await push([`${history.scaffold}:refs/heads/main`]);
-	if (heads.length)
-		await push(
-			heads.map(([branch, head]) => `${head}:refs/heads/${branch}`),
-			true
-		);
+	// Send the scaffold tag even for previously backed-up projects; never force-move it.
+	await push(
+		[
+			`${history.scaffold}:${INITIAL_SCAFFOLD_REF}`,
+			...heads.map(([branch, head]) => `${head}:refs/heads/${branch}`)
+		],
+		true
+	);
 	return {
 		...link,
 		...(empty ? { pushed: history.scaffold } : {}),

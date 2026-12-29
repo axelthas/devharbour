@@ -111,6 +111,9 @@ it('keeps the scaffold on GitLab main and pushes original branch commits without
 		expect(exec.mock.calls[0][1].at(-1)).toBe(`${scaffold}:refs/heads/main`);
 		expect(pushed('rev-parse', 'main')).toBe(scaffold);
 		expect(pushed('rev-parse', 'working-copy')).toBe(first);
+		expect(pushed('rev-parse', 'refs/tags/initial-scaffold')).toBe(scaffold);
+		// Simulate a project backed up before scaffold tagging was added.
+		pushed('update-ref', '-d', 'refs/tags/initial-scaffold');
 		expect(pushed('merge-base', 'main', 'working-copy')).toBe(scaffold);
 		expect(pushed('log', '-1', '--format=%B', 'working-copy')).toBe(
 			'Agent saved SMC\n\nOriginal commit body'
@@ -126,6 +129,7 @@ it('keeps the scaffold on GitLab main and pushes original branch commits without
 		expect(pushed('rev-parse', 'main')).toBe(scaffold);
 		expect(pushed('rev-parse', 'working-copy')).toBe(next);
 		expect(pushed('rev-parse', 'experiment')).toBe(first);
+		expect(pushed('rev-parse', 'refs/tags/initial-scaffold')).toBe(scaffold);
 		expect(exec.mock.calls[2][1].slice(-2)).toEqual([
 			`${next}:refs/heads/working-copy`,
 			`${first}:refs/heads/experiment`

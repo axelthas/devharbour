@@ -550,6 +550,8 @@ it does not poll for changes on GitLab.
 3. In **Library**, select **Back up**, review the project and visibility, then push. This
    creates `main` at the original scaffold for a new web app’s empty GitLab project, then pushes
    the saved working branches under their own names with their original commits and messages.
+   Native web apps show **Initial scaffold** before their first release. Their checkout and GitLab
+   backup tag the original commit as `initial-scaffold`. This tag is not a release.
    Subsequent backups do not move `main`; **Save version** is the separate merge step. Backup
    sets the configured artifact topic (default
    `devharbour-artifact`). It does not list the project. Backups never force-push.

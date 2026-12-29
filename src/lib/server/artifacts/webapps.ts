@@ -68,6 +68,8 @@ import {
 	savedAppNetworks
 } from './runner.js';
 
+import { INITIAL_SCAFFOLD_REF } from './scaffoldRef.js';
+
 const exec = promisify(execFile);
 const ID = /^[a-f0-9]{64}$/;
 const REF = /^(?:refs\/(?:heads|tags)\/)?[a-zA-Z0-9][a-zA-Z0-9._/-]{0,199}$/;
@@ -352,6 +354,14 @@ async function stage(name: string, source?: AppSource, extra: ImportOrigin = {})
 			// Use explicit work-tree arguments when editing; do not keep a stale linked path across rename.
 			await rm(join(draft, '.git'));
 			await git(path, '--git-dir=repo.git', 'config', 'core.bare', 'true');
+			await git(
+				path,
+				'--git-dir=repo.git',
+				'update-ref',
+				INITIAL_SCAFFOLD_REF,
+				commit,
+				'0'.repeat(40)
+			);
 		}
 		if (extra.expectedCommit && commit !== extra.expectedCommit) {
 			throw new Error('The fetched Git revision does not match the selected Marketplace version.');
@@ -1019,12 +1029,12 @@ async function versionStart(app: WebApp, tag: string) {
 	return commit;
 }
 
-/** Native apps keep the scaffold on the library's main ref. Imports keep their own history. */
+/** Read the permanent scaffold tag, or main for native apps created before the tag existed. */
 async function webAppScaffold(app: WebApp) {
 	if (app.source || app.origin) return;
-	return (
-		await git(pathOf(app.id), '--git-dir=repo.git', 'rev-parse', '--verify', 'refs/heads/main')
-	)
+	const resolveRef = (ref: string) =>
+		git(pathOf(app.id), '--git-dir=repo.git', 'rev-parse', '--verify', `${ref}^{commit}`);
+	return (await resolveRef(INITIAL_SCAFFOLD_REF).catch(() => resolveRef('refs/heads/main')))
 		.toString('utf8')
 		.trim();
 }
@@ -1038,10 +1048,13 @@ export async function isWebAppScaffold(app: WebApp) {
 async function syncDraftCheckout(app: WebApp) {
 	const draft = app.draft;
 	const host = hostDraft(app);
-	if (!host || !draft || draft.hostAuthoritative) return;
+	if (!host || !draft) return;
 	const repo = join(pathOf(app.id), 'repo.git');
 	const commit = draft.saved ?? draft.base;
-	await syncHostCheckout({ ...host, repo, commit, scaffold: await webAppScaffold(app) });
+	const scaffold = await webAppScaffold(app);
+	if (!draft.hostAuthoritative || scaffold)
+		await syncHostCheckout({ ...host, repo, commit, scaffold, refsOnly: draft.hostAuthoritative });
+	if (draft.hostAuthoritative) return;
 	await withHostRepository([host], repo, async (view, [head]) => {
 		await git(
 			pathOf(app.id),

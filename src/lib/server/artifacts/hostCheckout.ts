@@ -16,6 +16,8 @@ import { tmpdir } from 'node:os';
 import { isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { promisify } from 'node:util';
 
+import { INITIAL_SCAFFOLD_REF } from './scaffoldRef.js';
+
 const exec = promisify(execFile);
 const ID = /^[0-9a-f]{64}$/;
 const BRANCH = /^[a-z0-9][a-z0-9-]{0,39}$/;
@@ -120,6 +122,7 @@ export async function createHostCheckout(options: {
 		await git(path, 'reset', '--mixed', commit);
 		if (scaffold && branch !== 'main')
 			await git(path, 'update-ref', 'refs/heads/main', scaffold, '0'.repeat(40));
+		if (scaffold) await git(path, 'update-ref', INITIAL_SCAFFOLD_REF, scaffold, '0'.repeat(40));
 		if (populate) await populate(path);
 		else await git(path, 'checkout-index', '-a');
 	} catch (cause) {
@@ -223,8 +226,9 @@ export async function syncHostCheckout(options: {
 	commit: string;
 	scaffold?: string;
 	expectedParent?: string;
+	refsOnly?: boolean;
 }) {
-	const { root, path, branch, repo, commit, scaffold, expectedParent } = options;
+	const { root, path, branch, repo, commit, scaffold, expectedParent, refsOnly } = options;
 	if (
 		!SHA.test(commit) ||
 		(scaffold && !SHA.test(scaffold)) ||
@@ -270,17 +274,26 @@ export async function syncHostCheckout(options: {
 		if (packed) await symlink(join(metadata, 'packed-refs'), join(isolated, 'packed-refs'));
 		const run = (args: string[], indexFile = index) =>
 			runGit(isolated, args, { GIT_OBJECT_DIRECTORY: objects, GIT_INDEX_FILE: indexFile });
-		if (scaffold && branch !== 'main') {
-			const main = 'refs/heads/main';
-			await ownedMetadata(join(metadata, main));
-			const exists = await run(['show-ref', '--verify', '--quiet', main])
-				.then(() => true)
-				.catch((cause) => {
-					if (cause.code === 1) return false;
-					throw cause;
-				});
-			if (!exists) await run(['update-ref', '--no-deref', main, scaffold, '0'.repeat(40)]);
+		if (scaffold) {
+			const tags = join(metadata, 'refs/tags');
+			await mkdir(tags, { mode: 0o700 }).catch((cause: NodeJS.ErrnoException) => {
+				if (cause.code !== 'EEXIST') throw cause;
+			});
+			if (!(await ownedMetadata(tags, true))) return;
+			const refs =
+				branch === 'main' ? [INITIAL_SCAFFOLD_REF] : ['refs/heads/main', INITIAL_SCAFFOLD_REF];
+			for (const target of refs) {
+				await ownedMetadata(join(metadata, target));
+				const exists = await run(['show-ref', '--verify', '--quiet', target])
+					.then(() => true)
+					.catch((cause) => {
+						if (cause.code === 1) return false;
+						throw cause;
+					});
+				if (!exists) await run(['update-ref', '--no-deref', target, scaffold, '0'.repeat(40)]);
+			}
 		}
+		if (refsOnly) return;
 		const old = (await run(['rev-parse', '--verify', ref])).stdout.trim();
 		if (expectedParent && old !== expectedParent)
 			throw new Error('The host branch changed. Review the working copy again.');
