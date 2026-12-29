@@ -298,7 +298,8 @@ DevHarbour has exactly two artifact kinds. Each kind has a fixed contract.
   There is no Published / Working copy switch. A version tab is read only.
 - A branch is a working copy of one version. **New branch** and **Branch from** take a version and
   a name of lowercase letters, digits and hyphens (40 characters maximum). An app without a
-  version starts its first branch from its current revision.
+  version starts its first branch from its current revision. For a new web app, that revision is
+  the scaffold on `main`. Its `working-copy` branch starts at the same commit. `main` is reserved.
 - Each branch has its own container, its own workspace volume and its own Brimi conversation.
   Several branches run at the same time. There is no limit.
 - Commit, Discard, Brimi and the release steps exist only in a branch view. Agent access is given
@@ -537,7 +538,10 @@ it does not poll for changes on GitLab.
    `artifact_save` for web apps, or `artifact_update` followed by an explicit operator commit for Pages. The tool still uses the
    existing file and draft-access checks. A commit does not create a version or list it.
 3. In **Library**, select **Back up**, review the project and visibility, then push. This
-   uploads the working history and sets the configured artifact topic (default
+   creates `main` at the original scaffold for a new web app’s empty GitLab project, then pushes
+   the saved working branches under their own names with their original commits and messages.
+   Subsequent backups do not move `main`; **Save version** is the separate merge step. Backup
+   sets the configured artifact topic (default
    `devharbour-artifact`). It does not list the project. Backups never force-push.
 4. Open the artifact details. Select **Save version**. DevHarbour pushes the latest
    committed revision if necessary and tags it `v1` in the same project. Rescan Marketplace

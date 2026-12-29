@@ -91,10 +91,16 @@ export async function createHostCheckout(options: {
 	branch: string;
 	repo: string;
 	commit: string;
+	scaffold?: string;
 	populate?: (directory: string) => Promise<void>;
 }) {
-	const { root, path, branch, repo, commit, populate } = options;
-	if (!SHA.test(commit) || !BRANCH.test(branch) || !isAbsolute(repo))
+	const { root, path, branch, repo, commit, scaffold, populate } = options;
+	if (
+		!SHA.test(commit) ||
+		(scaffold && !SHA.test(scaffold)) ||
+		!BRANCH.test(branch) ||
+		!isAbsolute(repo)
+	)
 		throw new Error('Invalid artifact checkout revision.');
 	await verifyCheckoutPath(root, path, true);
 	await mkdir(path, { mode: 0o700 });
@@ -111,6 +117,8 @@ export async function createHostCheckout(options: {
 			commit
 		);
 		await git(path, 'reset', '--mixed', commit);
+		if (scaffold && branch !== 'main')
+			await git(path, 'update-ref', 'refs/heads/main', scaffold, '0'.repeat(40));
 		if (populate) await populate(path);
 		else await git(path, 'checkout-index', '-a');
 	} catch (cause) {
@@ -141,9 +149,15 @@ export async function syncHostCheckout(options: {
 	branch: string;
 	repo: string;
 	commit: string;
+	scaffold?: string;
 }) {
-	const { root, path, branch, repo, commit } = options;
-	if (!SHA.test(commit) || !BRANCH.test(branch) || !isAbsolute(repo))
+	const { root, path, branch, repo, commit, scaffold } = options;
+	if (
+		!SHA.test(commit) ||
+		(scaffold && !SHA.test(scaffold)) ||
+		!BRANCH.test(branch) ||
+		!isAbsolute(repo)
+	)
 		throw new Error('Invalid artifact checkout revision.');
 	await verifyCheckoutPath(root, path);
 	const metadata = join(path, '.git');
@@ -182,6 +196,17 @@ export async function syncHostCheckout(options: {
 		if (packed) await symlink(join(metadata, 'packed-refs'), join(isolated, 'packed-refs'));
 		const run = (args: string[], indexFile = index) =>
 			runGit(isolated, args, { GIT_OBJECT_DIRECTORY: objects, GIT_INDEX_FILE: indexFile });
+		if (scaffold && branch !== 'main') {
+			const main = 'refs/heads/main';
+			await ownedMetadata(join(metadata, main));
+			const exists = await run(['show-ref', '--verify', '--quiet', main])
+				.then(() => true)
+				.catch((cause) => {
+					if (cause.code === 1) return false;
+					throw cause;
+				});
+			if (!exists) await run(['update-ref', '--no-deref', main, scaffold, '0'.repeat(40)]);
+		}
 		const old = (await run(['rev-parse', '--verify', ref])).stdout.trim();
 		if (!SHA.test(old) || old === commit) return;
 		const succeeds = (args: string[]) =>

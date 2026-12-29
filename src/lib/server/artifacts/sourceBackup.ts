@@ -11,6 +11,8 @@ export interface SourceLink {
 	path: string;
 	host: string;
 	pushed?: string;
+	/** Last successfully backed up draft heads, separate from the default branch. */
+	pushedBranches?: Record<string, string>;
 	forkOf?: number;
 	branch?: string;
 	versions?: Record<string, { commit: string; workingCommit?: string; published?: boolean }>;
@@ -170,17 +172,57 @@ export async function webAppOriginLink(input: {
 	return link;
 }
 
+/** Push original refs in order: GitLab must see main before any working branches. */
+async function backupWebAppHistory(input: {
+	repo: string;
+	remote: string;
+	auth: Record<string, string>;
+	link: SourceLink;
+	empty: boolean;
+	history: { scaffold: string; branches: Record<string, string> };
+}) {
+	const { repo, remote, auth, link, empty, history } = input;
+	const heads = Object.entries(history.branches);
+	const push = (refs: string[], atomic = false) =>
+		transfer(repo, auth, ['push', ...(atomic ? ['--atomic'] : []), '--', remote, ...refs]);
+	// Only an empty project gets seeded. Never reset or advance an existing main in a backup.
+	if (empty) await push([`${history.scaffold}:refs/heads/main`]);
+	if (heads.length)
+		await push(
+			heads.map(([branch, head]) => `${head}:refs/heads/${branch}`),
+			true
+		);
+	return {
+		...link,
+		...(empty ? { pushed: history.scaffold } : {}),
+		pushedBranches: { ...link.pushedBranches, ...history.branches }
+	};
+}
+
 /** Persist the project identity before pushing so a failed push can safely reuse that project. */
 export async function backupSource(input: {
 	name: string;
 	commit: string;
 	repo: string;
 	link?: SourceLink;
+	history?: { scaffold: string; branches: Record<string, string> };
 	options: BackupOptions;
 	save: (link: SourceLink) => Promise<void>;
 }) {
 	if (!/^[a-f0-9]{40}$/.test(input.commit))
 		throw new Error('Save the artifact before backing it up.');
+	const history = input.history;
+	if (
+		history &&
+		(!/^[a-f0-9]{40}$/.test(history.scaffold) ||
+			Object.entries(history.branches).some(
+				([branch, head]) =>
+					branch === 'main' ||
+					!/^(?:[a-z0-9][a-z0-9-]{0,39}|devharbour\/main)$/.test(branch) ||
+					!/^[a-f0-9]{40}$/.test(head)
+			))
+	)
+		throw new MarketplaceError('Could not verify the web app branches for backup.');
 	const { source, hasToken } = await marketplace.status();
 	if (!source || !hasToken)
 		throw new MarketplaceError('Connect GitLab in Artifacts before backing up.');
@@ -194,25 +236,40 @@ export async function backupSource(input: {
 				visibility: input.options.visibility,
 				source: true
 			});
+	if (history && !project.empty && project.defaultBranch && project.defaultBranch !== 'main')
+		throw new MarketplaceError('This project does not use main as its default branch.');
 	const remote = await marketplace.checkedRemote(project.httpUrl, project.path);
 	const link = input.link ?? { projectId: project.id, path: project.path, host: source.host };
 	if (new URL(remote).hostname !== link.host)
 		throw new MarketplaceError('The GitLab host changed. Try again.');
 	if (!input.link) await input.save(link);
 	const auth = await marketplace.gitEnv(remote);
+	let pushed: SourceLink;
 	try {
-		await transfer(input.repo, auth, [
-			'push',
-			'--',
-			remote,
-			`${input.commit}:refs/heads/${artifactBranch(link.branch)}`
-		]);
+		if (history) {
+			pushed = await backupWebAppHistory({
+				repo: input.repo,
+				remote,
+				auth,
+				link,
+				empty: project.empty,
+				history
+			});
+		} else {
+			await transfer(input.repo, auth, [
+				'push',
+				'--',
+				remote,
+				`${input.commit}:refs/heads/${artifactBranch(link.branch)}`
+			]);
+			pushed = { ...link, pushed: input.commit };
+		}
 	} catch {
 		throw new MarketplaceError(
 			`Could not push to ${link.path}. Check write access and whether the working branch has diverged. Your saved work is still on this install.`
 		);
 	}
-	const pushed = { ...link, pushed: input.commit };
+
 	await input.save(pushed);
 	return pushed;
 }

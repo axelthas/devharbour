@@ -432,6 +432,13 @@
 		if (!link && (card.app?.installedRelease || card.page?.installedRelease)) return 'Installed';
 		if (ownedOrigin(card)) return 'Not connected';
 		if (!link && (card.app?.origin || card.page?.origin || card.app?.source)) return 'Installed';
+		if (link?.pushedBranches && card.app) {
+			const pending = card.app.branches.some(
+				({ name, saved, base }) =>
+					link.pushedBranches?.[name === 'main' ? 'devharbour/main' : name] !== (saved ?? base)
+			);
+			return pending ? 'Unpushed changes' : 'Synced';
+		}
 		const commit =
 			card.app?.draft?.saved ?? card.app?.draft?.base ?? card.app?.commit ?? card.page?.commit;
 		if (!link?.pushed) return 'Local only';

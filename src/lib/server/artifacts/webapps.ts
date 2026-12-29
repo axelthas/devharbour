@@ -896,6 +896,8 @@ export async function editWebApp(id: string, branch?: string, from?: string) {
 	return exclusive(id, async () => {
 		const app = await requireWebApp(id, branch);
 		if (app.draft) return openDraft(app);
+		if (branch === 'main' && !app.source && !app.origin)
+			throw new Error('Choose another name. Main is reserved for the web app scaffold.');
 		// A view without a name shows no branch when there are several. Do not replace one of them.
 		if (branch === undefined) {
 			if (Object.keys(app.branches ?? {}).length) throw new Error('Select a branch.');
@@ -936,11 +938,21 @@ async function versionStart(app: WebApp, tag: string) {
 	return commit;
 }
 
+/** Native apps keep the scaffold on the library's main ref. Imports keep their own history. */
+async function webAppScaffold(app: WebApp) {
+	if (app.source || app.origin) return;
+	return (
+		await git(pathOf(app.id), '--git-dir=repo.git', 'rev-parse', '--verify', 'refs/heads/main')
+	)
+		.toString('utf8')
+		.trim();
+}
+
 /** Refresh the editor view without making an already saved library commit depend on it. */
 async function syncDraftCheckout(app: WebApp) {
 	const root = process.env.WORKSPACE_ROOT;
 	const path = app.draft?.checkout;
-	const commit = app.draft?.saved;
+	const commit = app.draft?.saved ?? app.draft?.base;
 	const branch = app.branch ?? UNNAMED_BRANCH;
 	if (!root || !path || !commit) return;
 	if (
@@ -949,7 +961,14 @@ async function syncDraftCheckout(app: WebApp) {
 	)
 		return;
 	try {
-		await syncHostCheckout({ root, path, branch, repo: join(pathOf(app.id), 'repo.git'), commit });
+		await syncHostCheckout({
+			root,
+			path,
+			branch,
+			repo: join(pathOf(app.id), 'repo.git'),
+			commit,
+			scaffold: await webAppScaffold(app)
+		});
 	} catch {
 		console.warn('[artifacts] Could not synchronize a host checkout with its saved Git history.');
 	}
@@ -980,6 +999,7 @@ async function openDraft(app: WebApp, start?: { tag: string; commit: string }) {
 			branch,
 			repo: join(path, 'repo.git'),
 			commit: old?.saved ?? old?.base ?? start?.commit ?? app.commit,
+			scaffold: await webAppScaffold(app),
 			...(legacyWorkspace
 				? {
 						populate: (directory: string) =>
@@ -1585,11 +1605,28 @@ export async function backupWebApp(id: string, options: BackupOptions) {
 		const app = await connectOrigin(found);
 		const path = pathOf(id);
 		const commit = app.draft?.saved ?? app.draft?.base ?? app.commit;
-		await reviewAppCommit(join(path, 'repo.git'), commit, await template());
+		const repo = join(path, 'repo.git');
+		const scaffold = await webAppScaffold(app);
+		const branches = Object.fromEntries(
+			Object.entries(app.branches ?? {}).map(([name, draft]) => [
+				name === 'main' ? 'devharbour/main' : name,
+				draft.saved ?? draft.base
+			])
+		);
+		if (
+			scaffold &&
+			!Object.keys(branches).length &&
+			!app.sourceLink?.pushedBranches?.[UNNAMED_BRANCH]
+		)
+			branches[UNNAMED_BRANCH] = scaffold;
+		const limits = await template();
+		for (const head of new Set(scaffold ? [scaffold, ...Object.values(branches)] : [commit]))
+			await reviewAppCommit(repo, head, limits);
 		await backupSource({
 			name: app.name,
 			commit,
-			repo: join(path, 'repo.git'),
+			repo,
+			...(scaffold ? { history: { scaffold, branches } } : {}),
 			link: app.sourceLink,
 			options,
 			save: (sourceLink) => state(path, 'webapp.json', { ...app, sourceLink })
