@@ -31,7 +31,12 @@ import docker from '../docker.js';
 import { revokeGrant } from '../brain/access.js';
 import { brainState } from '../brain/state.js';
 import { saveDraftTree } from './draftSnapshot.js';
-import { checkoutLocation, createHostCheckout, verifyCheckoutPath } from './hostCheckout.js';
+import {
+	checkoutLocation,
+	createHostCheckout,
+	syncHostCheckout,
+	verifyCheckoutPath
+} from './hostCheckout.js';
 import { ownedFileTar } from '../editor/runtime.js';
 import { artifactSecrets } from './secrets.js';
 import { artifactBridgeActivity, closeArtifactBridge, openArtifactBridge } from './bridge.js';
@@ -931,12 +936,32 @@ async function versionStart(app: WebApp, tag: string) {
 	return commit;
 }
 
+/** Refresh the editor view without making an already saved library commit depend on it. */
+async function syncDraftCheckout(app: WebApp) {
+	const root = process.env.WORKSPACE_ROOT;
+	const path = app.draft?.checkout;
+	const commit = app.draft?.saved;
+	const branch = app.branch ?? UNNAMED_BRANCH;
+	if (!root || !path || !commit) return;
+	if (
+		basename(join(path, '..')) !== branch ||
+		!basename(join(path, '../..')).endsWith(`-${app.id.slice(0, 12)}`)
+	)
+		return;
+	try {
+		await syncHostCheckout({ root, path, branch, repo: join(pathOf(app.id), 'repo.git'), commit });
+	} catch {
+		console.warn('[artifacts] Could not synchronize a host checkout with its saved Git history.');
+	}
+}
+
 /** Start the working copy after its caller has locked the app. A running copy is kept. */
 async function openDraft(app: WebApp, start?: { tag: string; commit: string }) {
 	const id = app.id;
 	await requireEditableApp(app);
 	const path = pathOf(id);
 	let old = app.draft;
+	await syncDraftCheckout(app);
 	const inspected = old ? await inspectDraftApp(docker, id, old) : undefined;
 	if (old && inspected?.running) return;
 	if (old) await stopDraftApp(docker, id, old);
@@ -1183,6 +1208,7 @@ export async function saveWebAppDraft(
 		if (!snapshot || (expectedTree && snapshot.tree !== expectedTree))
 			throw new Error('The working copy changed. Review it again before committing.');
 		if (!snapshot.files.length) {
+			await syncDraftCheckout(app);
 			if (draft.reviewNeeded)
 				await state(pathOf(id), 'webapp.json', {
 					...app,
@@ -1209,10 +1235,9 @@ export async function saveWebAppDraft(
 			.trim();
 		await reviewAppCommit(join(path, 'repo.git'), commit, await template());
 		await git(path, ...args, 'update-ref', `refs/devharbour/versions/${commit}`, commit);
-		await state(path, 'webapp.json', {
-			...app,
-			draft: { ...draft, saved: commit, reviewNeeded: false }
-		});
+		const saved = { ...app, draft: { ...draft, saved: commit, reviewNeeded: false } };
+		await state(path, 'webapp.json', saved);
+		await syncDraftCheckout(saved);
 	});
 }
 

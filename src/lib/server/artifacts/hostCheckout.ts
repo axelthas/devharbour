@@ -1,6 +1,17 @@
 /** Create a self-contained artifact checkout without sharing the library's Git storage. */
 import { execFile } from 'node:child_process';
-import { lstat, mkdir, realpath, rm } from 'node:fs/promises';
+import {
+	lstat,
+	mkdir,
+	mkdtemp,
+	open,
+	readFile,
+	realpath,
+	rename,
+	rm,
+	symlink
+} from 'node:fs/promises';
+import { tmpdir } from 'node:os';
 import { isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { promisify } from 'node:util';
 
@@ -51,9 +62,9 @@ export async function verifyCheckoutPath(root: string, checkout: string, createP
 	}
 }
 
-/** Run Git only during initial setup in the fresh directory. Never read mutable checkout config later. */
-async function git(cwd: string, ...args: string[]) {
-	await exec('git', ['-c', 'core.hooksPath=/dev/null', ...args], {
+/** Run Git in a fresh or isolated repository, without inherited Git configuration. */
+function runGit(cwd: string, args: string[], env: Record<string, string> = {}) {
+	return exec('git', ['-c', 'core.hooksPath=/dev/null', ...args], {
 		cwd,
 		timeout: 45_000,
 		env: {
@@ -61,9 +72,16 @@ async function git(cwd: string, ...args: string[]) {
 			GIT_CONFIG_NOSYSTEM: '1',
 			GIT_CONFIG_GLOBAL: '/dev/null',
 			GIT_TERMINAL_PROMPT: '0',
-			GIT_ALLOW_PROTOCOL: 'file'
+			GIT_ALLOW_PROTOCOL: 'file',
+			GIT_NO_REPLACE_OBJECTS: '1',
+			GIT_OPTIONAL_LOCKS: '0',
+			...env
 		}
 	});
+}
+
+function git(cwd: string, ...args: string[]) {
+	return runGit(cwd, args);
 }
 
 /** Seed history at the exact library commit, then populate files or apply a complete legacy snapshot. */
@@ -98,5 +116,109 @@ export async function createHostCheckout(options: {
 	} catch (cause) {
 		await rm(path, { recursive: true, force: true });
 		throw cause;
+	}
+}
+
+/** Check optional metadata without accepting symlinks or paths owned by another user. */
+async function ownedMetadata(path: string, directory = false) {
+	const info = await lstat(path).catch((cause: NodeJS.ErrnoException) => {
+		if (cause.code !== 'ENOENT') throw cause;
+	});
+	if (!info) return false;
+	if (
+		info.uid !== process.getuid?.() ||
+		(info.mode & 0o022) !== 0 ||
+		!(directory ? info.isDirectory() : info.isFile())
+	)
+		throw new Error('Unexpected artifact checkout Git metadata.');
+	return true;
+}
+
+/** Import the exact saved history and advance a compatible checkout without touching its files. */
+export async function syncHostCheckout(options: {
+	root: string;
+	path: string;
+	branch: string;
+	repo: string;
+	commit: string;
+}) {
+	const { root, path, branch, repo, commit } = options;
+	if (!SHA.test(commit) || !BRANCH.test(branch) || !isAbsolute(repo))
+		throw new Error('Invalid artifact checkout revision.');
+	await verifyCheckoutPath(root, path);
+	const metadata = join(path, '.git');
+	const ref = `refs/heads/${branch}`;
+	const followsBranch = async () =>
+		(await ownedMetadata(join(metadata, 'HEAD'))) &&
+		(await readFile(join(metadata, 'HEAD'), 'utf8')).trim() === `ref: ${ref}`;
+	if (!(await followsBranch())) return;
+	const objects = join(metadata, 'objects');
+	if (
+		!(await ownedMetadata(objects, true)) ||
+		!(await ownedMetadata(join(metadata, 'refs'), true)) ||
+		!(await ownedMetadata(join(metadata, 'refs/heads'), true))
+	)
+		return;
+	await ownedMetadata(join(metadata, ref));
+	const packed = await ownedMetadata(join(metadata, 'packed-refs'));
+	// Do not assume that missing parents in an existing shallow checkout can be fast-forwarded.
+	if (await ownedMetadata(join(metadata, 'shallow'))) return;
+	const index = join(metadata, 'index');
+	const lockPath = `${index}.lock`;
+	const lock = await open(lockPath, 'wx', 0o644).catch((cause: NodeJS.ErrnoException) => {
+		if (cause.code !== 'EEXIST') throw cause;
+	});
+	if (!lock) return;
+	let scratch: string | undefined;
+	let installed = false;
+	try {
+		if (!(await ownedMetadata(index))) return;
+		scratch = await mkdtemp(join(tmpdir(), 'devharbour-checkout-sync-'));
+		const isolated = scratch;
+		await git(isolated, 'init', '--bare', '--template=', '--object-format=sha1');
+		// Borrow only refs and objects. Never load the checkout's config, hooks or attributes.
+		await rename(join(isolated, 'refs'), join(isolated, 'initial-refs'));
+		await symlink(join(metadata, 'refs'), join(isolated, 'refs'));
+		if (packed) await symlink(join(metadata, 'packed-refs'), join(isolated, 'packed-refs'));
+		const run = (args: string[], indexFile = index) =>
+			runGit(isolated, args, { GIT_OBJECT_DIRECTORY: objects, GIT_INDEX_FILE: indexFile });
+		const old = (await run(['rev-parse', '--verify', ref])).stdout.trim();
+		if (!SHA.test(old) || old === commit) return;
+		const succeeds = (args: string[]) =>
+			run(args)
+				.then(() => true)
+				.catch((cause) => {
+					if (cause.code === 1) return false;
+					throw cause;
+				});
+		// Keep the operator's staged changes and independent Git commits intact.
+		if (!(await succeeds(['diff-index', '--cached', '--quiet', old, '--']))) return;
+		await run([
+			'fetch',
+			'--no-tags',
+			'--no-recurse-submodules',
+			'--no-auto-maintenance',
+			'--',
+			repo,
+			commit
+		]);
+		if (!(await succeeds(['merge-base', '--is-ancestor', old, commit]))) return;
+		const nextIndex = join(isolated, 'next-index');
+		await run(['read-tree', commit], nextIndex);
+		await lock.writeFile(await readFile(nextIndex));
+		await lock.close();
+		if (!(await followsBranch())) return;
+		await run(['update-ref', '--no-deref', ref, commit, old]);
+		try {
+			await rename(lockPath, index);
+			installed = true;
+		} catch (cause) {
+			await run(['update-ref', '--no-deref', ref, old, commit]);
+			throw cause;
+		}
+	} finally {
+		await lock.close().catch(() => {});
+		if (!installed) await rm(lockPath, { force: true });
+		if (scratch) await rm(scratch, { recursive: true, force: true });
 	}
 }

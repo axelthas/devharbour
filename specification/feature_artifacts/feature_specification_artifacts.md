@@ -135,6 +135,7 @@ DevHarbour has exactly two artifact kinds. Each kind has a fixed contract.
 - Each artifact is one Git repository under `/dashboard-ai/artifacts/<id>` in the existing
   AI volume. The library is the source of truth. An Agent session links to artifacts; it
   does not own them.
+- DevHarbour commits a web app branch to the library. After saving or opening an existing branch, DevHarbour fast-forwards its managed editor checkout to the same commit when the local history permits it. VS Code shows the original commit IDs and messages. DevHarbour does not change working files, replace staged changes, or move a diverged or detached checkout. Saving does not publish a release.
 - Working-copy edits do not create commits. Saving a version tags a committed revision. Publishing adds the matching Marketplace marker.
 - The Page compatibility bridge captures distinct HTML versions observed by the Agent while
   it refreshes the session artifact list. The library imports legacy and offline-session
