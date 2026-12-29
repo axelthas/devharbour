@@ -132,10 +132,20 @@ DevHarbour has exactly two artifact kinds. Each kind has a fixed contract.
 
 ### Storage and versions
 
-- Each artifact is one Git repository under `/dashboard-ai/artifacts/<id>` in the existing
-  AI volume. The library is the source of truth. An Agent session links to artifacts; it
-  does not own them.
-- DevHarbour commits a web app branch to the library. After saving or opening an existing branch, DevHarbour fast-forwards its managed editor checkout to the same commit when the local history permits it. VS Code shows the original commit IDs and messages. DevHarbour does not change working files, replace staged changes, or move a diverged or detached checkout. Saving does not publish a release.
+- The Library stores artifact metadata and immutable release history under
+  `/dashboard-ai/artifacts/<id>` in the existing AI volume. Published runners still build and run
+  exact Library revisions. An Agent session links to artifacts; it does not own them.
+- For a managed web app branch, the host checkout is the working repository. The draft runner
+  mounts the checkout at `/app`; the agent cannot write `.git` directly. DevHarbour authorizes
+  draft saves and commits the reviewed tree to the host branch. VS Code reads the same commit
+  IDs and messages. A draft save does not copy its history into the Library or publish a release.
+  DevHarbour imports the reviewed commit when it pins a version or release review.
+- When an older checkout starts, DevHarbour first reconciles its saved Library commit with the
+  host branch. It does not replace staged files or rewrite a diverged branch. Volume-only drafts
+  keep the legacy save path until they migrate to a host checkout.
+- If the host checkout is missing, use **Restore checkout from GitLab** in the branch view. This
+  does not replace an existing directory. Recovery requires a GitLab branch that contains the
+  last recorded commit. It cannot recover uncommitted changes or commits not pushed to GitLab.
 - Working-copy edits do not create commits. Saving a version tags a committed revision. Publishing adds the matching Marketplace marker.
 - The Page compatibility bridge captures distinct HTML versions observed by the Agent while
   it refreshes the session artifact list. The library imports legacy and offline-session

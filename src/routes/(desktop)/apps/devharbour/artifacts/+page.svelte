@@ -756,7 +756,22 @@
 							: ''}</span
 					>
 				{/if}
-				{#if app.draft?.active && app.draft.id && appEditable && app.draft.devcontainer}
+				{#if app.checkoutMissing}
+					<span class="text-xs opacity-70"
+						>Host checkout missing. Restore only recovers pushed commits.</span
+					>
+					{#if appEditable && branchName && app.sourceLink?.pushedBranches?.[branchName === 'main' ? 'devharbour/main' : branchName]}
+						<form
+							method="POST"
+							action={`?/restoreCheckout&${new URLSearchParams({ app: app.id, working: '1', branch: branchName })}`}
+							use:enhance={submit}
+						>
+							<input type="hidden" name="id" value={app.id} />
+							<input type="hidden" name="branch" value={branchName} />
+							<button class={btn} disabled={pending}>Restore checkout from GitLab</button>
+						</form>
+					{/if}
+				{:else if app.draft?.active && app.draft.id && appEditable && app.draft.devcontainer}
 					<ArtifactOpenWith
 						runner={app.draft.id}
 						runnerName={app.draft.name}

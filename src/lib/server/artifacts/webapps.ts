@@ -16,6 +16,7 @@ import {
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import {
 	cp,
+	lstat,
 	mkdir,
 	mkdtemp,
 	readFile,
@@ -34,8 +35,10 @@ import { saveDraftTree } from './draftSnapshot.js';
 import {
 	checkoutLocation,
 	createHostCheckout,
+	importHostRelease,
 	syncHostCheckout,
-	verifyCheckoutPath
+	verifyCheckoutPath,
+	withHostRepository
 } from './hostCheckout.js';
 import { ownedFileTar } from '../editor/runtime.js';
 import { artifactSecrets } from './secrets.js';
@@ -134,6 +137,8 @@ interface Review {
 type Draft = DraftBuild & {
 	active: boolean;
 	saved?: string;
+	/** This branch uses its host Git ref, not the older Library draft ref. */
+	hostAuthoritative?: boolean;
 	base: string;
 	reviewNeeded?: boolean;
 	/** The version that this branch started from. */
@@ -924,6 +929,82 @@ export async function resumeWebAppBranch(id: string, branch: string) {
 	});
 }
 
+/** A missing checkout is recoverable. An existing directory is never replaced. */
+export async function webAppCheckoutMissing(app: WebApp) {
+	const host = hostDraft(app);
+	if (!host) return false;
+	return lstat(host.path)
+		.then(() => false)
+		.catch((cause: NodeJS.ErrnoException) => {
+			if (cause.code === 'ENOENT') return true;
+			throw cause;
+		});
+}
+
+/** Recreate only a missing checkout from the recorded GitLab branch. */
+export async function restoreWebAppCheckout(id: string, branch: string) {
+	requireBranchName(branch);
+	return exclusive(id, async () => {
+		const app = await requireWebApp(id, branch);
+		await requireEditableApp(app);
+		const host = hostDraft(app);
+		const draft = app.draft;
+		if (!host || !draft || !(await webAppCheckoutMissing(app)))
+			throw new Error('Restore is only available for a missing host checkout.');
+		if ([...brainState.grants.values()].some((grant) => grant.containerId === draft.container))
+			throw new Error('End agent access before restoring the checkout.');
+		const link = app.sourceLink;
+		const remoteBranch = branch === 'main' ? 'devharbour/main' : branch;
+		if (!link?.pushedBranches?.[remoteBranch])
+			throw new Error('This branch does not have a recorded GitLab backup.');
+		const project = await marketplace.sourceProject(link);
+		const remote = await marketplace.checkedRemote(project.httpUrl, project.path);
+		const scratch = await mkdtemp(join(pathOf(id), '.restore-'));
+		try {
+			await git(scratch, 'init', '--bare', '--template=', '--object-format=sha1');
+			await git(
+				scratch,
+				'fetch',
+				'--no-tags',
+				'--no-recurse-submodules',
+				'--',
+				remote,
+				`refs/heads/${remoteBranch}`
+			);
+			const commit = (await git(scratch, 'rev-parse', 'FETCH_HEAD^{commit}'))
+				.toString('utf8')
+				.trim();
+			const expected = draft.saved ?? draft.base;
+			await git(scratch, 'merge-base', '--is-ancestor', expected, commit).catch(() => {
+				throw new Error(
+					'GitLab does not contain the last recorded local commit. Restore the original checkout from a host backup instead.'
+				);
+			});
+			await reviewAppCommit(scratch, commit, await template());
+			await createHostCheckout({
+				...host,
+				repo: scratch,
+				commit,
+				scaffold: await webAppScaffold(app)
+			});
+			if (draft.active) await pauseDraft(app);
+			const restored = {
+				...app,
+				draft: {
+					...draft,
+					active: false,
+					saved: commit,
+					hostAuthoritative: true,
+					reviewNeeded: false
+				}
+			};
+			await state(pathOf(id), 'webapp.json', restored);
+		} finally {
+			await rm(scratch, { recursive: true, force: true });
+		}
+	});
+}
+
 /** Return the local commit of a version that a branch can start from. */
 async function versionStart(app: WebApp, tag: string) {
 	const saved = app.sourceLink?.versions?.[tag];
@@ -948,30 +1029,28 @@ async function webAppScaffold(app: WebApp) {
 		.trim();
 }
 
-/** Refresh the editor view without making an already saved library commit depend on it. */
+/** Fast-forward a legacy checkout once, then leave the host branch in charge. */
 async function syncDraftCheckout(app: WebApp) {
-	const root = process.env.WORKSPACE_ROOT;
-	const path = app.draft?.checkout;
-	const commit = app.draft?.saved ?? app.draft?.base;
-	const branch = app.branch ?? UNNAMED_BRANCH;
-	if (!root || !path || !commit) return;
-	if (
-		basename(join(path, '..')) !== branch ||
-		!basename(join(path, '../..')).endsWith(`-${app.id.slice(0, 12)}`)
-	)
-		return;
-	try {
-		await syncHostCheckout({
-			root,
-			path,
-			branch,
-			repo: join(pathOf(app.id), 'repo.git'),
+	const draft = app.draft;
+	const host = hostDraft(app);
+	if (!host || !draft || draft.hostAuthoritative) return;
+	const repo = join(pathOf(app.id), 'repo.git');
+	const commit = draft.saved ?? draft.base;
+	await syncHostCheckout({ ...host, repo, commit, scaffold: await webAppScaffold(app) });
+	await withHostRepository([host], repo, async (view, [head]) => {
+		await git(
+			pathOf(app.id),
+			`--git-dir=${view}`,
+			'merge-base',
+			'--is-ancestor',
 			commit,
-			scaffold: await webAppScaffold(app)
+			head
+		).catch(() => {
+			throw new Error(
+				'The checkout does not contain the older saved history. Keep both histories and reconcile the branch before saving.'
+			);
 		});
-	} catch {
-		console.warn('[artifacts] Could not synchronize a host checkout with its saved Git history.');
-	}
+	});
 }
 
 /** Start the working copy after its caller has locked the app. A running copy is kept. */
@@ -980,9 +1059,15 @@ async function openDraft(app: WebApp, start?: { tag: string; commit: string }) {
 	await requireEditableApp(app);
 	const path = pathOf(id);
 	let old = app.draft;
+	if (await webAppCheckoutMissing(app))
+		throw new Error('The host checkout is missing. Restore it from the GitLab backup.');
 	await syncDraftCheckout(app);
 	const inspected = old ? await inspectDraftApp(docker, id, old) : undefined;
-	if (old && inspected?.running) return;
+	if (old && inspected?.running) {
+		if (old.checkout && !old.hostAuthoritative)
+			await state(path, 'webapp.json', { ...app, draft: { ...old, hostAuthoritative: true } });
+		return;
+	}
 	if (old) await stopDraftApp(docker, id, old);
 	const root = process.env.WORKSPACE_ROOT;
 	const branch = app.branch ?? UNNAMED_BRANCH;
@@ -1056,6 +1141,7 @@ async function openDraft(app: WebApp, start?: { tag: string; commit: string }) {
 			draft: {
 				...old,
 				...launched,
+				hostAuthoritative: checkout ? true : undefined,
 				active: true,
 				base: old?.base ?? start?.commit ?? app.commit,
 				baseTag: old?.baseTag ?? start?.tag
@@ -1133,13 +1219,16 @@ function marketplaceInstallRelease(
 async function connectOrigin(app: WebApp): Promise<WebApp> {
 	if (app.sourceLink || !app.origin) return app;
 	const installed = marketplaceInstallRelease(app);
-	const sourceLink = await webAppOriginLink({
-		origin: app.origin,
-		repo: join(pathOf(app.id), 'repo.git'),
-		id: app.id,
-		commit: app.draft?.saved ?? app.draft?.base ?? app.commit,
-		installed
-	});
+	const origin = app.origin;
+	const sourceLink = await withDraftRepository(app, (repo, commit) =>
+		webAppOriginLink({
+			origin,
+			repo,
+			id: app.id,
+			commit,
+			installed
+		})
+	);
 	const linked = { ...app, sourceLink };
 	await state(pathOf(app.id), 'webapp.json', linked);
 	return linked;
@@ -1162,8 +1251,63 @@ export async function withArtifactCommand<T>(
 	});
 }
 
+/** Resolve the host repo for a draft. Releases and older volume-only drafts use the Library. */
+function hostDraft(app: WebApp, draft = app.draft, branch = app.branch ?? UNNAMED_BRANCH) {
+	if (!draft?.checkout) return;
+	const root = process.env.WORKSPACE_ROOT;
+	const path = draft.checkout;
+	if (
+		!root ||
+		basename(join(path, '..')) !== branch ||
+		!basename(join(path, '../..')).endsWith(`-${app.id.slice(0, 12)}`)
+	)
+		throw new Error('Checkout does not belong to this artifact branch.');
+	return { root, path, branch };
+}
+
+async function withDraftRepository<T>(
+	app: WebApp,
+	use: (repo: string, head: string) => Promise<T>
+) {
+	const host = hostDraft(app);
+	const library = join(pathOf(app.id), 'repo.git');
+	if (!host) return use(library, app.draft?.saved ?? app.draft?.base ?? app.commit);
+	return withHostRepository([host], library, async (repo, [head]) => {
+		const draft = app.draft;
+		if (draft && !draft.hostAuthoritative)
+			await git(
+				pathOf(app.id),
+				`--git-dir=${repo}`,
+				'merge-base',
+				'--is-ancestor',
+				draft.saved ?? draft.base,
+				head
+			).catch(() => {
+				throw new Error('Resume this branch to reconcile its older saved history.');
+			});
+		return use(repo, head);
+	});
+}
+
+/** Keep releases on the existing immutable Library commit path. */
+async function pinDraftRelease(app: WebApp, expected?: string) {
+	return withDraftRepository(app, async (repo, head) => {
+		if (expected && expected !== head) throw new Error('The host branch changed. Review it again.');
+		const library = join(pathOf(app.id), 'repo.git');
+		const checked = await reviewAppCommit(repo, head, await template());
+		if (repo !== library) await importHostRelease(library, repo, head);
+		return checked;
+	});
+}
+
 /** Collect a verified tree while no managed editing command is running. */
-async function currentAppTree(app: WebApp) {
+async function currentAppTree(
+	app: WebApp,
+	repo?: string,
+	parent?: string
+): Promise<{ tree: string; files: string[]; parent: string } | undefined> {
+	if (!repo || !parent)
+		return withDraftRepository(app, (repo, head) => currentAppTree(app, repo, head));
 	const draft = app.draft;
 	if (!draft?.active) return;
 	const own = await inspectDraftApp(docker, app.id, draft);
@@ -1179,11 +1323,10 @@ async function currentAppTree(app: WebApp) {
 	const scratch = await mkdtemp(join(path, '.snapshot-'));
 	try {
 		await saveDraftTree(own.container.id, scratch);
-		const args = ['--git-dir=repo.git', `--work-tree=${scratch}`];
+		const args = [`--git-dir=${repo}`, `--work-tree=${scratch}`];
 		await git(path, ...args, 'read-tree', '--empty');
 		await git(path, ...args, 'add', '--force', '--all', '--', '.');
 		const tree = (await git(path, ...args, 'write-tree')).toString('utf8').trim();
-		const parent = draft.saved ?? draft.base;
 		const files = (await git(path, ...args, 'diff', '--name-only', '-z', parent, tree, '--'))
 			.toString('utf8')
 			.split('\0')
@@ -1201,10 +1344,20 @@ export async function webAppWorking(id: string, branch?: string) {
 	return exclusive(id, async () => {
 		const app = await requireWebApp(id, branch);
 		const result = await currentAppTree(app);
-		if (app.draft?.reviewNeeded && result && !result.files.length)
+		if (
+			app.draft &&
+			result &&
+			!result.files.length &&
+			(app.draft.reviewNeeded ||
+				(app.draft.checkout && result.parent !== (app.draft.saved ?? app.draft.base)))
+		)
 			await state(pathOf(id), 'webapp.json', {
 				...app,
-				draft: { ...app.draft, reviewNeeded: false }
+				draft: {
+					...app.draft,
+					saved: app.draft.checkout ? result.parent : app.draft.saved,
+					reviewNeeded: false
+				}
 			});
 		return result;
 	});
@@ -1224,40 +1377,56 @@ export async function saveWebAppDraft(
 		const draft = app.draft;
 		if (!draft?.active) throw new Error('Open the working copy before committing.');
 		await requireAccess?.(draft.container);
-		const snapshot = await currentAppTree(app);
-		if (!snapshot || (expectedTree && snapshot.tree !== expectedTree))
-			throw new Error('The working copy changed. Review it again before committing.');
-		if (!snapshot.files.length) {
-			await syncDraftCheckout(app);
-			if (draft.reviewNeeded)
-				await state(pathOf(id), 'webapp.json', {
-					...app,
-					draft: { ...draft, reviewNeeded: false }
-				});
-			return;
-		}
-		const path = pathOf(id);
-		const args = ['--git-dir=repo.git'];
-		const commitMessage = artifactCommitMessage(message, 'Update web app');
-		const commit = (
-			await git(
-				path,
-				...args,
-				'commit-tree',
-				snapshot.tree,
-				'-p',
-				snapshot.parent,
-				'-m',
-				commitMessage
+		await syncDraftCheckout(app);
+		return withDraftRepository(app, async (repo, head) => {
+			const snapshot = await currentAppTree(app, repo, head);
+			if (!snapshot || (expectedTree && snapshot.tree !== expectedTree))
+				throw new Error('The working copy changed. Review it again before committing.');
+			const path = pathOf(id);
+			if (!snapshot.files.length) {
+				if (draft.reviewNeeded || (hostDraft(app) && head !== (draft.saved ?? draft.base)))
+					await state(path, 'webapp.json', {
+						...app,
+						draft: {
+							...draft,
+							saved: head,
+							hostAuthoritative: Boolean(hostDraft(app)),
+							reviewNeeded: false
+						}
+					});
+				return;
+			}
+			const args = [`--git-dir=${repo}`];
+			const commit = (
+				await git(
+					path,
+					...args,
+					'commit-tree',
+					snapshot.tree,
+					'-p',
+					head,
+					'-m',
+					artifactCommitMessage(message, 'Update web app')
+				)
 			)
-		)
-			.toString('utf8')
-			.trim();
-		await reviewAppCommit(join(path, 'repo.git'), commit, await template());
-		await git(path, ...args, 'update-ref', `refs/devharbour/versions/${commit}`, commit);
-		const saved = { ...app, draft: { ...draft, saved: commit, reviewNeeded: false } };
-		await state(path, 'webapp.json', saved);
-		await syncDraftCheckout(saved);
+				.toString('utf8')
+				.trim();
+			await reviewAppCommit(repo, commit, await template());
+			const host = hostDraft(app);
+			if (host) {
+				const applied = await syncHostCheckout({ ...host, repo, commit, expectedParent: head });
+				if (!applied)
+					throw new Error(
+						'The host checkout has staged changes or is busy. Finish your Git changes in VS Code, then retry.'
+					);
+			} else {
+				await git(path, ...args, 'update-ref', `refs/devharbour/versions/${commit}`, commit);
+			}
+			await state(path, 'webapp.json', {
+				...app,
+				draft: { ...draft, saved: commit, hostAuthoritative: Boolean(host), reviewNeeded: false }
+			});
+		});
 	});
 }
 
@@ -1319,17 +1488,13 @@ export async function reviewWebAppDraft(
 ) {
 	return exclusive(id, async () => {
 		const app = await requireWebApp(id);
-		if (!app.draft?.saved || app.draft.saved === app.commit)
-			throw new Error('Save an edited draft before publishing.');
+		if (!app.draft) throw new Error('Save an edited draft before publishing.');
 		if (requireAccess) {
 			if (!app.draft.active) throw new Error('Open the draft before requesting publication.');
 			await requireAccess(app.draft.container);
 		}
-		const checked = await reviewAppCommit(
-			join(pathOf(id), 'repo.git'),
-			app.draft.saved,
-			await template()
-		);
+		const checked = await pinDraftRelease(app);
+		if (checked.commit === app.commit) throw new Error('Save an edited draft before publishing.');
 		const reviewId = randomBytes(32).toString('hex');
 		const review: Review = {
 			id: reviewId,
@@ -1496,7 +1661,10 @@ export async function applyAppChange(reviewId: string, bindings: AppBinding[]) {
 			review.commit,
 			await template()
 		);
-		if (review.change.publish && current.draft?.saved !== review.commit)
+		if (
+			review.change.publish &&
+			(await withDraftRepository(current, async (_repo, head) => head)) !== review.commit
+		)
 			throw new Error('The saved draft changed. Review it again.');
 		if (
 			!review.change.publish &&
@@ -1604,33 +1772,62 @@ export async function backupWebApp(id: string, options: BackupOptions) {
 			throw new Error('An installed app is not an editable source project.');
 		const app = await connectOrigin(found);
 		const path = pathOf(id);
-		const commit = app.draft?.saved ?? app.draft?.base ?? app.commit;
-		const repo = join(path, 'repo.git');
+		const library = join(path, 'repo.git');
 		const scaffold = await webAppScaffold(app);
-		const branches = Object.fromEntries(
-			Object.entries(app.branches ?? {}).map(([name, draft]) => [
-				name === 'main' ? 'devharbour/main' : name,
-				draft.saved ?? draft.base
-			])
-		);
-		if (
-			scaffold &&
-			!Object.keys(branches).length &&
-			!app.sourceLink?.pushedBranches?.[UNNAMED_BRANCH]
-		)
-			branches[UNNAMED_BRANCH] = scaffold;
-		const limits = await template();
-		for (const head of new Set(scaffold ? [scaffold, ...Object.values(branches)] : [commit]))
-			await reviewAppCommit(repo, head, limits);
-		await backupSource({
-			name: app.name,
-			commit,
-			repo,
-			...(scaffold ? { history: { scaffold, branches } } : {}),
-			link: app.sourceLink,
-			options,
-			save: (sourceLink) => state(path, 'webapp.json', { ...app, sourceLink })
+		const drafts = scaffold
+			? Object.entries(app.branches ?? {})
+			: app.draft
+				? [[app.branch ?? UNNAMED_BRANCH, app.draft] as const]
+				: [];
+		const hosts = drafts.flatMap(([name, draft]) => {
+			const host = hostDraft(app, draft, name);
+			return host ? [{ name, host }] : [];
 		});
+		for (const { name } of hosts) await syncDraftCheckout(viewBranch(app, name));
+		const backup = async (repo: string, heads: string[]) => {
+			const tips = new Map(hosts.map(({ name }, index) => [name, heads[index]]));
+			const commit =
+				tips.get(app.branch ?? UNNAMED_BRANCH) ?? app.draft?.saved ?? app.draft?.base ?? app.commit;
+			const branches = Object.fromEntries(
+				drafts.map(([name, draft]) => [
+					name === 'main' ? 'devharbour/main' : name,
+					tips.get(name) ?? draft.saved ?? draft.base
+				])
+			);
+			if (
+				scaffold &&
+				!Object.keys(branches).length &&
+				!app.sourceLink?.pushedBranches?.[UNNAMED_BRANCH]
+			)
+				branches[UNNAMED_BRANCH] = scaffold;
+			const limits = await template();
+			for (const head of new Set(scaffold ? [scaffold, ...Object.values(branches)] : [commit]))
+				await reviewAppCommit(repo, head, limits);
+			const updated = { ...foldBranch(app) };
+			for (const [name, head] of tips) {
+				const draft = updated.branches?.[name];
+				if (draft) {
+					if (head !== (draft.saved ?? draft.base)) draft.saved = head;
+					draft.hostAuthoritative = true;
+				}
+			}
+			await backupSource({
+				name: app.name,
+				commit,
+				repo,
+				...(scaffold ? { history: { scaffold, branches } } : {}),
+				link: app.sourceLink,
+				options,
+				save: (sourceLink) => state(path, 'webapp.json', { ...updated, sourceLink })
+			});
+		};
+		if (hosts.length)
+			await withHostRepository(
+				hosts.map(({ host }) => host),
+				library,
+				backup
+			);
+		else await backup(library, []);
 	});
 }
 
@@ -1820,17 +2017,18 @@ export async function webAppVersion(id: string, tag?: string) {
 	return exclusive(id, async () => {
 		const found = await requireWebApp(id);
 		await requireEditableApp(found);
-		const snapshot = await currentAppTree(found);
+		const snapshot = tag ? undefined : await currentAppTree(found);
 		if (snapshot?.files.length)
 			throw new Error('Commit the working copy before saving or publishing a version.');
-		if (found.draft && !snapshot)
+		if (!tag && found.draft && !snapshot)
 			throw new Error('Open the working preview to confirm there are no uncommitted changes.');
 		const app = found;
 		const description = artifactDescription(app.description) ?? '';
 		if (tag && description.length < 20)
 			throw new Error('Describe what the app is for in at least 20 characters.');
 		const path = pathOf(id);
-		const commit = app.draft?.saved ?? app.draft?.base ?? app.commit;
+		const commit =
+			!tag && app.draft ? (await pinDraftRelease(app, snapshot?.parent)).commit : app.commit;
 		let versionCommit: string | undefined;
 		if (!tag && app.sourceLink) {
 			const reviewed = await reviewAppCommit(join(path, 'repo.git'), commit, await template());
@@ -1881,13 +2079,14 @@ export async function saveWebAppBranch(
 		const snapshot = await currentAppTree(app);
 		if (snapshot?.files.length)
 			throw new Error('Commit the changes of this branch before you save a version.');
-		const head = draft.saved;
+		const head = snapshot?.parent ?? (await withDraftRepository(app, async (_repo, head) => head));
 		if (!head || head === draft.base || head === draft.merged?.commit)
 			throw new Error('Commit a change on this branch before you save a version.');
 		const link = app.sourceLink;
 		if (!link) throw new Error('Back up this artifact to GitLab before you save a version.');
 		const path = pathOf(id);
 		const repo = join(path, 'repo.git');
+		await pinDraftRelease(app, head);
 		const merge = await mergeBranch(repo, {
 			tip: await defaultBranchTip(repo, link),
 			head,
@@ -2024,11 +2223,10 @@ export async function webAppPreview(id: string) {
 	if (!/^[a-f0-9]{40}$/.test(app.commit)) throw new Error('Invalid app revision.');
 	const override = await readFile(join(pathOf(id), 'preview.png')).catch(() => undefined);
 	if (override && validPreview(override)) return override;
-	// Show the latest commit, so a committed card image appears before it is published.
-	const commit = app.draft?.saved ?? app.commit;
-	const image = await git(pathOf(id), '--git-dir=repo.git', 'show', `${commit}:preview.png`).catch(
-		() => undefined
-	);
+	// Show the host branch's committed card image before publication.
+	const image = await withDraftRepository(app, (repo, head) =>
+		git(pathOf(id), `--git-dir=${repo}`, 'show', `${head}:preview.png`)
+	).catch(() => undefined);
 	return image && validPreview(image) ? image : defaultPreview();
 }
 

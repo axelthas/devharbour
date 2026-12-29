@@ -15,8 +15,10 @@ import { afterEach, describe, expect, it } from 'vitest';
 import {
 	checkoutLocation,
 	createHostCheckout,
+	importHostRelease,
 	syncHostCheckout,
-	verifyCheckoutPath
+	verifyCheckoutPath,
+	withHostRepository
 } from './hostCheckout';
 
 const scratch: string[] = [];
@@ -157,6 +159,53 @@ describe('artifact host checkout', () => {
 		git(app.path, 'pack-refs', '--all');
 		await syncHostCheckout({ ...app, scaffold });
 		expect(git(app.path, 'rev-parse', 'main')).toBe(app.commit);
+	});
+
+	it('keeps draft objects on the host until explicitly pinning a release', async () => {
+		const app = await fixture();
+		const library = join(app.repo, '.git');
+		await createHostCheckout({ ...app, repo: library });
+		const commit = await withHostRepository([app], library, async (repo, [head]) => {
+			const tree = git(repo, 'rev-parse', `${head}^{tree}`);
+			const saved = git(repo, 'commit-tree', tree, '-p', head, '-m', 'Agent commit');
+			expect(await syncHostCheckout({ ...app, repo, commit: saved, expectedParent: head })).toBe(
+				true
+			);
+			return saved;
+		});
+		expect(git(app.path, 'rev-parse', 'HEAD')).toBe(commit);
+		expect(git(app.path, 'log', '-1', '--format=%s')).toBe('Agent commit');
+		expect(git(app.repo, 'rev-parse', 'HEAD')).toBe(app.commit);
+		expect(git(app.repo, 'rev-list', '--all')).not.toContain(commit);
+		const remote = join(app.root, 'backup.git');
+		git(app.root, 'init', '--bare', remote);
+		await withHostRepository([app], library, async (repo, [head]) => {
+			git(repo, 'push', remote, `${head}:refs/heads/working-copy`);
+		});
+		expect(git(remote, 'rev-parse', 'refs/heads/working-copy')).toBe(commit);
+		expect(git(app.repo, 'rev-list', '--all')).not.toContain(commit);
+		await withHostRepository([app], library, async (repo, [head]) => {
+			expect(head).toBe(commit);
+			await importHostRelease(library, repo, head);
+		});
+		expect(git(app.repo, 'rev-parse', `refs/devharbour/versions/${commit}`)).toBe(commit);
+		expect(git(app.repo, 'rev-parse', 'HEAD')).toBe(app.commit);
+	});
+
+	it('preserves the shallow parent boundary when saving in an imported checkout', async () => {
+		const app = await fixture();
+		const library = join(app.root, 'shallow.git');
+		git(app.root, 'clone', '--bare', '--depth=1', `file://${app.repo}`, library);
+		await createHostCheckout({ ...app, repo: library });
+		expect(git(app.path, 'rev-parse', '--is-shallow-repository')).toBe('true');
+		const saved = await withHostRepository([app], library, async (repo, [head]) => {
+			const tree = git(repo, 'rev-parse', `${head}^{tree}`);
+			const commit = git(repo, 'commit-tree', tree, '-p', head, '-m', 'New draft on shallow base');
+			expect(await syncHostCheckout({ ...app, repo, commit, expectedParent: head })).toBe(true);
+			return commit;
+		});
+		expect(git(app.path, 'rev-parse', 'HEAD')).toBe(saved);
+		expect(git(app.path, 'rev-list', '--count', 'HEAD')).toBe('2');
 	});
 
 	it('rejects symlinked managed parents', async () => {
