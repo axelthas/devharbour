@@ -121,7 +121,8 @@ describe('DevHarbour release tags', () => {
 			'refs/tags/v10',
 			'refs/tags/v20^{}',
 			'refs/tags/v2.0',
-			'refs/tags/v02'
+			'refs/tags/v02',
+			'refs/tags/initial-scaffold'
 		]
 			.map(line)
 			.join('\n');

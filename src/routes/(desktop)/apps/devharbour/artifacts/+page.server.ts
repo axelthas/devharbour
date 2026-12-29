@@ -9,6 +9,7 @@ import {
 	appReview,
 	appServiceTargets,
 	appSummary,
+	isWebAppScaffold,
 	backupWebApp,
 	createWebApp,
 	deleteWebApp,
@@ -16,6 +17,8 @@ import {
 	deleteWebAppBranch,
 	saveWebAppBranch,
 	pauseWebAppEdit,
+	restoreWebAppCheckout,
+	webAppCheckoutMissing,
 	reviewWebAppDraft,
 	reviewAppConnections,
 	saveWebAppDraft,
@@ -188,7 +191,9 @@ export const load: PageServerLoad = async ({ url, setHeaders }) => {
 			app: {
 				...appSummary(app),
 				availableVersions,
+				initialScaffold: !release.tag && (await isWebAppScaffold(app)),
 				versionLookupFailed,
+				checkoutMissing: await webAppCheckoutMissing(app).catch(() => false),
 				publishedTag: release.marketplace === 'listed' ? release.tag : undefined,
 				release,
 				work:
@@ -690,6 +695,23 @@ export const actions: Actions = {
 			await editWebApp(id, branch, String(form.get('from') ?? '').trim() || undefined);
 		} catch (cause) {
 			return failure(cause, 'Could not open the branch.');
+		}
+		redirect(303, `${url.pathname}?${workingQuery(id, branch)}`);
+	},
+	restoreCheckout: async ({ request, url }) => {
+		let id: string;
+		let branch: string | undefined;
+		try {
+			const form = await request.formData();
+			id = field(form, 'id');
+			branch = branchName(form.get('branch'));
+			if (!branch) throw new Error('Choose a branch.');
+			await restoreWebAppCheckout(id, branch);
+		} catch (cause) {
+			return failure(
+				cause,
+				'Could not restore the checkout. Check the GitLab backup and permissions.'
+			);
 		}
 		redirect(303, `${url.pathname}?${workingQuery(id, branch)}`);
 	},

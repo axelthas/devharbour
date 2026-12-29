@@ -432,6 +432,13 @@
 		if (!link && (card.app?.installedRelease || card.page?.installedRelease)) return 'Installed';
 		if (ownedOrigin(card)) return 'Not connected';
 		if (!link && (card.app?.origin || card.page?.origin || card.app?.source)) return 'Installed';
+		if (link?.pushedBranches && card.app) {
+			const pending = card.app.branches.some(
+				({ name, saved, base }) =>
+					link.pushedBranches?.[name === 'main' ? 'devharbour/main' : name] !== (saved ?? base)
+			);
+			return pending ? 'Unpushed changes' : 'Synced';
+		}
 		const commit =
 			card.app?.draft?.saved ?? card.app?.draft?.base ?? card.app?.commit ?? card.page?.commit;
 		if (!link?.pushed) return 'Local only';
@@ -749,7 +756,22 @@
 							: ''}</span
 					>
 				{/if}
-				{#if app.draft?.active && app.draft.id && appEditable && app.draft.devcontainer}
+				{#if app.checkoutMissing}
+					<span class="text-xs opacity-70"
+						>Host checkout missing. Restore only recovers pushed commits.</span
+					>
+					{#if appEditable && branchName && app.sourceLink?.pushedBranches?.[branchName === 'main' ? 'devharbour/main' : branchName]}
+						<form
+							method="POST"
+							action={`?/restoreCheckout&${new URLSearchParams({ app: app.id, working: '1', branch: branchName })}`}
+							use:enhance={submit}
+						>
+							<input type="hidden" name="id" value={app.id} />
+							<input type="hidden" name="branch" value={branchName} />
+							<button class={btn} disabled={pending}>Restore checkout from GitLab</button>
+						</form>
+					{/if}
+				{:else if app.draft?.active && app.draft.id && appEditable && app.draft.devcontainer}
 					<ArtifactOpenWith
 						runner={app.draft.id}
 						runnerName={app.draft.name}
@@ -881,7 +903,10 @@
 					class={[stripTab, !draft && stripTabOn]}
 					aria-current={!draft ? 'page' : undefined}
 					href={`${library}?app=${app.id}`}
-					><Tag size={12} class="opacity-60" /><code>{app.commit.slice(0, 8)}</code></a
+					><Tag size={12} class="opacity-60" /><code
+						>{app.release.tag ??
+							(app.initialScaffold ? 'Initial scaffold' : app.commit.slice(0, 8))}</code
+					></a
 				>
 			{/if}
 			{#each app.branches as entry (entry.name)}

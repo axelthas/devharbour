@@ -1,3 +1,7 @@
+import { execFileSync } from 'node:child_process';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { forgetOriginAccess } from './ownership.js';
 import { beforeEach, expect, it, vi } from 'vitest';
 import {
@@ -70,6 +74,69 @@ it('pushes the exact saved head without tags or force and marks it synced only o
 	);
 	expect(forge.sourceProject).toHaveBeenCalledWith(link);
 	expect(save.mock.calls).toEqual([[link], [{ ...link, pushed: commit }]]);
+});
+
+it('keeps the scaffold on GitLab main and pushes original branch commits without moving main', async () => {
+	const dir = mkdtempSync(join(tmpdir(), 'artifact-branch-backup-'));
+	const local = join(dir, 'local');
+	const bare = join(dir, 'remote.git');
+	const git = (...args: string[]) => execFileSync('git', args, { encoding: 'utf8' }).trim();
+	const command = (...args: string[]) =>
+		git('-C', local, '-c', 'user.name=Test', '-c', 'user.email=test@example.org', ...args);
+	const pushed = (...args: string[]) => git(`--git-dir=${bare}`, ...args);
+	try {
+		git('init', '-q', '--initial-branch=main', local);
+		git('init', '-q', '--bare', '--initial-branch=main', bare);
+		command('commit', '-qm', 'Create DevHarbour web app', '--allow-empty');
+		const scaffold = command('rev-parse', 'HEAD');
+		command('switch', '-qc', 'working-copy');
+		command('commit', '-qm', 'Agent saved SMC', '-m', 'Original commit body', '--allow-empty');
+		const first = command('rev-parse', 'HEAD');
+		forge.ensureProject.mockResolvedValue({ ...project, empty: true });
+		forge.sourceProject.mockResolvedValue({ ...project, empty: false, defaultBranch: 'main' });
+		exec.mockImplementation(async (_program: string, args: string[]) => ({
+			stdout: git(...args.map((arg) => (arg === remote ? bare : arg)))
+		}));
+		const input = {
+			name: 'SMC',
+			commit: first,
+			repo: join(local, '.git'),
+			options: { slug: '', visibility: 'private' as const },
+			save: vi.fn()
+		};
+		const backedUp = await backupSource({
+			...input,
+			history: { scaffold, branches: { 'working-copy': first } }
+		});
+		expect(exec.mock.calls[0][1].at(-1)).toBe(`${scaffold}:refs/heads/main`);
+		expect(pushed('rev-parse', 'main')).toBe(scaffold);
+		expect(pushed('rev-parse', 'working-copy')).toBe(first);
+		expect(pushed('rev-parse', 'refs/tags/initial-scaffold')).toBe(scaffold);
+		// Simulate a project backed up before scaffold tagging was added.
+		pushed('update-ref', '-d', 'refs/tags/initial-scaffold');
+		expect(pushed('merge-base', 'main', 'working-copy')).toBe(scaffold);
+		expect(pushed('log', '-1', '--format=%B', 'working-copy')).toBe(
+			'Agent saved SMC\n\nOriginal commit body'
+		);
+		command('commit', '-qm', 'Next agent save', '--allow-empty');
+		const next = command('rev-parse', 'HEAD');
+		await backupSource({
+			...input,
+			commit: next,
+			link: backedUp,
+			history: { scaffold, branches: { 'working-copy': next, experiment: first } }
+		});
+		expect(pushed('rev-parse', 'main')).toBe(scaffold);
+		expect(pushed('rev-parse', 'working-copy')).toBe(next);
+		expect(pushed('rev-parse', 'experiment')).toBe(first);
+		expect(pushed('rev-parse', 'refs/tags/initial-scaffold')).toBe(scaffold);
+		expect(exec.mock.calls[2][1].slice(-2)).toEqual([
+			`${next}:refs/heads/working-copy`,
+			`${first}:refs/heads/experiment`
+		]);
+	} finally {
+		rmSync(dir, { recursive: true, force: true });
+	}
 });
 
 it('pushes the image commit to the version tag without changing the working branch', async () => {

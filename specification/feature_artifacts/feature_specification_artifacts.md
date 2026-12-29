@@ -132,9 +132,20 @@ DevHarbour has exactly two artifact kinds. Each kind has a fixed contract.
 
 ### Storage and versions
 
-- Each artifact is one Git repository under `/dashboard-ai/artifacts/<id>` in the existing
-  AI volume. The library is the source of truth. An Agent session links to artifacts; it
-  does not own them.
+- The Library stores artifact metadata and immutable release history under
+  `/dashboard-ai/artifacts/<id>` in the existing AI volume. Published runners still build and run
+  exact Library revisions. An Agent session links to artifacts; it does not own them.
+- For a managed web app branch, the host checkout is the working repository. The draft runner
+  mounts the checkout at `/app`; the agent cannot write `.git` directly. DevHarbour authorizes
+  draft saves and commits the reviewed tree to the host branch. VS Code reads the same commit
+  IDs and messages. A draft save does not copy its history into the Library or publish a release.
+  DevHarbour imports the reviewed commit when it pins a version or release review.
+- When an older checkout starts, DevHarbour first reconciles its saved Library commit with the
+  host branch. It does not replace staged files or rewrite a diverged branch. Volume-only drafts
+  keep the legacy save path until they migrate to a host checkout.
+- If the host checkout is missing, use **Restore checkout from GitLab** in the branch view. This
+  does not replace an existing directory. Recovery requires a GitLab branch that contains the
+  last recorded commit. It cannot recover uncommitted changes or commits not pushed to GitLab.
 - Working-copy edits do not create commits. Saving a version tags a committed revision. Publishing adds the matching Marketplace marker.
 - The Page compatibility bridge captures distinct HTML versions observed by the Agent while
   it refreshes the session artifact list. The library imports legacy and offline-session
@@ -297,7 +308,8 @@ DevHarbour has exactly two artifact kinds. Each kind has a fixed contract.
   There is no Published / Working copy switch. A version tab is read only.
 - A branch is a working copy of one version. **New branch** and **Branch from** take a version and
   a name of lowercase letters, digits and hyphens (40 characters maximum). An app without a
-  version starts its first branch from its current revision.
+  version starts its first branch from its current revision. For a new web app, that revision is
+  the scaffold on `main`. Its `working-copy` branch starts at the same commit. `main` is reserved.
 - Each branch has its own container, its own workspace volume and its own Brimi conversation.
   Several branches run at the same time. There is no limit.
 - Commit, Discard, Brimi and the release steps exist only in a branch view. Agent access is given
@@ -536,7 +548,12 @@ it does not poll for changes on GitLab.
    `artifact_save` for web apps, or `artifact_update` followed by an explicit operator commit for Pages. The tool still uses the
    existing file and draft-access checks. A commit does not create a version or list it.
 3. In **Library**, select **Back up**, review the project and visibility, then push. This
-   uploads the working history and sets the configured artifact topic (default
+   creates `main` at the original scaffold for a new web app’s empty GitLab project, then pushes
+   the saved working branches under their own names with their original commits and messages.
+   Native web apps show **Initial scaffold** before their first release. Their checkout and GitLab
+   backup tag the original commit as `initial-scaffold`. This tag is not a release.
+   Subsequent backups do not move `main`; **Save version** is the separate merge step. Backup
+   sets the configured artifact topic (default
    `devharbour-artifact`). It does not list the project. Backups never force-push.
 4. Open the artifact details. Select **Save version**. DevHarbour pushes the latest
    committed revision if necessary and tags it `v1` in the same project. Rescan Marketplace
