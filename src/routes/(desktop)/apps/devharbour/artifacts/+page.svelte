@@ -903,7 +903,10 @@
 					class={[stripTab, !draft && stripTabOn]}
 					aria-current={!draft ? 'page' : undefined}
 					href={`${library}?app=${app.id}`}
-					><Tag size={12} class="opacity-60" /><code>{app.commit.slice(0, 8)}</code></a
+					><Tag size={12} class="opacity-60" /><code
+						>{app.release.tag ??
+							(app.initialScaffold ? 'Initial scaffold' : app.commit.slice(0, 8))}</code
+					></a
 				>
 			{/if}
 			{#each app.branches as entry (entry.name)}

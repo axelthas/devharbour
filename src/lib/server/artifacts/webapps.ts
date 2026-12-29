@@ -1029,6 +1029,11 @@ async function webAppScaffold(app: WebApp) {
 		.trim();
 }
 
+/** Identify the native scaffold without treating it as a saved version. */
+export async function isWebAppScaffold(app: WebApp) {
+	return (await webAppScaffold(app).catch(() => undefined)) === app.commit;
+}
+
 /** Fast-forward a legacy checkout once, then leave the host branch in charge. */
 async function syncDraftCheckout(app: WebApp) {
 	const draft = app.draft;

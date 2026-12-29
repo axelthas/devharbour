@@ -9,6 +9,7 @@ import {
 	appReview,
 	appServiceTargets,
 	appSummary,
+	isWebAppScaffold,
 	backupWebApp,
 	createWebApp,
 	deleteWebApp,
@@ -190,6 +191,7 @@ export const load: PageServerLoad = async ({ url, setHeaders }) => {
 			app: {
 				...appSummary(app),
 				availableVersions,
+				initialScaffold: !release.tag && (await isWebAppScaffold(app)),
 				versionLookupFailed,
 				checkoutMissing: await webAppCheckoutMissing(app).catch(() => false),
 				publishedTag: release.marketplace === 'listed' ? release.tag : undefined,
