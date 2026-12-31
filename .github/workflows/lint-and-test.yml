@@ -38,6 +38,9 @@ jobs:
       - name: Build production outputs
         run: npm run build && npm run build:server
 
+      - name: Container upload tests
+        run: node --test scripts/tests/container-upload.test.mjs
+
       - name: Service gateway tests
         run: npm run test:gateway
 

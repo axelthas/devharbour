@@ -16,6 +16,8 @@
  * its page, and `navigate_browser` opens dashboard paths when the grant allows input.
  */
 import { randomUUID } from 'node:crypto';
+import { uploadScope } from './uploads.js';
+import { MAX_UPLOAD_BYTES, UploadError } from '../containerUpload.js';
 import {
 	BRAIN_GRANT_MINUTES,
 	type BrainGrantMinutes,
@@ -143,6 +145,22 @@ const DISPLAY_PROPERTIES = {
 const DISPLAY_ARGUMENTS = ['target_id', 'brighten', 'quality', 'delivery', 'crop'];
 
 const TOOL_DEFINITIONS: ToolDefinition[] = [
+	{
+		name: 'prepare_file_upload',
+		title: 'Prepare a container file upload',
+		description:
+			'Get a one-use HTTPS upload URL for one file in a live container grant. Manual and automatic grants work the same. PUT raw file bytes with application/octet-stream. The response returns the inbox path. No file is executed or unpacked.',
+		inputSchema: {
+			type: 'object',
+			additionalProperties: false,
+			properties: {
+				target_id: id,
+				filename: { type: 'string', minLength: 1, maxLength: 200 },
+				size_bytes: { type: 'integer', minimum: 0, maximum: MAX_UPLOAD_BYTES }
+			},
+			required: ['target_id', 'filename', 'size_bytes']
+		}
+	},
 	{
 		name: 'list_targets',
 		title: 'List granted containers',
@@ -853,6 +871,7 @@ export async function callTool(name: string, input: unknown): Promise<ToolResult
 	} catch (cause) {
 		const known =
 			cause instanceof ToolInputError ||
+			cause instanceof UploadError ||
 			cause instanceof BrainAccessError ||
 			cause instanceof ScreenshotError ||
 			cause instanceof DisplayInputError ||
@@ -1222,6 +1241,22 @@ async function runTool(
 	describe: (target: string | undefined, detail: string) => void,
 	links: AuditLinks
 ): Promise<ToolResult> {
+	if (name === 'prepare_file_upload') {
+		const args = argumentsOf(input, ['target_id', 'filename', 'size_bytes']);
+		const target = text(args, 'target_id', true, 64);
+		const grant = await liveGrant(target);
+		links.grantId = grant.id;
+		describe(grant.containerName, 'Prepare one inbox upload');
+		const scope = uploadScope.getStore();
+		if (!scope) throw new BrainAccessError('Configure an HTTPS MCP endpoint to upload files.', 409);
+		const ticket = scope.tickets.issue(grant, args.filename, args.size_bytes);
+		return success({
+			upload_url: scope.origin + ticket.path,
+			http_method: 'PUT',
+			content_type: 'application/octet-stream',
+			expires_at: ticket.expiresAt
+		});
+	}
 	if (name === 'capture_screenshot' || name === 'interact_display')
 		return displayTool(name === 'interact_display', input, describe, links);
 	if (['start_display_recording', 'get_display_recording', 'stop_display_recording'].includes(name))

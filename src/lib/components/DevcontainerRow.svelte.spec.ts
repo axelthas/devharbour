@@ -81,6 +81,44 @@ describe('Devcontainer row', () => {
 			await expect.element(page.getByRole('button', { name })).not.toBeInTheDocument();
 	});
 
+	it('uploads a dropped file into the running row without a Brain grant', async () => {
+		const send = vi.fn();
+		const open = vi.fn();
+		class UploadRequest {
+			upload = {};
+			status = 201;
+			response = { path: '/home/vscode/.devharbour/inbox/day/fixture.bin', name: 'fixture.bin' };
+			onload?: () => void;
+			open = open;
+			setRequestHeader() {}
+			send(file: File) {
+				send(file);
+				this.onload?.();
+			}
+		}
+		vi.stubGlobal('XMLHttpRequest', UploadRequest);
+		row(running);
+		await expect
+			.element(page.getByRole('button', { name: 'Upload files to fixture' }))
+			.toBeVisible();
+		const dropped = new DataTransfer();
+		const file = new File([new Uint8Array([0, 255])], 'fixture.bin');
+		dropped.items.add(file);
+		document
+			.querySelector(`[data-container-id="${running.id}"]`)
+			?.dispatchEvent(
+				new DragEvent('drop', { bubbles: true, cancelable: true, dataTransfer: dropped })
+			);
+		expect(open).toHaveBeenCalledWith('POST', `/api/containers/${running.id}/uploads`);
+		expect(send).toHaveBeenCalledWith(
+			expect.objectContaining({ name: file.name, size: file.size })
+		);
+		await page.getByText('Inbox · 1').click();
+		await expect
+			.element(page.getByText('/home/vscode/.devharbour/inbox/day/fixture.bin'))
+			.toBeVisible();
+	});
+
 	it('shows the remote user, the port mapping, and the commands in the details', async () => {
 		row(running);
 		await page.getByRole('button', { name: 'Details: fixture' }).click();
@@ -129,6 +167,9 @@ describe('Devcontainer row', () => {
 	it('offers Start and opens the host folder in VS Code when the container is stopped', async () => {
 		row({ ...running, state: 'exited' });
 		await expect.element(page.getByRole('button', { name: 'Start', exact: true })).toBeEnabled();
+		await expect
+			.element(page.getByRole('button', { name: 'Upload files to fixture' }))
+			.not.toBeInTheDocument();
 		await expect
 			.element(page.getByRole('link', { name: 'Open fixture in VS Code' }))
 			.toHaveAttribute('href', 'vscode://file/workspaces/task/fixture?windowId=_blank');

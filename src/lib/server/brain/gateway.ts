@@ -1,7 +1,7 @@
 /**
  * Dedicated HTTP listener for the Brain MCP endpoint. It is separate from the dashboard
  * listener, so publishing it (for example with Tailscale Funnel) never exposes the dashboard
- * UI or its cookies. Only opt-in, single-use display downloads omit bearer authentication.
+ * UI or its cookies. Only single-use transfer URLs omit bearer authentication.
  */
 import { createHash, timingSafeEqual } from 'node:crypto';
 import { createReadStream, readFileSync } from 'node:fs';
@@ -18,6 +18,9 @@ import type { IncomingMessage, Server, ServerResponse } from 'node:http';
 import { pruneExpiredGrants } from './access.js';
 import { handleMcpMessage, type JsonRpcResponse } from './mcp.js';
 import { brainState } from './state.js';
+import { UploadTickets, UPLOAD_ROUTE, uploadScope } from './uploads.js';
+import { UploadError } from '../containerUpload.js';
+import { BrainAccessError } from './access.js';
 import {
 	SCREENSHOT_FILE_ROUTE,
 	PUBLIC_SCREENSHOT_ROUTE,
@@ -156,12 +159,14 @@ export function createBrainServer(
 	let active = 0;
 	const files = new ScreenshotFiles();
 	const recordings = new DisplayRecordings();
+	const uploads = new UploadTickets();
 	const publicFiles =
 		settings.publicScreenshotLinks && !localOnly ? new ScreenshotFiles(false, true) : undefined;
 	// Expired grants also end while nobody calls the endpoint or opens the dashboard.
 	const sweep = setInterval(() => {
 		pruneExpiredGrants();
 		files.sweep();
+		uploads.sweep();
 		recordings.sweep();
 		publicFiles?.sweep();
 		screenshotViews.sweep();
@@ -173,6 +178,8 @@ export function createBrainServer(
 		const path = requestUrl.pathname;
 		const publicFile =
 			publicFiles && !requestUrl.search ? PUBLIC_SCREENSHOT_ROUTE.exec(path) : null;
+		const uploadOrigin = localOnly ? undefined : screenshotPublicOrigin(gateway.publicUrl);
+		const upload = uploadOrigin && !requestUrl.search ? UPLOAD_ROUTE.exec(path) : null;
 		const file = SCREENSHOT_FILE_ROUTE.exec(path);
 		const recordingOrigin =
 			settings.publicRecordingLinks && !localOnly
@@ -181,11 +188,12 @@ export function createBrainServer(
 		const publicRecording =
 			recordingOrigin && !requestUrl.search ? PUBLIC_RECORDING_ROUTE.exec(path) : null;
 		const recording = RECORDING_FILE_ROUTE.exec(path);
-		if (path !== MCP_PATH && !file && !publicFile && !recording && !publicRecording)
+		if (path !== MCP_PATH && !file && !publicFile && !recording && !publicRecording && !upload)
 			return send(response, 404, { error: 'Not found' });
 		if (
 			!publicFile &&
 			!publicRecording &&
+			!upload &&
 			!bearerMatches(request.headers.authorization, settings.token)
 		)
 			return send(
@@ -197,6 +205,39 @@ export function createBrainServer(
 		// Brain calls server to server. A browser origin indicates a cross-site request.
 		if (request.headers.origin)
 			return send(response, 403, { error: 'Browser requests are not accepted' });
+		if (upload) {
+			if (request.method !== 'PUT')
+				return send(response, 405, { error: 'Use PUT' }, { Allow: 'PUT', Connection: 'close' });
+			if (request.headers['content-type'] !== 'application/octet-stream')
+				return send(response, 415, { error: 'Expected a binary file' }, { Connection: 'close' });
+			if (active >= MAX_CONCURRENT_REQUESTS)
+				return send(
+					response,
+					503,
+					{ error: 'Too many concurrent requests' },
+					{ Connection: 'close' }
+				);
+			const cancel = new AbortController();
+			response.once('close', () => cancel.abort());
+			active++;
+			try {
+				const result = await uploads.redeem(upload[1], request, cancel.signal);
+				if (!response.destroyed) send(response, 201, result, { 'Cache-Control': 'no-store' });
+			} catch (cause) {
+				if (!response.destroyed) {
+					const known = cause instanceof UploadError || cause instanceof BrainAccessError;
+					send(
+						response,
+						known ? cause.status : 409,
+						{ error: known ? cause.message : 'Could not store the upload.' },
+						{ 'Cache-Control': 'no-store', Connection: 'close' }
+					);
+				}
+			} finally {
+				active--;
+			}
+			return;
+		}
 		if (recording || publicRecording) {
 			if (request.method !== 'GET')
 				return send(response, 405, { error: 'Use GET' }, { Allow: 'GET' });
@@ -298,9 +339,13 @@ export function createBrainServer(
 							: handle(message)
 					)
 				);
+			const dispatchUpload = () =>
+				uploadOrigin
+					? uploadScope.run({ tickets: uploads, origin: uploadOrigin }, dispatch)
+					: dispatch();
 			const reply = await (recordingOrigin
-				? publicRecordingOrigin.run(recordingOrigin, dispatch)
-				: dispatch());
+				? publicRecordingOrigin.run(recordingOrigin, dispatchUpload)
+				: dispatchUpload());
 			if (!reply) return send(response, 202);
 			send(response, 200, reply);
 		} finally {
@@ -318,6 +363,7 @@ export function createBrainServer(
 	server.on('close', () => {
 		clearInterval(sweep);
 		files.clear();
+		uploads.clear();
 		recordings.clear();
 		publicFiles?.clear();
 		if (registerGateway && brainState.gateway === gateway) brainState.gateway = undefined;

@@ -28,6 +28,7 @@ const BRAIN_MODULES = [
 	'tools',
 	'mcp',
 	'gateway',
+	'uploads',
 	'local',
 	'startup'
 ];
@@ -44,6 +45,9 @@ export async function loadBrain() {
 	process.env.BRAIN_AUTO_ACCESS_FILE ??= '';
 	const root = await mkdtemp(join(tmpdir(), 'ddash-brain-'));
 	await mkdir(join(root, 'server/brain'), { recursive: true });
+	await mkdir(join(root, 'server/editor'));
+	await copyStripped('src/lib/server/editor/exec.ts', join(root, 'server/editor/exec.js'));
+	await copyStripped('src/lib/server/containerUpload.ts', join(root, 'server/containerUpload.js'));
 	await writeFile(join(root, 'server/docker.js'), 'export default {};\n');
 	await copyStripped('src/lib/brainTypes.ts', join(root, 'brainTypes.js'));
 	await copyStripped('src/lib/server/tailscaleServe.ts', join(root, 'server/tailscaleServe.js'));

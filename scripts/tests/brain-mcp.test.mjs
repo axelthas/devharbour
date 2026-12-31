@@ -31,6 +31,7 @@ test('the tool set is fixed and offers no Docker, host or authorization tools', 
 		reply.result.tools.map((tool) => tool.name),
 		[
 			'set_session',
+			'prepare_file_upload',
 			'list_targets',
 			'capture_screenshot',
 			'interact_display',
