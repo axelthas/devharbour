@@ -1,4 +1,5 @@
 /** List and call approved upstream MCP tools without changing the inbound MCP transport. */
+import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
 import { handleMcpMessage } from './mcp.js';
 import { BRAIN_TOOLS, callTool, type ToolDefinition, type ToolResult } from './tools.js';
 
@@ -11,12 +12,12 @@ export interface McpProvider {
 	audiences: readonly McpAudience[];
 	allowed: readonly string[];
 	tools: readonly ToolDefinition[];
-	call(name: string, input: unknown): Promise<ToolResult>;
+	call(name: string, input: unknown): Promise<ToolResult | CallToolResult>;
 }
 
 interface Route {
 	definition: ToolDefinition;
-	call(input: unknown): Promise<ToolResult>;
+	call(input: unknown): Promise<ToolResult | CallToolResult>;
 }
 
 type Catalog = Record<McpAudience, Map<string, Route>>;
