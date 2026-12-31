@@ -88,6 +88,11 @@ export const SECTIONS = [
 		description: 'The AI web interface and the access of AI agents to your containers.'
 	},
 	{
+		id: 'mcp-gateway',
+		title: 'MCP gateway',
+		description: 'Test upstream MCP servers that DevHarbour connects to on behalf of agents.'
+	},
+	{
 		id: 'version',
 		title: 'Version',
 		description: 'Which DevHarbour runs: a published image or a build from source.'

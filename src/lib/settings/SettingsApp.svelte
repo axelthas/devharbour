@@ -6,6 +6,7 @@
 	import { page } from '$app/state';
 	import { ArrowLeft, Settings, Sun, Moon, RefreshCw } from 'lucide-svelte';
 	import puffin from '$lib/assets/favicon.svg';
+	import McpGatewaySettings from '$lib/settings/McpGatewaySettings.svelte';
 	import SettingsBanner from '$lib/settings/SettingsBanner.svelte';
 	import ApplyControl from '$lib/settings/ApplyControl.svelte';
 	import SettingField from '$lib/settings/SettingField.svelte';
@@ -390,7 +391,7 @@
 					>{/if}
 			</div>
 			<p class="lede">{selected.description}</p>
-			{#if section !== 'file'}<dl class="legend">
+			{#if section !== 'file' && section !== 'mcp-gateway'}<dl class="legend">
 					{#each Object.entries(APPLY_POLICIES) as [policy, item] (policy)}<div>
 							<dt><ApplyPill {policy} /></dt>
 							<dd>{item.effect}</dd>
@@ -414,7 +415,9 @@
 					</p>
 				</div>
 			{:else if snapshot && draft}
-				{#if section === 'env'}
+				{#if section === 'mcp-gateway'}
+					<McpGatewaySettings />
+				{:else if section === 'env'}
 					<fieldset disabled={busy || environmentDirty}>
 						<legend class="sr-only">Environment file paths</legend>
 						<div class="panel">
