@@ -459,3 +459,90 @@ test('public recording routes only on an opted-in external HTTPS endpoint', asyn
 	assert.equal((await fetch(base + route)).status, 404);
 	assert.equal((await fetch(`${base}/mcp/recording-files/r_${token}`)).status, 401);
 });
+
+/** An in-memory upstream with one approved candidate and one unapproved tool. */
+function fakeProvider(prefix, call) {
+	return {
+		prefix,
+		enabled: true,
+		audiences: ['local'],
+		allowed: ['getStatus'],
+		tools: ['getStatus', 'triggerBuild'].map((name) => ({
+			name,
+			title: name,
+			description: 'Fixture tool',
+			inputSchema: { type: 'object' }
+		})),
+		call
+	};
+}
+
+test('the same /mcp listener lists and routes approved upstream tools; policy also guards calls', async (t) => {
+	const calls = [];
+	const registry = brain.upstreams.createMcpUpstreams();
+	const provider = fakeProvider('jenkins', async (name, input) => {
+		calls.push({ name, input });
+		return { content: [{ type: 'text', text: 'idle' }] };
+	});
+	registry.replace([provider]);
+	const local = await listen(t, registry.handler('local'), {}, true);
+	const remote = await listen(t, registry.handler('remote'));
+	/** Send one MCP request to an authenticated fixture listener. */
+	async function rpc(base, method, params) {
+		const reply = await post(base, { jsonrpc: '2.0', id: 1, method, params });
+		assert.equal(reply.status, 200);
+		return reply.json();
+	}
+	const listed = (await rpc(local, 'tools/list')).result.tools.map((tool) => tool.name);
+	assert.ok(listed.includes('list_targets'));
+	assert.ok(listed.includes('jenkins__getStatus'));
+	assert.ok(!listed.includes('jenkins__triggerBuild'));
+	const params = { name: 'jenkins__getStatus', arguments: { job: 'example' } };
+	assert.equal((await rpc(local, 'tools/call', params)).result.content[0].text, 'idle');
+	assert.equal((await rpc(remote, 'tools/call', params)).error.code, -32602);
+	assert.equal(
+		(await rpc(local, 'tools/call', { name: 'jenkins__triggerBuild' })).error.code,
+		-32602
+	);
+	assert.deepEqual(calls, [{ name: 'getStatus', input: { job: 'example' } }]);
+	assert.throws(() => registry.replace([provider, provider]), /duplicate/);
+	assert.equal((await rpc(local, 'tools/call', params)).result.content[0].text, 'idle');
+	registry.replace([{ ...provider, allowed: [] }]);
+	assert.equal((await rpc(local, 'tools/call', params)).error.code, -32602);
+	assert.equal(calls.length, 2);
+});
+
+test('an upstream failure is redacted and does not affect built-ins or another upstream', async (t) => {
+	const registry = brain.upstreams.createMcpUpstreams();
+	registry.replace([
+		fakeProvider('offline', async () => {
+			throw new Error('private connection diagnostic');
+		}),
+		fakeProvider('healthy', async () => ({ content: [{ type: 'text', text: 'healthy' }] }))
+	]);
+	const base = await listen(
+		t,
+		registry.handler('local', async () => ({
+			content: [{ type: 'text', text: 'built-in' }]
+		})),
+		{},
+		true
+	);
+	/** Call one tool through the fixture's MCP listener. */
+	async function call(name) {
+		const reply = await post(base, {
+			jsonrpc: '2.0',
+			id: 1,
+			method: 'tools/call',
+			params: { name }
+		});
+		assert.equal(reply.status, 200);
+		return (await reply.json()).result;
+	}
+	assert.deepEqual(await call('offline__getStatus'), {
+		isError: true,
+		content: [{ type: 'text', text: 'Upstream MCP server unavailable.' }]
+	});
+	assert.equal((await call('healthy__getStatus')).content[0].text, 'healthy');
+	assert.equal((await call('list_targets')).content[0].text, 'built-in');
+});
