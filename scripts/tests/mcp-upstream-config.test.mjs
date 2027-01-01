@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { createServer } from 'node:http';
-import { mkdtemp, rm, symlink, writeFile } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
@@ -23,7 +23,9 @@ async function files(t) {
 /** Serve one status tool without accessing a real upstream. */
 async function fixture(t) {
 	const toolCalls = [];
+	let available = true;
 	const server = createServer(async (request, response) => {
+		if (!available) return response.writeHead(503).end();
 		if (request.method !== 'POST') return response.writeHead(405).end();
 		let body = '';
 		for await (const chunk of request) body += chunk;
@@ -51,7 +53,13 @@ async function fixture(t) {
 		server.closeAllConnections();
 		return new Promise((resolve) => server.close(resolve));
 	});
-	return { url: `http://127.0.0.1:${server.address().port}/mcp`, toolCalls };
+	return {
+		url: `http://127.0.0.1:${server.address().port}/mcp`,
+		toolCalls,
+		offline: () => {
+			available = false;
+		}
+	};
 }
 
 test('host configuration defaults to no exposure; a probe discovers but never calls tools', async (t) => {
@@ -118,7 +126,7 @@ async function freePort() {
 	return port;
 }
 
-test('built Settings requires a human session and an existing connection ID', async (t) => {
+test('built Settings applies and persists approved policies on the running MCP listener', async (t) => {
 	const { config, manifest } = await files(t);
 	const upstream = await fixture(t);
 	const home = join(config, '..');
@@ -145,13 +153,18 @@ test('built Settings requires a human session and an existing connection ID', as
 	});
 	const port = await freePort();
 	const origin = `http://127.0.0.1:${port}`;
-	const server = spawn(process.execPath, ['build/index.js'], {
+	const mcpPort = await freePort();
+	const token = 'gateway-fixture-token-not-for-production';
+	const server = spawn(process.execPath, ['build/server.js'], {
 		env: {
 			PATH: process.env.PATH,
 			HOME: home,
 			HOST: '127.0.0.1',
 			PORT: String(port),
-			ORIGIN: origin,
+			LOCAL_SERVICE_DOCK: '1',
+			BRAIN_MCP_PORT: String(mcpPort),
+			BRAIN_MCP_TOKEN: token,
+			WORKSPACE_ROOT: home,
 			DEVHARBOUR_CONFIG: config,
 			DASHBOARD_PASSWORD: password,
 			DOCKER_HOST: `unix://${join(home, 'unused.sock')}`
@@ -189,7 +202,9 @@ test('built Settings requires a human session and an existing connection ID', as
 	assert.ok(cookie, 'fixture sign-in did not issue a session');
 	const Cookie = cookie.split(';', 1)[0];
 	const list = await fetch(api, { headers: { Cookie } });
-	assert.deepEqual(await list.json(), [
+	const initial = await list.json();
+	assert.equal(initial.editable, true);
+	assert.deepEqual(initial.connections, [
 		{ id: 'fixture', enabled: false, audiences: [], allowed: [] }
 	]);
 	/** Post one probe to the fixture dashboard. */
@@ -206,4 +221,56 @@ test('built Settings requires a human session and an existing connection ID', as
 	assert.equal(probed.status, 200);
 	assert.deepEqual(await probed.json(), { tools: ['getStatus'] });
 	assert.deepEqual(upstream.toolCalls, []);
+	/** Apply an edit through the authenticated browser route, not through MCP. */
+	const patch = (value, site = origin) =>
+		fetch(api, {
+			method: 'PATCH',
+			headers: { Cookie, Origin: site, 'Content-Type': 'application/json' },
+			body: JSON.stringify(value)
+		});
+	/** Read or call a tool on the original running MCP listener. */
+	const rpc = async (method, params) => {
+		const result = await fetch(`http://127.0.0.1:${mcpPort}/mcp`, {
+			method: 'POST',
+			headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+			body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params })
+		});
+		assert.equal(result.status, 200);
+		return result.json();
+	};
+	const named = async () =>
+		(await rpc('tools/list')).result.tools.some(({ name }) => name === 'fixture__getStatus');
+	const edit = {
+		...initial.connections[0],
+		revision: initial.revision,
+		enabled: true,
+		audiences: ['remote'],
+		allowed: ['getStatus'],
+		confirmRemote: false
+	};
+	assert.equal(await named(), false);
+	assert.equal((await patch(edit, 'https://untrusted.invalid')).status, 403);
+	assert.equal((await patch({ ...edit, url: 'http://example.invalid' })).status, 400);
+	assert.equal((await patch(edit)).status, 422);
+	assert.equal((await patch({ ...edit, confirmRemote: true, allowed: ['unknown'] })).status, 422);
+	assert.equal(await named(), false);
+	const saved = await patch({ ...edit, confirmRemote: true });
+	assert.equal(saved.status, 200);
+	const current = await saved.json();
+	assert.equal(await named(), true);
+	assert.equal(
+		(await rpc('tools/call', { name: 'fixture__getStatus', arguments: {} })).result.content[0].text,
+		'ready'
+	);
+	assert.deepEqual(upstream.toolCalls, ['getStatus']);
+	const [persisted] = JSON.parse(await readFile(manifest, 'utf8'));
+	assert.equal(persisted.url, upstream.url);
+	assert.deepEqual(persisted.allowed, ['getStatus']);
+	assert.equal((await stat(manifest)).mode & 0o777, 0o600);
+	assert.equal((await patch({ ...edit, confirmRemote: true })).status, 409);
+	upstream.offline();
+	const revoked = await patch({ ...edit, revision: current.revision, audiences: [] });
+	assert.equal(revoked.status, 200);
+	assert.equal(await named(), false);
+	assert.ok((await rpc('tools/call', { name: 'fixture__getStatus' })).error);
 });

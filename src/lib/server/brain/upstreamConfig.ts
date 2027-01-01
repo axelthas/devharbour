@@ -1,8 +1,14 @@
 /** Load managed MCP connections from a fixed private file beside the host config. */
+import { createHash, randomUUID } from 'node:crypto';
 import { constants } from 'node:fs';
-import { open } from 'node:fs/promises';
+import { open, rename, unlink } from 'node:fs/promises';
 import { dirname, isAbsolute, join } from 'node:path';
-import type { GatewayConnection, GatewayProbe } from '../../settings/mcpGateway.js';
+import {
+	addedRemoteTools,
+	type GatewayConnection,
+	type GatewayProbe,
+	type GatewaySettingsView
+} from '../../settings/mcpGateway.js';
 import { discoverHttpTools, prepareHttpProvider, type UpstreamEndpoint } from './upstreamHttp.js';
 import type { McpProvider } from './upstreams.js';
 
@@ -102,19 +108,39 @@ function parseConnections(value: unknown): Connection[] {
 	});
 }
 
-/** A missing manifest is the default off state. Other invalid state must fail closed. */
-async function connections(config = process.env.DEVHARBOUR_CONFIG): Promise<Connection[]> {
-	if (!config || !isAbsolute(config)) return [];
+/** Read a versioned snapshot without exposing addresses or credentials. */
+async function readManifest(config = process.env.DEVHARBOUR_CONFIG) {
+	const path = config && isAbsolute(config) ? join(dirname(config), 'mcp-upstreams.json') : null;
 	try {
-		return parseConnections(
-			JSON.parse(await privateFile(join(dirname(config), 'mcp-upstreams.json'), MAX_CONFIG_BYTES))
-		);
+		const raw = path ? await privateFile(path, MAX_CONFIG_BYTES) : '[]';
+		return {
+			rows: parseConnections(JSON.parse(raw)),
+			revision: createHash('sha256').update(raw).digest('hex'),
+			path
+		};
 	} catch (error) {
-		if (error && typeof error === 'object' && 'code' in error && error.code === 'ENOENT') return [];
+		if (error && typeof error === 'object' && 'code' in error && error.code === 'ENOENT')
+			return { rows: [], revision: '', path: null };
 		throw Object.assign(new Error('MCP gateway configuration is invalid or unreadable.'), {
 			cause: error
 		});
 	}
+}
+
+/** Return the validated connections for read-only operations. */
+async function connections(config?: string) {
+	return (await readManifest(config)).rows;
+}
+
+/** Exclude host addresses and authentication details from browser responses. */
+function redact({ id, enabled, audiences, allowed }: Connection): GatewayConnection {
+	return { id, enabled, audiences, allowed };
+}
+
+/** Report the current policy and the version that an editor must apply against. */
+export async function gatewaySettingsView(): Promise<GatewaySettingsView> {
+	const { rows, revision, path } = await readManifest();
+	return { connections: rows.map(redact), revision, editable: !!path && !!runtime.apply };
 }
 
 /** Only a fixed name derived from a validated ID can identify a credential file. */
@@ -134,12 +160,7 @@ async function endpoint(row: Connection, config?: string): Promise<UpstreamEndpo
 
 /** Return only the Settings data intended for display. */
 export async function listGatewayConnections(config?: string): Promise<GatewayConnection[]> {
-	return (await connections(config)).map(({ id, enabled, audiences, allowed }) => ({
-		id,
-		enabled,
-		audiences,
-		allowed
-	}));
+	return (await connections(config)).map(redact);
 }
 
 /** Discover a configured connection by ID. Testing neither invokes nor publishes tools. */
@@ -161,26 +182,199 @@ export async function probeGatewayConnection(
 	};
 }
 
+type ManagedProvider = McpProvider & { target: string };
+type Stage = (providers: readonly McpProvider[]) => () => void;
+
+/** Identify the host-owned endpoint behind a cached catalog entry. */
+function targetKey(row: Connection): string {
+	return JSON.stringify([row.url, row.auth, row.username]);
+}
+
+/** Discover a provider and reject ambiguous tool names before activation. */
+async function prepare(row: Connection, config: string | undefined): Promise<ManagedProvider> {
+	const provider = await prepareHttpProvider(await endpoint(row, config), {
+		prefix: row.id,
+		enabled: true,
+		audiences: row.audiences,
+		allowed: row.allowed
+	});
+	const selected = provider.tools.filter((tool) => row.allowed.includes(tool.name));
+	if (new Set(selected.map((tool) => tool.name)).size !== selected.length)
+		throw new Error('Duplicate upstream MCP tool.');
+	return { ...provider, target: targetKey(row) };
+}
+
+/** Determine whether the policy has any tools to publish. */
+function active(row: Connection): boolean {
+	return row.enabled && row.audiences.length > 0 && row.allowed.length > 0;
+}
+
 /** Unavailable providers do not block startup or change another provider's exposure. */
 export async function loadGatewayProviders(
 	config = process.env.DEVHARBOUR_CONFIG
-): Promise<McpProvider[]> {
-	const active = (await connections(config)).filter(
-		(row) => row.enabled && row.audiences.length && row.allowed.length
-	);
+): Promise<ManagedProvider[]> {
 	const outcomes = await Promise.allSettled(
-		active.map(async (row) => {
-			const provider = await prepareHttpProvider(await endpoint(row, config), {
-				prefix: row.id,
-				enabled: true,
-				audiences: row.audiences,
-				allowed: row.allowed
-			});
-			const selected = provider.tools.filter((tool) => row.allowed.includes(tool.name));
-			if (new Set(selected.map((tool) => tool.name)).size !== selected.length)
-				throw new Error('Duplicate upstream MCP tool.');
-			return provider;
-		})
+		(await connections(config)).filter(active).map((row) => prepare(row, config))
 	);
 	return outcomes.flatMap((outcome) => (outcome.status === 'fulfilled' ? [outcome.value] : []));
+}
+
+const editError = Symbol.for('devharbour.gatewayEditError');
+
+/** Recognize operator-facing errors across the two production bundles. */
+export function isGatewayEditError(error: unknown): error is GatewayEditError {
+	return error instanceof Error && editError in error;
+}
+
+class GatewayEditError extends Error {
+	readonly [editError] = true;
+	constructor(
+		message: string,
+		readonly status = 400
+	) {
+		super(message);
+	}
+}
+
+type Edit = Record<string, unknown>;
+type Apply = (body: Edit) => Promise<GatewaySettingsView>;
+// The custom MCP listeners and SvelteKit route are built separately, but live in one process.
+const shared = globalThis as typeof globalThis & { __devharbourGatewayEditor?: { apply?: Apply } };
+const runtime = (shared.__devharbourGatewayEditor ??= {});
+
+/** Replace the manifest atomically; a failed write leaves the old file in place. */
+async function persist(
+	path: string,
+	rows: Connection[],
+	revision: string,
+	config: string | undefined
+) {
+	const raw = JSON.stringify(rows, null, 2) + '\n';
+	if (Buffer.byteLength(raw) > MAX_CONFIG_BYTES)
+		throw new GatewayEditError('Gateway configuration is too large.');
+	const temp = join(dirname(path), `.mcp-upstreams-${randomUUID()}.tmp`);
+	const file = await open(temp, 'wx', 0o600);
+	let moved = false;
+	try {
+		try {
+			await file.writeFile(raw);
+			await file.sync();
+		} finally {
+			await file.close();
+		}
+		if ((await readManifest(config)).revision !== revision)
+			throw new GatewayEditError('Host configuration changed. Reload before applying.', 409);
+		await rename(temp, path);
+		moved = true;
+	} finally {
+		if (!moved) await unlink(temp).catch(() => {});
+	}
+	return createHash('sha256').update(raw).digest('hex');
+}
+
+/** The browser can edit policy on a known ID, never an endpoint or credential. */
+function editedConnection(body: Edit, row: Connection): Connection {
+	const allowed = ['revision', 'id', 'enabled', 'audiences', 'allowed', 'confirmRemote'];
+	if (
+		Object.keys(body).some((key) => !allowed.includes(key)) ||
+		typeof body.enabled !== 'boolean' ||
+		!Array.isArray(body.audiences) ||
+		!Array.isArray(body.allowed) ||
+		typeof body.confirmRemote !== 'boolean'
+	)
+		throw new GatewayEditError('Invalid gateway policy.');
+	try {
+		return parseConnections([
+			{ ...row, enabled: body.enabled, audiences: body.audiences, allowed: body.allowed }
+		])[0];
+	} catch {
+		throw new GatewayEditError('Invalid gateway policy.');
+	}
+}
+
+/** Install one live editor on the process that owns both MCP listeners. */
+export function startGatewayEditor(stage: Stage, config = process.env.DEVHARBOUR_CONFIG) {
+	let providers: ManagedProvider[] = [];
+	let busy = false;
+	const ready = loadGatewayProviders(config)
+		.then((loaded) => {
+			stage(loaded)();
+			providers = loaded;
+		})
+		.catch(() =>
+			console.warn(
+				'[mcp] Upstream configuration could not be loaded; built-in tools remain available.'
+			)
+		);
+	runtime.apply = async (body) => {
+		if (busy) throw new GatewayEditError('Another gateway change is in progress.', 409);
+		busy = true;
+		try {
+			await ready;
+			const { rows, revision, path } = await readManifest(config);
+			if (!path || body.revision !== revision)
+				throw new GatewayEditError('Configuration changed. Reload before applying.', 409);
+			const row = rows.find((item) => item.id === body.id);
+			if (!row) throw new GatewayEditError('Connection not configured.', 404);
+			const change = editedConnection(body, row);
+			const current = providers.find((item) => item.prefix === row.id);
+			const sameTarget = current?.target === targetKey(row);
+			const removesOnly =
+				active(row) &&
+				change.audiences.every((value) => row.audiences.includes(value)) &&
+				change.allowed.every((value) => row.allowed.includes(value)) &&
+				(change.audiences.length < row.audiences.length ||
+					change.allowed.length < row.allowed.length);
+			const willPublish = active(change) && (sameTarget || !removesOnly);
+			const before = sameTarget
+				? {
+						...row,
+						enabled: current.enabled,
+						audiences: [...current.audiences],
+						allowed: [...current.allowed]
+					}
+				: { ...row, enabled: false };
+			if (
+				willPublish &&
+				(addedRemoteTools(row, change).length || addedRemoteTools(before, change).length) &&
+				!body.confirmRemote
+			)
+				throw new GatewayEditError('Review and confirm the remote tool exposure.', 422);
+			const next = providers.filter((item) => item.prefix !== row.id);
+
+			// A missing or stale catalog entry stays hidden when only approvals are removed.
+			if (willPublish) {
+				const reduction =
+					sameTarget &&
+					change.audiences.every((value) => current.audiences.includes(value)) &&
+					change.allowed.every((value) => current.allowed.includes(value));
+				if (reduction)
+					next.push({ ...current, audiences: change.audiences, allowed: change.allowed });
+				else {
+					try {
+						const provider = await prepare(change, config);
+						if (!change.allowed.every((name) => provider.tools.some((tool) => tool.name === name)))
+							throw new Error('Undiscovered tool.');
+						next.push(provider);
+					} catch {
+						throw new GatewayEditError('Check the connection and select tools it advertises.', 422);
+					}
+				}
+			}
+			const publish = stage(next);
+			const updated = rows.map((item) => (item.id === row.id ? change : item));
+			const savedRevision = await persist(path, updated, revision, config);
+			publish();
+			providers = next;
+			return { connections: updated.map(redact), revision: savedRevision, editable: true };
+		} finally {
+			busy = false;
+		}
+	};
+}
+
+/** Delegate the edit to the live listener owner rather than updating a bundled copy. */
+export function applyGatewayPolicy(body: Edit): Promise<GatewaySettingsView> {
+	if (!runtime.apply) throw new GatewayEditError('Live gateway editing is unavailable.', 503);
+	return runtime.apply(body);
 }

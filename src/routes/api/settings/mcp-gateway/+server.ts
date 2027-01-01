@@ -1,6 +1,11 @@
 /** Human Settings operations for host-defined MCP providers, never a general LAN proxy. */
 import { json } from '@sveltejs/kit';
-import { listGatewayConnections, probeGatewayConnection } from '$lib/server/brain/upstreamConfig';
+import {
+	applyGatewayPolicy,
+	gatewaySettingsView,
+	isGatewayEditError,
+	probeGatewayConnection
+} from '$lib/server/brain/upstreamConfig';
 import { settingsBody, SettingsError } from '$lib/server/settings';
 import type { RequestHandler } from './$types';
 
@@ -10,7 +15,7 @@ let probes = 0;
 /** Report host connection policy without connecting to an upstream. */
 export const GET: RequestHandler = async () => {
 	try {
-		return json(await listGatewayConnections(), { headers });
+		return json(await gatewaySettingsView(), { headers });
 	} catch {
 		return json(
 			{ message: 'MCP gateway configuration could not be read.' },
@@ -39,6 +44,20 @@ export const POST: RequestHandler = async ({ request }) => {
 		return json(
 			{ message: error instanceof SettingsError ? error.message : 'Connection test failed.' },
 			{ status: error instanceof SettingsError ? error.status : 502, headers }
+		);
+	}
+};
+
+/** Persist and apply only the policy for one configured connection. */
+export const PATCH: RequestHandler = async ({ request }) => {
+	try {
+		const body = await settingsBody(request);
+		return json(await applyGatewayPolicy(body), { headers });
+	} catch (error) {
+		const known = error instanceof SettingsError || isGatewayEditError(error);
+		return json(
+			{ message: known ? error.message : 'Gateway policy could not be saved.' },
+			{ status: known ? error.status : 500, headers }
 		);
 	}
 };

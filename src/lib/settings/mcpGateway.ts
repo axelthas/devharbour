@@ -9,3 +9,17 @@ export interface GatewayConnection {
 export interface GatewayProbe {
 	tools: string[];
 }
+
+export interface GatewaySettingsView {
+	connections: GatewayConnection[];
+	revision: string;
+	editable: boolean;
+}
+
+/** Compare effective exposure, not just the remote checkbox. */
+export function addedRemoteTools(before: GatewayConnection, after: GatewayConnection): string[] {
+	const old = before.enabled && before.audiences.includes('remote') ? before.allowed : [];
+	return after.enabled && after.audiences.includes('remote')
+		? after.allowed.filter((tool) => !old.includes(tool))
+		: [];
+}

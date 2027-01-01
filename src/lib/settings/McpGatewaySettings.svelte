@@ -1,8 +1,23 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
 	import { resolve } from '$app/paths';
-	import type { GatewayConnection, GatewayProbe } from './mcpGateway';
+	import {
+		addedRemoteTools,
+		type GatewaySettingsView,
+		type GatewayConnection,
+		type GatewayProbe
+	} from './mcpGateway';
 	let rows = $state<GatewayConnection[]>([]);
+	let revision = $state('');
+	let editable = $state(false);
+	let draft = $state<GatewayConnection | null>(null);
+	let saving = $state(false);
+	let notice = $state('');
+	let saveError = $state('');
+	let reviewing = $state(false);
+	let remoteAdditions = $derived(
+		draft ? addedRemoteTools(rows.find((row) => row.id === draft?.id) ?? draft, draft) : []
+	);
 	let loading = $state(true);
 	let failure = $state(false);
 	let checking = $state('');
@@ -18,7 +33,7 @@
 		try {
 			const response = await fetch(resolve('/api/settings/mcp-gateway'));
 			if (!response.ok) throw new Error();
-			rows = await response.json();
+			receive(await response.json());
 		} catch {
 			failure = true;
 		} finally {
@@ -43,6 +58,54 @@
 			checking = '';
 		}
 	}
+	/** Update the display and concurrency version from one server response. */
+	function receive(view: GatewaySettingsView) {
+		rows = view.connections;
+		revision = view.revision;
+		editable = view.editable;
+	}
+	/** Start a policy draft without changing the deployed settings. */
+	function edit(row: GatewayConnection) {
+		draft = { ...row, allowed: [...row.allowed], audiences: [...row.audiences] };
+		notice = '';
+		saveError = '';
+		reviewing = false;
+	}
+	/** Apply only the current draft, with an explicit review for remote additions. */
+	async function apply(confirmRemote = false) {
+		if (!draft || saving) return;
+		if (!confirmRemote && remoteAdditions.length) {
+			reviewing = true;
+			return;
+		}
+		saving = true;
+		saveError = '';
+		try {
+			const response = await fetch(resolve('/api/settings/mcp-gateway'), {
+				method: 'PATCH',
+				headers: { 'Content-Type': 'application/json' },
+				body: JSON.stringify({ ...draft, revision, confirmRemote })
+			});
+			const body = await response.json();
+			if (!response.ok) {
+				saveError = body.message || 'Gateway policy could not be saved.';
+				if (
+					response.status === 422 &&
+					body.message === 'Review and confirm the remote tool exposure.'
+				)
+					reviewing = true;
+				return;
+			}
+			receive(body);
+			draft = null;
+			reviewing = false;
+			notice = 'Gateway policy saved and applied. Clients may need to refresh their tool list.';
+		} catch {
+			saveError = 'Gateway policy could not be saved.';
+		} finally {
+			saving = false;
+		}
+	}
 </script>
 
 <div class="gateway">
@@ -50,13 +113,14 @@
 		<strong>Upstream connections</strong><button
 			type="button"
 			onclick={reload}
-			disabled={loading || !!checking}>Reload list</button
+			disabled={loading || !!checking || !!draft}>Reload list</button
 		>
 	</div>
 	<p>
-		DevHarbour serves approved tools on its existing <code>/mcp</code> endpoint. Connections and
-		allowlists are managed on the host in <code>mcp-upstreams.json</code>.
+		DevHarbour serves approved tools on its existing <code>/mcp</code> endpoint. Addresses and credentials
+		stay on the host. Edit tool access here and apply it without restarting.
 	</p>
+	{#if notice}<p role="status">{notice}</p>{/if}
 	{#if loading}<p role="status">Loading connections…</p>
 	{:else if failure}<p role="alert">Could not read the gateway configuration.</p>
 	{:else if rows.length === 0}<p>No upstream connections configured.</p>
@@ -65,18 +129,93 @@
 			{@const result = Object.hasOwn(results, row.id) ? results[row.id] : undefined}
 			<section>
 				<div class="heading">
-					<strong><code>{row.id}</code></strong><button
-						type="button"
-						onclick={() => probe(row.id)}
-						disabled={!!checking}>{checking === row.id ? 'Testing…' : 'Test connection'}</button
-					>
+					<strong><code>{row.id}</code></strong>
+					<div class="actions">
+						<button
+							type="button"
+							onclick={() => probe(row.id)}
+							disabled={!!checking || saving || reviewing}
+							>{checking === row.id ? 'Testing…' : 'Test connection'}</button
+						>
+						{#if editable}<button type="button" onclick={() => edit(row)} disabled={!!draft}
+								>Edit policy</button
+							>{/if}
+					</div>
 				</div>
 				<p>
-					{row.enabled ? 'Enabled on host' : 'Disabled'} · {row.audiences
+					{row.enabled ? 'Enabled' : 'Disabled'} · {row.audiences
 						.map((audience) => (audience === 'local' ? 'Local AI' : 'Remote MCP'))
 						.join(', ') || 'No listeners approved'}
 				</p>
 				<p>Allowlist: <code>{row.allowed.join(', ') || 'No tools approved'}</code></p>
+				{#if draft?.id === row.id}
+					<fieldset disabled={saving || reviewing}>
+						<legend>Connection policy</legend>
+						<label><input type="checkbox" bind:checked={draft.enabled} /> Enable connection</label>
+						<div class="actions">
+							<label
+								><input type="checkbox" value="local" bind:group={draft.audiences} /> Local AI</label
+							>
+							<label
+								><input type="checkbox" value="remote" bind:group={draft.audiences} /> Remote MCP</label
+							>
+						</div>
+					</fieldset>
+					<fieldset disabled={saving || reviewing}>
+						<legend>Allowed tools</legend>
+						{#if !result || result === 'error'}<p>
+								Test connection to discover tools. You can remove existing approvals without
+								testing.
+							</p>{/if}
+						{#each [...new Set( [...row.allowed, ...(result && result !== 'error' ? result.tools : []), ...draft.allowed] )].sort() as tool (tool)}
+							<label class="tool"
+								><input type="checkbox" value={tool} bind:group={draft.allowed} /><code
+									>{row.id}__{tool}</code
+								></label
+							>
+						{/each}
+					</fieldset>
+					{#if reviewing}
+						<div class="review" aria-label="Review remote exposure">
+							<strong>Review remote exposure</strong>
+							<p>Every client with the shared Remote MCP token can call approved tools.</p>
+							<p>
+								<code
+									>{(remoteAdditions.length ? remoteAdditions : draft.allowed)
+										.map((tool) => `${row.id}__${tool}`)
+										.join(', ')}</code
+								>
+							</p>
+							<button
+								type="button"
+								disabled={saving}
+								onclick={() => {
+									reviewing = false;
+									saveError = '';
+								}}>Back</button
+							>
+							<button type="button" disabled={saving} onclick={() => apply(true)}
+								>Confirm and apply</button
+							>
+						</div>
+					{:else}
+						<div class="actions">
+							<button
+								type="button"
+								disabled={saving}
+								onclick={() => {
+									draft = null;
+									saveError = '';
+								}}>Discard</button
+							>
+							<button type="button" disabled={saving || !!checking} onclick={() => apply()}
+								>{saving ? 'Applying…' : 'Apply policy'}</button
+							>
+						</div>
+					{/if}
+					{#if saveError}<p role="alert">{saveError}</p>{/if}
+				{/if}
+
 				{#if result === 'error'}<p role="alert">
 						Connection test failed. Check the host configuration, TLS, and upstream service.
 					</p>
@@ -135,5 +274,26 @@
 	button:focus-visible {
 		outline: 2px solid var(--settings-accent);
 		outline-offset: 2px;
+	}
+	.actions {
+		display: flex;
+		flex-wrap: wrap;
+		gap: 0.5rem;
+	}
+	fieldset,
+	.review {
+		border: 1px solid var(--settings-edge);
+		border-radius: 0.5rem;
+		margin: 0.75rem 0;
+		padding: 0.75rem;
+	}
+	legend {
+		padding: 0 0.3rem;
+		font-weight: 600;
+	}
+	.tool {
+		display: flex;
+		align-items: baseline;
+		gap: 0.5rem;
 	}
 </style>

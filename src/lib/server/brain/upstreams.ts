@@ -72,6 +72,13 @@ export function createMcpUpstreams(reserved: readonly ToolDefinition[] = []) {
 		replace(providers: readonly McpProvider[]) {
 			catalogs = buildCatalog(providers, reserved);
 		},
+		/** Validate a replacement before its configuration is persisted. */
+		stage(providers: readonly McpProvider[]) {
+			const next = buildCatalog(providers, reserved);
+			return () => {
+				catalogs = next;
+			};
+		},
 		/** Use one catalog snapshot for both tool validation and dispatch in each request. */
 		handler(audience: McpAudience, baseCall = callTool, extra: readonly ToolDefinition[] = []) {
 			return (message: unknown) => {

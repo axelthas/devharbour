@@ -44,7 +44,7 @@ import {
 	handleLocalArtifactMcp,
 	mcpUpstreams
 } from './lib/server/artifacts/agentTools.js';
-import { loadGatewayProviders } from './lib/server/brain/upstreamConfig.js';
+import { startGatewayEditor } from './lib/server/brain/upstreamConfig.js';
 import { closeAllBrowserSessions } from './lib/server/brain/browser.js';
 import { stopAllExecutions } from './lib/server/brain/executions.js';
 import {
@@ -225,14 +225,8 @@ async function closeResources() {
 		}
 	}
 }
-// Discover approved upstreams in the background. Built-in tools are immediately available.
-void loadGatewayProviders()
-	.then((providers) => mcpUpstreams.replace(providers))
-	.catch(() =>
-		console.warn(
-			'[mcp] Upstream configuration could not be loaded; built-in tools remain available.'
-		)
-	);
+// Built-in tools stay available while approved upstreams are discovered.
+startGatewayEditor(mcpUpstreams.stage);
 try {
 	localAiMcp = await startLocalAiMcp(!brain, handleLocalArtifactMcp);
 	ai = startAi(localAiMcp);
