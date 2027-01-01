@@ -137,33 +137,13 @@ function redact({ id, enabled, audiences, allowed }: Connection): GatewayConnect
 	return { id, enabled, audiences, allowed };
 }
 
-/** Read host-approved destinations separately from the live policy manifest. */
-async function approvedTargets(config = process.env.DEVHARBOUR_CONFIG): Promise<Connection[]> {
-	if (!config || !isAbsolute(config)) return [];
-	try {
-		return parseConnections(
-			JSON.parse(await privateFile(join(dirname(config), 'mcp-targets.json'), MAX_CONFIG_BYTES))
-		);
-	} catch (error) {
-		if (error && typeof error === 'object' && 'code' in error && error.code === 'ENOENT') return [];
-		throw Object.assign(new Error('Approved MCP targets could not be read.'), { cause: error });
-	}
-}
-
-/** Show only the IDs of host-approved targets that are not already configured. */
-async function settingsView(
+/** Return redacted Settings data without contacting any upstream. */
+function settingsView(
 	rows: Connection[],
 	revision: string,
-	editable: boolean,
-	config?: string
-): Promise<GatewaySettingsView> {
-	const available =
-		editable && rows.length < MAX_CONNECTIONS
-			? (await approvedTargets(config).catch(() => []))
-					.filter((target) => !rows.some((row) => row.id === target.id))
-					.map(({ id }) => id)
-			: [];
-	return { connections: rows.map(redact), available, revision, editable };
+	editable: boolean
+): GatewaySettingsView {
+	return { connections: rows.map(redact), revision, editable };
 }
 
 /** Report the current policy and the version that an editor must apply against. */
@@ -321,6 +301,27 @@ function editedConnection(body: Edit, row: Connection): Connection {
 	}
 }
 
+/** Validate operator-entered details without contacting the server or reading a credential. */
+function parseNewConnection(body: Edit): Connection {
+	try {
+		return parseConnections([
+			{
+				id: body.id,
+				url: body.url,
+				auth: body.auth,
+				username: body.username,
+				enabled: false,
+				audiences: [],
+				allowed: []
+			}
+		])[0];
+	} catch {
+		throw new GatewayEditError(
+			'Enter a valid connection ID and MCP URL. Authentication requires HTTPS; Basic authentication also requires a username.'
+		);
+	}
+}
+
 /** Install one live editor on the process that owns both MCP listeners. */
 export function startGatewayEditor(stage: Stage, config = process.env.DEVHARBOUR_CONFIG) {
 	let providers: ManagedProvider[] = [];
@@ -344,19 +345,15 @@ export function startGatewayEditor(stage: Stage, config = process.env.DEVHARBOUR
 			if (!path || body.revision !== revision)
 				throw new GatewayEditError('Configuration changed. Reload before applying.', 409);
 			if (body.action === 'add') {
-				if (Object.keys(body).length !== 3 || typeof body.id !== 'string' || body.id.length > 32)
-					throw new GatewayEditError('An approved target ID is required.');
+				const fields = ['action', 'revision', 'id', 'url', 'auth', 'username'];
+				if (Object.keys(body).some((key) => !fields.includes(key)))
+					throw new GatewayEditError('Only connection details are accepted.');
 				if (rows.length >= MAX_CONNECTIONS || rows.some((item) => item.id === body.id))
 					throw new GatewayEditError('Connection already exists or the gateway is full.', 409);
-				const target = (await approvedTargets(config)).find((item) => item.id === body.id);
-				if (!target) throw new GatewayEditError('Target is not approved on the host.', 404);
-				// Adding a connection must not contact it or publish any tools.
-				const updated: Connection[] = [
-					...rows,
-					{ ...target, enabled: false, audiences: [], allowed: [] }
-				];
+				const connection = parseNewConnection(body);
+				const updated = [...rows, connection];
 				const savedRevision = await persist(path, updated, revision, config);
-				return settingsView(updated, savedRevision, true, config);
+				return settingsView(updated, savedRevision, true);
 			}
 
 			const row = rows.find((item) => item.id === body.id);
@@ -411,7 +408,7 @@ export function startGatewayEditor(stage: Stage, config = process.env.DEVHARBOUR
 			const savedRevision = await persist(path, updated, revision, config);
 			publish();
 			providers = next;
-			return settingsView(updated, savedRevision, true, config);
+			return settingsView(updated, savedRevision, true);
 		} finally {
 			busy = false;
 		}

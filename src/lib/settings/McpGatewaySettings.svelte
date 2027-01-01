@@ -8,9 +8,11 @@
 		type GatewayProbe
 	} from './mcpGateway';
 	let rows = $state<GatewayConnection[]>([]);
-	let available = $state<string[]>([]);
 	let adding = $state(false);
-	let selected = $state('');
+	let connectionId = $state('');
+	let connectionUrl = $state('');
+	let auth = $state<'none' | 'basic' | 'bearer'>('none');
+	let username = $state('');
 	let revision = $state('');
 	let editable = $state(false);
 	let draft = $state<GatewayConnection | null>(null);
@@ -64,28 +66,37 @@
 	/** Update the display and concurrency version from one server response. */
 	function receive(view: GatewaySettingsView) {
 		rows = view.connections;
-		available = view.available;
 		revision = view.revision;
 		editable = view.editable;
 	}
-	/** Show the currently available host-approved targets. */
+	/** Open a blank connection form. */
 	function beginAdd() {
 		adding = true;
-		selected = '';
+		connectionId = '';
+		connectionUrl = '';
+		auth = 'none';
+		username = '';
 		notice = '';
 		saveError = '';
 	}
 
-	/** Save the selected target with all tool access off. */
+	/** Save the connection with all tool access off. */
 	async function addConnection() {
-		if (!selected || saving) return;
+		if (saving) return;
 		saving = true;
 		saveError = '';
 		try {
 			const response = await fetch(resolve('/api/settings/mcp-gateway'), {
 				method: 'PATCH',
 				headers: { 'Content-Type': 'application/json' },
-				body: JSON.stringify({ action: 'add', id: selected, revision })
+				body: JSON.stringify({
+					action: 'add',
+					id: connectionId.trim(),
+					url: connectionUrl.trim(),
+					auth,
+					username: auth === 'basic' ? username.trim() : undefined,
+					revision
+				})
 			});
 			const body = await response.json();
 			if (!response.ok) {
@@ -94,7 +105,7 @@
 			}
 			receive(body);
 			adding = false;
-			notice = `${selected} added. Test the connection to discover tools. No tools are exposed.`;
+			notice = `${connectionId.trim()} added. Test the connection to discover tools. No tools are exposed.`;
 		} catch {
 			saveError = 'Connection could not be added.';
 		} finally {
@@ -161,38 +172,69 @@
 		</div>
 	</div>
 	<p>
-		DevHarbour serves approved tools on its existing <code>/mcp</code> endpoint. Addresses and credentials
-		stay on the host. Edit tool access here and apply it without restarting.
+		DevHarbour serves approved tools on its existing <code>/mcp</code> endpoint. Add a connection and
+		edit tool access without restarting. Tokens stay in private files on the host.
 	</p>
 	{#if adding}
-		<fieldset disabled={saving}>
-			<legend>Add connection</legend>
-			{#if available.length}
-				<label
-					>Approved upstream <select bind:value={selected}>
-						<option value="">Select a server</option>
-						{#each available as id (id)}<option value={id}>{id}</option>{/each}
-					</select></label
-				>
-				<p>New connections start disabled. This does not expose any tools.</p>
-			{:else}
-				<p>
-					No unused approved targets are available. Check <code>mcp-targets.json</code> on the host and
-					reload the list.
-				</p>
-			{/if}
-			<div class="actions">
-				<button
-					type="button"
-					onclick={() => {
-						adding = false;
-						saveError = '';
-					}}>Cancel</button
-				>
-				<button type="button" onclick={addConnection} disabled={!selected}>Save connection</button>
-			</div>
-			{#if saveError}<p role="alert">{saveError}</p>{/if}
-		</fieldset>
+		<form
+			onsubmit={(event) => {
+				event.preventDefault();
+				void addConnection();
+			}}
+		>
+			<fieldset disabled={saving}>
+				<legend>Add connection</legend>
+				<div class="connection-fields">
+					<label
+						>Connection ID <input
+							required
+							maxlength="32"
+							pattern="[a-z0-9]+(\x2d[a-z0-9]+)*"
+							placeholder="jenkins"
+							bind:value={connectionId}
+						/></label
+					>
+					<label
+						>MCP server URL <input
+							type="url"
+							required
+							maxlength="2048"
+							placeholder="https://jenkins.example.org/mcp-server/mcp"
+							bind:value={connectionUrl}
+						/></label
+					>
+					<label
+						>Authentication <select bind:value={auth}>
+							<option value="none">None</option>
+							<option value="basic">Basic (username and API token)</option>
+							<option value="bearer">Bearer token</option>
+						</select></label
+					>
+					{#if auth === 'basic'}<label
+							>Username <input required maxlength="128" bind:value={username} /></label
+						>{/if}
+				</div>
+				<p>Transport: Streamable HTTP. The connection starts disabled with no tools exposed.</p>
+				{#if auth !== 'none'}<p>
+						Before testing, put the token in <code
+							>mcp-upstream-{connectionId.trim() || '<id>'}.token</code
+						>
+						beside the instance config. Set file permissions to <code>0600</code>. Use HTTPS for the
+						server URL.
+					</p>{/if}
+				<div class="actions">
+					<button
+						type="button"
+						onclick={() => {
+							adding = false;
+							saveError = '';
+						}}>Cancel</button
+					>
+					<button type="submit">{saving ? 'Saving…' : 'Save connection'}</button>
+				</div>
+				{#if saveError}<p role="alert">{saveError}</p>{/if}
+			</fieldset>
+		</form>
 	{/if}
 
 	{#if notice}<p role="status">{notice}</p>{/if}
@@ -338,6 +380,16 @@
 		max-height: 14rem;
 		overflow: auto;
 	}
+	.connection-fields {
+		display: grid;
+		gap: 0.7rem;
+		margin-bottom: 0.75rem;
+	}
+	.connection-fields label {
+		display: grid;
+		gap: 0.3rem;
+	}
+	.connection-fields input,
 	select,
 	button {
 		border: 1px solid var(--settings-edge);

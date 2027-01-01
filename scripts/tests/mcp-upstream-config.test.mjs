@@ -151,21 +151,6 @@ test('built Settings applies and persists approved policies on the running MCP l
 		{ mode: 0o600 }
 	);
 	await writeFile(join(home, 'password'), password, { mode: 0o600 });
-	await writeFile(
-		join(home, 'mcp-targets.json'),
-		JSON.stringify([
-			{
-				id: 'fixture',
-				url: upstream.url,
-				enabled: true,
-				audiences: ['remote'],
-				allowed: ['getStatus']
-			}
-		]),
-		{
-			mode: 0o600
-		}
-	);
 	const port = await freePort();
 	const origin = `http://127.0.0.1:${port}`;
 	const mcpPort = await freePort();
@@ -220,26 +205,32 @@ test('built Settings applies and persists approved policies on the running MCP l
 	const empty = await list.json();
 	assert.equal(empty.editable, true);
 	assert.deepEqual(empty.connections, []);
-	assert.deepEqual(empty.available, ['fixture']);
 	const add = (body, site = origin) =>
 		fetch(api, {
 			method: 'PATCH',
 			headers: { Cookie, Origin: site, 'Content-Type': 'application/json' },
 			body: JSON.stringify({ action: 'add', revision: empty.revision, ...body })
 		});
-	assert.equal((await add({ id: 'fixture' }, 'https://untrusted.invalid')).status, 403);
-	assert.equal((await add({ id: 'fixture', url: 'http://example.invalid' })).status, 400);
-	assert.equal((await add({ id: 'unapproved' })).status, 404);
-	const created = await add({ id: 'fixture' });
+	const connection = { id: 'fixture', url: upstream.url, auth: 'none' };
+	assert.equal((await add(connection, 'https://untrusted.invalid')).status, 403);
+	assert.equal((await add({ ...connection, url: 'file:///tmp/server' })).status, 400);
+	assert.equal(
+		(await add({ ...connection, url: 'https://user:pass@example.invalid/mcp' })).status,
+		400
+	);
+	assert.equal((await add({ ...connection, auth: 'bearer' })).status, 400);
+	assert.equal((await add({ ...connection, token: 'not-accepted' })).status, 400);
+	assert.equal((await add({ ...connection, enabled: true })).status, 400);
+	assert.equal(upstream.requests.length, 0);
+	const created = await add(connection);
 	assert.equal(created.status, 200);
 	const initial = await created.json();
-	assert.deepEqual(initial.available, []);
 	assert.deepEqual(initial.connections, [
 		{ id: 'fixture', enabled: false, audiences: [], allowed: [] }
 	]);
 	assert.equal(upstream.requests.length, 0);
 	assert.equal((await stat(manifest)).mode & 0o777, 0o600);
-	assert.equal((await add({ id: 'fixture', revision: initial.revision })).status, 409);
+	assert.equal((await add({ ...connection, revision: initial.revision })).status, 409);
 
 	/** Post one probe to the fixture dashboard. */
 	const post = (value, site = origin) =>

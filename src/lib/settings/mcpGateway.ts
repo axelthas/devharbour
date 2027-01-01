@@ -12,7 +12,6 @@ export interface GatewayProbe {
 
 export interface GatewaySettingsView {
 	connections: GatewayConnection[];
-	available: string[];
 	revision: string;
 	editable: boolean;
 }
