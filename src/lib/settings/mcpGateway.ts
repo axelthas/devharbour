@@ -1,6 +1,7 @@
 /** Redacted gateway Settings views. No URLs, credentials or upstream diagnostics. */
 export interface GatewayConnection {
 	id: string;
+	usesOAuth?: boolean;
 	enabled: boolean;
 	audiences: ('local' | 'remote')[];
 	allowed: string[];

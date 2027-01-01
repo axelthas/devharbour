@@ -191,6 +191,26 @@ test('built Settings applies and persists approved policies on the running MCP l
 	}
 	assert.ok(ready, 'the isolated dashboard did not start');
 	const api = origin + '/api/settings/mcp-gateway';
+	const oauthApi = `${api}/oauth`;
+	const callback = await fetch(
+		`${oauthApi}/callback?state=${'x'.repeat(43)}&code=%22%3Cexample%3E`
+	);
+	assert.equal(callback.status, 200);
+	assert.equal(callback.headers.get('cache-control'), 'no-store');
+	const callbackHtml = await callback.text();
+	assert.match(callbackHtml, /section=mcp-gateway#gatewayOAuth=1/);
+	assert.doesNotMatch(callbackHtml, /<example>/);
+	assert.equal(
+		(
+			await fetch(oauthApi, {
+				method: 'POST',
+				headers: { Origin: origin, 'Content-Type': 'application/json' },
+				body: JSON.stringify({ action: 'start', id: 'fixture' })
+			})
+		).status,
+		401
+	);
+
 	assert.equal((await fetch(api)).status, 401);
 	const login = await fetch(origin + '/login', {
 		method: 'POST',
@@ -342,4 +362,33 @@ test('built Settings applies and persists approved policies on the running MCP l
 		400
 	);
 	assert.equal(upstream.requests.length, beforeCredentials);
+	const oauth = await add({
+		id: 'oauth-fixture',
+		auth: 'oauth',
+		revision,
+		url: 'https://mcp.example.invalid/mcp',
+		oauth: { issuer: 'https://issuer.example.invalid', clientId: 'public-test' }
+	});
+	assert.equal(oauth.status, 200);
+	assert.deepEqual(
+		(await oauth.json()).connections.find(({ id }) => id === 'oauth-fixture'),
+		{
+			id: 'oauth-fixture',
+			enabled: false,
+			audiences: [],
+			allowed: [],
+			usesOAuth: true
+		}
+	);
+	const rejected = await fetch(oauthApi, {
+		method: 'POST',
+		headers: { Cookie, Origin: origin, 'Content-Type': 'application/json' },
+		body: JSON.stringify({
+			action: 'finish',
+			id: 'oauth-fixture',
+			state: 'x'.repeat(43),
+			code: 'invalid'
+		})
+	});
+	assert.equal(rejected.status, 422);
 });

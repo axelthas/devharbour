@@ -11,8 +11,13 @@
 	let adding = $state(false);
 	let connectionId = $state('');
 	let connectionUrl = $state('');
-	let auth = $state<'none' | 'basic' | 'bearer'>('none');
+	let auth = $state<'none' | 'basic' | 'bearer' | 'oauth'>('none');
 	let username = $state('');
+	let issuer = $state('');
+	let clientId = $state('');
+	let scope = $state('');
+	let signingIn = $state(false);
+	let oauthError = $state('');
 	let credential = $state('');
 	let revision = $state('');
 	let editable = $state(false);
@@ -30,6 +35,7 @@
 	let results = $state<Record<string, GatewayProbe | 'error'>>({});
 	onMount(() => {
 		void reload();
+		void completeSignIn();
 	});
 	/** List host-defined connections without contacting an upstream. */
 	async function reload() {
@@ -77,6 +83,9 @@
 		connectionUrl = '';
 		auth = 'none';
 		username = '';
+		issuer = '';
+		clientId = '';
+		scope = '';
 		credential = '';
 		notice = '';
 		saveError = '';
@@ -97,7 +106,11 @@
 					url: connectionUrl.trim(),
 					auth,
 					username: auth === 'basic' ? username.trim() : undefined,
-					credential: auth !== 'none' ? credential : undefined,
+					credential: auth === 'basic' || auth === 'bearer' ? credential : undefined,
+					oauth:
+						auth === 'oauth'
+							? { issuer: issuer.trim(), clientId: clientId.trim(), scope: scope.trim() }
+							: undefined,
 					revision
 				})
 			});
@@ -109,11 +122,72 @@
 			receive(body);
 			credential = '';
 			adding = false;
-			notice = `${connectionId.trim()} added. Test the connection to discover tools. No tools are exposed.`;
+			notice =
+				auth === 'oauth'
+					? `${connectionId.trim()} added. Select Sign in to OAuth to connect.`
+					: `${connectionId.trim()} added. Test the connection to discover tools. No tools are exposed.`;
 		} catch {
 			saveError = 'Connection could not be added.';
 		} finally {
 			saving = false;
+		}
+	}
+
+	const oauthSessionKey = 'devharbour.mcp-oauth.connection';
+
+	/** Request the validated provider sign-in URL for this connection. */
+	async function signIn(id: string) {
+		signingIn = true;
+		oauthError = '';
+		try {
+			const response = await fetch(resolve('/api/settings/mcp-gateway/oauth'), {
+				method: 'POST',
+				headers: { 'Content-Type': 'application/json' },
+				body: JSON.stringify({ action: 'start', id })
+			});
+			const body = await response.json();
+			if (!response.ok) {
+				oauthError = body.message;
+				return;
+			}
+			sessionStorage.setItem(oauthSessionKey, id);
+			window.location.assign(body.authorizationUrl);
+		} catch {
+			oauthError = 'Could not start OAuth sign-in.';
+		} finally {
+			signingIn = false;
+		}
+	}
+
+	/** Complete the callback from Settings so the request uses the original session. */
+	async function completeSignIn() {
+		const fragment = new URLSearchParams(location.hash.slice(1));
+		if (!fragment.has('gatewayOAuth')) return;
+		history.replaceState(history.state, '', location.pathname + location.search);
+		signingIn = true;
+		try {
+			const id = sessionStorage.getItem(oauthSessionKey);
+			sessionStorage.removeItem(oauthSessionKey);
+			if (!id || fragment.get('gatewayOAuth') !== '1') throw new Error();
+			const response = await fetch(resolve('/api/settings/mcp-gateway/oauth'), {
+				method: 'POST',
+				headers: { 'Content-Type': 'application/json' },
+				body: JSON.stringify({
+					action: 'finish',
+					id,
+					state: fragment.get('state'),
+					code: fragment.get('code')
+				})
+			});
+			if (!response.ok) {
+				oauthError = (await response.json()).message;
+				return;
+			}
+			notice = `${id} signed in. Test the connection before approving tools.`;
+		} catch {
+			oauthError = 'OAuth sign-in did not complete. Start it again from this connection.';
+		} finally {
+			signingIn = false;
 		}
 	}
 
@@ -137,7 +211,14 @@
 			const response = await fetch(resolve('/api/settings/mcp-gateway'), {
 				method: 'PATCH',
 				headers: { 'Content-Type': 'application/json' },
-				body: JSON.stringify({ ...draft, revision, confirmRemote })
+				body: JSON.stringify({
+					id: draft.id,
+					enabled: draft.enabled,
+					audiences: draft.audiences,
+					allowed: draft.allowed,
+					revision,
+					confirmRemote
+				})
 			});
 			const body = await response.json();
 			if (!response.ok) {
@@ -212,12 +293,13 @@
 							<option value="none">None</option>
 							<option value="basic">Basic (username and API token)</option>
 							<option value="bearer">Bearer token</option>
+							<option value="oauth">OAuth</option>
 						</select></label
 					>
 					{#if auth === 'basic'}<label
 							>Username <input required maxlength="128" bind:value={username} /></label
 						>{/if}
-					{#if auth !== 'none'}
+					{#if auth === 'basic' || auth === 'bearer'}
 						<label
 							>{auth === 'bearer' ? 'Bearer token' : 'Password or API token'}
 							<input
@@ -228,6 +310,30 @@
 								bind:value={credential}
 							/>
 						</label>
+					{/if}
+					{#if auth === 'oauth'}
+						<label
+							>OAuth issuer URL <input
+								type="url"
+								required
+								maxlength="2048"
+								bind:value={issuer}
+							/></label
+						>
+						<label>Public client ID <input required maxlength="256" bind:value={clientId} /></label>
+						<label
+							>Scopes (optional, space-separated) <input
+								maxlength="1024"
+								bind:value={scope}
+							/></label
+						>
+						<p>
+							Register the callback <code
+								>{typeof window !== 'undefined'
+									? window.location.origin
+									: ''}/api/settings/mcp-gateway/oauth/callback</code
+							> with the provider. Use a public client with PKCE (S256).
+						</p>
 					{/if}
 				</div>
 				<p>Transport: Streamable HTTP. The connection starts disabled with no tools exposed.</p>
@@ -251,6 +357,7 @@
 		</form>
 	{/if}
 
+	{#if oauthError}<p role="alert">{oauthError}</p>{/if}
 	{#if notice}<p role="status">{notice}</p>{/if}
 	{#if loading}<p role="status">Loading connections…</p>
 	{:else if failure}<p role="alert">Could not read the gateway configuration.</p>
@@ -268,6 +375,13 @@
 							disabled={!!checking || saving || reviewing || adding}
 							>{checking === row.id ? 'Testing…' : 'Test connection'}</button
 						>
+						{#if row.usesOAuth && editable}
+							<button
+								type="button"
+								disabled={row.enabled || signingIn || !!draft || adding || !!checking}
+								onclick={() => signIn(row.id)}>Sign in to OAuth</button
+							>
+						{/if}
 						{#if editable}<button
 								type="button"
 								onclick={() => edit(row)}

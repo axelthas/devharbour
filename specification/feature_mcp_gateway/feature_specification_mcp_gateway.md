@@ -8,7 +8,7 @@ On a managed installation, an authenticated dashboard operator can add a Streama
 
 For **Basic**, enter the username and password or API token. For **Bearer token**, enter the token. For **None**, leave credentials unset. DevHarbour writes credentials to a private file and never returns them in Settings responses. You do not need to edit any file. Existing host-supplied `mcp-upstream-<id>.token` files still work.
 
-To submit credentials, open DevHarbour over HTTPS or local loopback. Authenticated upstreams require HTTPS with a certificate trusted by DevHarbour. Redirects are refused. Only a human dashboard session can configure the upstream URL or credentials. Agents can call only approved tools. OAuth sign-in is not supported by this implementation.
+To submit credentials, open DevHarbour over HTTPS or local loopback. Authenticated upstreams require HTTPS with a certificate trusted by DevHarbour. Redirects are refused. Only a human dashboard session can configure the upstream URL or credentials. Agents can call only approved tools.
 
 1. Open **Settings > MCP gateway > Add connection**. Enter a connection ID, the complete MCP endpoint URL, and the authentication type. Enter a username for Basic authentication. Select **Save connection**. DevHarbour creates or updates `mcp-upstreams.json`. The connection starts disabled with no tool approvals. No restart is necessary.
 2. Open **Settings > MCP gateway** and select **Test connection**. This discovers tools without calling or exposing them.
@@ -18,3 +18,9 @@ To submit credentials, open DevHarbour over HTTPS or local loopback. Authenticat
 Apply writes the policy to the private manifest and updates the catalog used by the existing listeners without restarting DevHarbour. A stale edit is rejected: discard the draft, reload, and edit against the new policy. A failed discovery leaves the policy unchanged. Removing access does not require a successful upstream connection. A call already in progress can still finish. MCP clients that cache their tool catalog may need to refresh or reconnect.
 
 Connection IDs, addresses, authentication and token files remain host-managed. To remove an existing endpoint or change its address or credentials, update the host configuration and restart DevHarbour. Do not edit the manifest on the host while an operator is applying browser policy changes. The page lists saved policy, not runtime health. **Test connection** discovers tools without changing the manifest, exposing tools, or calling an upstream tool. If an upstream was unavailable at startup, test it once it recovers and apply its policy to publish it, or restart DevHarbour. The gateway does not automatically replay a failed tool invocation.
+
+## OAuth sign-in
+
+Select **OAuth** when adding a connection. Enter an HTTPS issuer URL, a pre-registered public client ID, and any scopes the provider requires. Register the callback URL shown in Settings. DevHarbour supports authorization code with PKCE (S256) and requires the issuer metadata, authorization endpoint, and token endpoint to use the same HTTPS origin. Public client registration and authorization must allow the exact callback and MCP resource.
+
+Save the disabled connection. Select **Sign in to OAuth**, approve at the provider, and select **Continue to DevHarbour**. DevHarbour completes sign-in only in the original dashboard session. The access token is stored privately and bound to the connection. Test the connection and approve tools separately. For an expired token, disable the connection, sign in again, and reapply its policy. This version does not support dynamic registration, confidential clients, or automatic refresh.

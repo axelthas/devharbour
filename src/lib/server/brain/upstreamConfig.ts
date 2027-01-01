@@ -9,7 +9,21 @@ import {
 	type GatewayProbe,
 	type GatewaySettingsView
 } from '../../settings/mcpGateway.js';
-import { discoverHttpTools, prepareHttpProvider, type UpstreamEndpoint } from './upstreamHttp.js';
+import {
+	callHttpTool,
+	discoverHttpTools,
+	prepareHttpProvider,
+	type UpstreamEndpoint
+} from './upstreamHttp.js';
+import {
+	beginOAuth,
+	finishOAuth,
+	oauthIdentity,
+	parseOAuth,
+	saveOAuthToken,
+	type GatewayOAuth,
+	type OAuthConnection
+} from './upstreamOAuth.js';
 import type { McpProvider } from './upstreams.js';
 
 const MAX_CONFIG_BYTES = 32_768;
@@ -20,7 +34,8 @@ const TOOL = /^[A-Za-z0-9_.-]+$/;
 
 interface Connection extends GatewayConnection {
 	url: string;
-	auth: 'none' | 'basic' | 'bearer';
+	auth: 'none' | 'basic' | 'bearer' | 'oauth';
+	oauth?: GatewayOAuth;
 	username?: string;
 }
 
@@ -45,6 +60,13 @@ async function privateFile(path: string, max: number): Promise<string> {
 	}
 }
 
+/** Normalize the OAuth object read from the private manifest. */
+function oauthOptions(value: unknown): GatewayOAuth {
+	if (!value || typeof value !== 'object') throw new Error('OAuth client details are required.');
+	const { issuer, clientId, scope } = value as Record<string, unknown>;
+	return parseOAuth(issuer, clientId, scope);
+}
+
 /** Validate and normalize the configuration before any upstream request or credential read. */
 function parseConnections(value: unknown): Connection[] {
 	if (!Array.isArray(value) || value.length > MAX_CONNECTIONS)
@@ -57,6 +79,7 @@ function parseConnections(value: unknown): Connection[] {
 			id,
 			url,
 			auth = 'none',
+			oauth,
 			username,
 			enabled = false,
 			audiences = [],
@@ -70,7 +93,7 @@ function parseConnections(value: unknown): Connection[] {
 			typeof url !== 'string' ||
 			url.length > 2048 ||
 			!URL.canParse(url) ||
-			(auth !== 'none' && auth !== 'basic' && auth !== 'bearer') ||
+			(auth !== 'none' && auth !== 'basic' && auth !== 'bearer' && auth !== 'oauth') ||
 			(auth === 'basic' &&
 				(typeof username !== 'string' ||
 					!username ||
@@ -100,6 +123,7 @@ function parseConnections(value: unknown): Connection[] {
 			id,
 			url: parsed.href,
 			auth,
+			oauth: auth === 'oauth' ? oauthOptions(oauth) : undefined,
 			username: auth === 'basic' ? String(username) : undefined,
 			enabled,
 			audiences: [...new Set(audiences)],
@@ -133,8 +157,8 @@ async function connections(config?: string) {
 }
 
 /** Exclude host addresses and authentication details from browser responses. */
-function redact({ id, enabled, audiences, allowed }: Connection): GatewayConnection {
-	return { id, enabled, audiences, allowed };
+function redact({ id, enabled, audiences, allowed, auth }: Connection): GatewayConnection {
+	return { id, enabled, audiences, allowed, ...(auth === 'oauth' ? { usesOAuth: true } : {}) };
 }
 
 /** Return redacted Settings data without contacting any upstream. */
@@ -180,10 +204,73 @@ async function gatewayCredential(row: Connection, config: string): Promise<strin
 	}
 }
 
+/** OAuth files are separate from static credentials and bound to a connection identity. */
+function oauthTokenPath(config: string, row: OAuthConnection): string {
+	return join(dirname(config), `mcp-oauth-${oauthIdentity(row)}.json`);
+}
+
+/** Return a validated OAuth connection without accepting provider details from the request. */
+async function oauthConnection(id: string, config: string): Promise<OAuthConnection> {
+	const row = (await connections(config)).find((item) => item.id === id);
+	if (!row?.oauth || row.enabled)
+		throw new Error('Disable the OAuth connection before signing in.');
+	return { id: row.id, url: row.url, oauth: row.oauth };
+}
+
+/** Start or finish OAuth for a saved disabled connection and the current operator. */
+export async function gatewayOAuth(
+	body: Edit,
+	origin: string,
+	session: string,
+	config = process.env.DEVHARBOUR_CONFIG
+) {
+	if (
+		!config ||
+		!isAbsolute(config) ||
+		typeof body.id !== 'string' ||
+		!ID.test(body.id) ||
+		body.id.length > 32
+	)
+		throw new GatewayEditError('An OAuth connection ID is required.');
+	const row = await oauthConnection(body.id, config);
+	if (body.action === 'start' && Object.keys(body).length === 2)
+		return beginOAuth(row, origin, session);
+	if (
+		body.action !== 'finish' ||
+		Object.keys(body).length !== 4 ||
+		typeof body.state !== 'string' ||
+		!/^[A-Za-z0-9_-]{43}$/.test(body.state) ||
+		typeof body.code !== 'string' ||
+		!body.code.length ||
+		body.code.length > 4096
+	)
+		throw new GatewayEditError('Invalid OAuth callback.');
+	const ticket = await finishOAuth(row, origin, session, body.state, body.code);
+	const current = await oauthConnection(row.id, config);
+	if (oauthIdentity(current) !== ticket.identity) throw new Error('The connection changed.');
+	await saveOAuthToken(oauthTokenPath(config, current), ticket);
+	return { connected: true };
+}
+
 /** Only a fixed name derived from a validated ID can identify a credential file. */
 async function endpoint(row: Connection, config?: string): Promise<UpstreamEndpoint> {
 	if (row.auth === 'none') return { url: row.url };
 	if (!config || !isAbsolute(config)) throw new Error('Managed MCP credentials are unavailable.');
+	if (row.oauth) {
+		const connection = { id: row.id, url: row.url, oauth: row.oauth };
+		const identity = oauthIdentity(connection);
+		const saved = JSON.parse(await privateFile(oauthTokenPath(config, connection), 16_384));
+		if (
+			saved.identity !== identity ||
+			typeof saved.token !== 'string' ||
+			saved.token.length > 8192 ||
+			!/^[A-Za-z0-9._~+/-]+=*$/.test(saved.token) ||
+			(saved.expires !== null && (typeof saved.expires !== 'number' || saved.expires <= Date.now()))
+		)
+			throw new Error('OAuth sign-in is required.');
+		return { url: row.url, authorization: `Bearer ${saved.token}` };
+	}
+
 	const token = await gatewayCredential(row, config);
 	if (!validCredential(row.auth, token)) throw new Error('Invalid upstream MCP credential.');
 	const authorization =
@@ -222,7 +309,7 @@ type Stage = (providers: readonly McpProvider[]) => () => void;
 
 /** Identify the host-owned endpoint behind a cached catalog entry. */
 function targetKey(row: Connection): string {
-	return JSON.stringify([row.url, row.auth, row.username]);
+	return JSON.stringify([row.url, row.auth, row.username, row.oauth]);
 }
 
 /** Discover a provider and reject ambiguous tool names before activation. */
@@ -236,7 +323,16 @@ async function prepare(row: Connection, config: string | undefined): Promise<Man
 	const selected = provider.tools.filter((tool) => row.allowed.includes(tool.name));
 	if (new Set(selected.map((tool) => tool.name)).size !== selected.length)
 		throw new Error('Duplicate upstream MCP tool.');
-	return { ...provider, target: targetKey(row) };
+	return {
+		...provider,
+		target: targetKey(row),
+		...(row.oauth
+			? {
+					call: async (name: string, args: unknown) =>
+						callHttpTool(await endpoint(row, config), name, args)
+				}
+			: {})
+	};
 }
 
 /** Determine whether the policy has any tools to publish. */
@@ -335,6 +431,7 @@ function parseNewConnection(body: Edit): Connection {
 				id: body.id,
 				url: body.url,
 				auth: body.auth,
+				oauth: body.oauth,
 				username: body.username,
 				enabled: false,
 				audiences: [],
@@ -343,7 +440,7 @@ function parseNewConnection(body: Edit): Connection {
 		])[0];
 	} catch {
 		throw new GatewayEditError(
-			'Enter a valid connection ID and MCP URL. Authentication requires HTTPS; Basic authentication also requires a username.'
+			'Enter a valid connection ID and MCP URL. Authentication requires HTTPS; Basic authentication requires a username; OAuth requires an HTTPS issuer and a public client ID.'
 		);
 	}
 }
@@ -357,7 +454,7 @@ async function persistConnection(
 	connection: Connection,
 	credential: unknown
 ) {
-	if (connection.auth === 'none') {
+	if (connection.auth === 'none' || connection.auth === 'oauth') {
 		if (credential !== undefined)
 			throw new GatewayEditError('Select an authentication type to store a credential.');
 		return persist(path, rows, revision, config);
@@ -405,7 +502,16 @@ export function startGatewayEditor(stage: Stage, config = process.env.DEVHARBOUR
 			if (!path || body.revision !== revision)
 				throw new GatewayEditError('Configuration changed. Reload before applying.', 409);
 			if (body.action === 'add') {
-				const fields = ['action', 'revision', 'id', 'url', 'auth', 'username', 'credential'];
+				const fields = [
+					'action',
+					'revision',
+					'id',
+					'url',
+					'auth',
+					'username',
+					'credential',
+					'oauth'
+				];
 				if (Object.keys(body).some((key) => !fields.includes(key)))
 					throw new GatewayEditError('Only connection details are accepted.');
 				if (rows.length >= MAX_CONNECTIONS || rows.some((item) => item.id === body.id))
