@@ -6,7 +6,9 @@ DevHarbour exposes explicitly approved upstream MCP tools on its existing `/mcp`
 
 On a managed installation, an authenticated dashboard operator can add a Streamable HTTP connection in Settings. DevHarbour saves connection details in `mcp-upstreams.json` beside the instance config (mode `0600`). No target file is needed. The same manifest may also be maintained on the host.
 
-For `basic` or `bearer` authentication, save the upstream token in the same private directory as `mcp-upstream-<id>.token`, mode `0600`. Do not put a token in the manifest or URL. Authenticated connections require HTTPS with a certificate trusted by DevHarbour. For `none`, no credential file is read. Redirects are refused. The form accepts the upstream URL and authentication type. It does not accept a token or an arbitrary credential file path. Only the operator can set the upstream URL; agents can call only approved tools.
+For **Basic**, enter the username and password or API token. For **Bearer token**, enter the token. For **None**, leave credentials unset. DevHarbour writes credentials to a private file and never returns them in Settings responses. You do not need to edit any file. Existing host-supplied `mcp-upstream-<id>.token` files still work.
+
+To submit credentials, open DevHarbour over HTTPS or local loopback. Authenticated upstreams require HTTPS with a certificate trusted by DevHarbour. Redirects are refused. Only a human dashboard session can configure the upstream URL or credentials. Agents can call only approved tools. OAuth sign-in is not supported by this implementation.
 
 1. Open **Settings > MCP gateway > Add connection**. Enter a connection ID, the complete MCP endpoint URL, and the authentication type. Enter a username for Basic authentication. Select **Save connection**. DevHarbour creates or updates `mcp-upstreams.json`. The connection starts disabled with no tool approvals. No restart is necessary.
 2. Open **Settings > MCP gateway** and select **Test connection**. This discovers tools without calling or exposing them.

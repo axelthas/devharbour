@@ -152,14 +152,40 @@ export async function gatewaySettingsView(): Promise<GatewaySettingsView> {
 	return settingsView(rows, revision, !!path && !!runtime.apply);
 }
 
+/** Validate credentials without normalizing meaningful password characters. */
+function validCredential(auth: Connection['auth'], value: unknown): value is string {
+	if (typeof value !== 'string' || !value.length || Buffer.byteLength(value) > MAX_TOKEN_BYTES)
+		return false;
+	return auth === 'bearer'
+		? /^[A-Za-z0-9._~+/-]+=*$/.test(value)
+		: Array.from(value).every((char) => char.charCodeAt(0) >= 32 && char.charCodeAt(0) !== 127);
+}
+
+/** Resolve a private credential path from a validated ID, not from browser input. */
+function credentialPath(directory: string, id: string) {
+	return join(directory, `mcp-upstream-${id}.credential`);
+}
+
+/** Read the write-only Settings credential, with legacy host-token compatibility. */
+async function gatewayCredential(row: Connection, config: string): Promise<string> {
+	const directory = dirname(config);
+	try {
+		return await privateFile(credentialPath(directory, row.id), MAX_TOKEN_BYTES);
+	} catch (error) {
+		if (!error || typeof error !== 'object' || !('code' in error) || error.code !== 'ENOENT')
+			throw error;
+		return (
+			await privateFile(join(directory, `mcp-upstream-${row.id}.token`), MAX_TOKEN_BYTES)
+		).trim();
+	}
+}
+
 /** Only a fixed name derived from a validated ID can identify a credential file. */
 async function endpoint(row: Connection, config?: string): Promise<UpstreamEndpoint> {
 	if (row.auth === 'none') return { url: row.url };
 	if (!config || !isAbsolute(config)) throw new Error('Managed MCP credentials are unavailable.');
-	const token = (
-		await privateFile(join(dirname(config), `mcp-upstream-${row.id}.token`), MAX_TOKEN_BYTES)
-	).trim();
-	if (!token || /[^\x21-\x7e]/.test(token)) throw new Error('Invalid upstream MCP credential.');
+	const token = await gatewayCredential(row, config);
+	if (!validCredential(row.auth, token)) throw new Error('Invalid upstream MCP credential.');
 	const authorization =
 		row.auth === 'basic'
 			? `Basic ${Buffer.from(`${row.username}:${token}`).toString('base64')}`
@@ -322,6 +348,40 @@ function parseNewConnection(body: Edit): Connection {
 	}
 }
 
+/** Create a private credential and roll it back if the manifest cannot be saved. */
+async function persistConnection(
+	path: string,
+	rows: Connection[],
+	revision: string,
+	config: string | undefined,
+	connection: Connection,
+	credential: unknown
+) {
+	if (connection.auth === 'none') {
+		if (credential !== undefined)
+			throw new GatewayEditError('Select an authentication type to store a credential.');
+		return persist(path, rows, revision, config);
+	}
+	if (!validCredential(connection.auth, credential))
+		throw new GatewayEditError('Enter a valid token or password for this authentication type.');
+	const secret = credentialPath(dirname(path), connection.id);
+	const file = await open(secret, 'wx', 0o600);
+	let saved = false;
+	try {
+		try {
+			await file.writeFile(credential);
+			await file.sync();
+		} finally {
+			await file.close();
+		}
+		const savedRevision = await persist(path, rows, revision, config);
+		saved = true;
+		return savedRevision;
+	} finally {
+		if (!saved) await unlink(secret).catch(() => {});
+	}
+}
+
 /** Install one live editor on the process that owns both MCP listeners. */
 export function startGatewayEditor(stage: Stage, config = process.env.DEVHARBOUR_CONFIG) {
 	let providers: ManagedProvider[] = [];
@@ -345,14 +405,21 @@ export function startGatewayEditor(stage: Stage, config = process.env.DEVHARBOUR
 			if (!path || body.revision !== revision)
 				throw new GatewayEditError('Configuration changed. Reload before applying.', 409);
 			if (body.action === 'add') {
-				const fields = ['action', 'revision', 'id', 'url', 'auth', 'username'];
+				const fields = ['action', 'revision', 'id', 'url', 'auth', 'username', 'credential'];
 				if (Object.keys(body).some((key) => !fields.includes(key)))
 					throw new GatewayEditError('Only connection details are accepted.');
 				if (rows.length >= MAX_CONNECTIONS || rows.some((item) => item.id === body.id))
 					throw new GatewayEditError('Connection already exists or the gateway is full.', 409);
 				const connection = parseNewConnection(body);
 				const updated = [...rows, connection];
-				const savedRevision = await persist(path, updated, revision, config);
+				const savedRevision = await persistConnection(
+					path,
+					updated,
+					revision,
+					config,
+					connection,
+					body.credential
+				);
 				return settingsView(updated, savedRevision, true);
 			}
 

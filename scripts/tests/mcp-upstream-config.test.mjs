@@ -298,4 +298,48 @@ test('built Settings applies and persists approved policies on the running MCP l
 	assert.equal(revoked.status, 200);
 	assert.equal(await named(), false);
 	assert.ok((await rpc('tools/call', { name: 'fixture__getStatus' })).error);
+	let revision = (await revoked.json()).revision;
+	const credentials = [
+		{ id: 'bearer', auth: 'bearer', credential: 'fixture-token-not-production' },
+		{ id: 'basic', auth: 'basic', username: 'fixture-reader', credential: 'fixture password ' }
+	];
+	const beforeCredentials = upstream.requests.length;
+	for (const details of credentials) {
+		const created = await add({ ...details, revision, url: 'https://fixture.example.invalid/mcp' });
+		assert.equal(created.status, 200);
+		const text = await created.text();
+		assert.ok(!text.includes(details.credential));
+		const view = JSON.parse(text);
+		assert.deepEqual(
+			view.connections.find(({ id }) => id === details.id),
+			{
+				id: details.id,
+				enabled: false,
+				audiences: [],
+				allowed: []
+			}
+		);
+		revision = view.revision;
+		const secret = join(home, `mcp-upstream-${details.id}.credential`);
+		assert.equal((await stat(secret)).mode & 0o777, 0o600);
+		assert.equal(await readFile(secret, 'utf8'), details.credential);
+		assert.ok(!(await readFile(manifest, 'utf8')).includes(details.credential));
+		assert.ok(
+			!(await (await fetch(api, { headers: { Cookie } })).text()).includes(details.credential)
+		);
+	}
+	assert.equal(
+		(
+			await add({
+				id: 'insecure',
+				revision,
+				url: upstream.url,
+				auth: 'basic',
+				username: 'reader',
+				credential: 'fixture'
+			})
+		).status,
+		400
+	);
+	assert.equal(upstream.requests.length, beforeCredentials);
 });

@@ -49,9 +49,12 @@ export const POST: RequestHandler = async ({ request }) => {
 };
 
 /** Add an operator-configured connection or apply one configured connection’s policy. */
-export const PATCH: RequestHandler = async ({ request }) => {
+export const PATCH: RequestHandler = async ({ request, url }) => {
 	try {
 		const body = await settingsBody(request);
+		const loopback = ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname);
+		if (body.credential !== undefined && url.protocol !== 'https:' && !loopback)
+			throw new SettingsError('Open DevHarbour over HTTPS to save a credential.', 403);
 		return json(await applyGatewayPolicy(body), { headers });
 	} catch (error) {
 		const known = error instanceof SettingsError || isGatewayEditError(error);

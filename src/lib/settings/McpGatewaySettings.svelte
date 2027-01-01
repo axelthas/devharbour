@@ -13,6 +13,7 @@
 	let connectionUrl = $state('');
 	let auth = $state<'none' | 'basic' | 'bearer'>('none');
 	let username = $state('');
+	let credential = $state('');
 	let revision = $state('');
 	let editable = $state(false);
 	let draft = $state<GatewayConnection | null>(null);
@@ -76,6 +77,7 @@
 		connectionUrl = '';
 		auth = 'none';
 		username = '';
+		credential = '';
 		notice = '';
 		saveError = '';
 	}
@@ -95,6 +97,7 @@
 					url: connectionUrl.trim(),
 					auth,
 					username: auth === 'basic' ? username.trim() : undefined,
+					credential: auth !== 'none' ? credential : undefined,
 					revision
 				})
 			});
@@ -104,6 +107,7 @@
 				return;
 			}
 			receive(body);
+			credential = '';
 			adding = false;
 			notice = `${connectionId.trim()} added. Test the connection to discover tools. No tools are exposed.`;
 		} catch {
@@ -213,20 +217,30 @@
 					{#if auth === 'basic'}<label
 							>Username <input required maxlength="128" bind:value={username} /></label
 						>{/if}
+					{#if auth !== 'none'}
+						<label
+							>{auth === 'bearer' ? 'Bearer token' : 'Password or API token'}
+							<input
+								type="password"
+								autocomplete="new-password"
+								required
+								maxlength="4096"
+								bind:value={credential}
+							/>
+						</label>
+					{/if}
 				</div>
 				<p>Transport: Streamable HTTP. The connection starts disabled with no tools exposed.</p>
 				{#if auth !== 'none'}<p>
-						Before testing, put the token in <code
-							>mcp-upstream-{connectionId.trim() || '<id>'}.token</code
-						>
-						beside the instance config. Set file permissions to <code>0600</code>. Use HTTPS for the
-						server URL.
+						Use HTTPS for the server URL. DevHarbour stores this credential privately and never
+						displays it again.
 					</p>{/if}
 				<div class="actions">
 					<button
 						type="button"
 						onclick={() => {
 							adding = false;
+							credential = '';
 							saveError = '';
 						}}>Cancel</button
 					>
