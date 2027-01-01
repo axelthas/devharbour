@@ -313,8 +313,38 @@ test('built Settings applies and persists approved policies on the running MCP l
 	assert.deepEqual(persisted.allowed, ['getStatus']);
 	assert.equal((await stat(manifest)).mode & 0o777, 0o600);
 	assert.equal((await patch({ ...edit, confirmRemote: true })).status, 409);
+	const changed = await patch({
+		action: 'edit',
+		id: 'fixture',
+		revision: current.revision,
+		url: 'https://replacement.example.invalid/mcp',
+		auth: 'none'
+	});
+	assert.equal(changed.status, 200);
+	const changedView = await changed.json();
+	assert.deepEqual(
+		changedView.connections.find(({ id }) => id === 'fixture'),
+		{ id: 'fixture', enabled: false, audiences: [], allowed: [] }
+	);
+	assert.equal(await named(), false);
+	const restored = await patch({
+		action: 'edit',
+		id: 'fixture',
+		revision: changedView.revision,
+		url: upstream.url,
+		auth: 'none'
+	});
+	assert.equal(restored.status, 200);
+	const reenabled = await patch({
+		...edit,
+		revision: (await restored.json()).revision,
+		confirmRemote: true
+	});
+	assert.equal(reenabled.status, 200);
+	const reenabledRevision = (await reenabled.json()).revision;
+
 	upstream.offline();
-	const revoked = await patch({ ...edit, revision: current.revision, audiences: [] });
+	const revoked = await patch({ ...edit, revision: reenabledRevision, audiences: [] });
 	assert.equal(revoked.status, 200);
 	assert.equal(await named(), false);
 	assert.ok((await rpc('tools/call', { name: 'fixture__getStatus' })).error);
@@ -348,6 +378,43 @@ test('built Settings applies and persists approved policies on the running MCP l
 			!(await (await fetch(api, { headers: { Cookie } })).text()).includes(details.credential)
 		);
 	}
+	const detailsUrl = `${api}?edit=basic`;
+	assert.equal((await fetch(detailsUrl)).status, 401);
+	const detailsResponse = await fetch(detailsUrl, { headers: { Cookie } });
+	assert.equal(detailsResponse.status, 200);
+	const details = await detailsResponse.json();
+	assert.deepEqual(details, {
+		auth: 'basic',
+		username: 'fixture-reader',
+		url: 'https://fixture.example.invalid/mcp',
+		revision
+	});
+	const rotate = { action: 'edit', id: 'basic', ...details, credential: 'new fixture password ' };
+	assert.equal((await patch(rotate, 'https://untrusted.invalid')).status, 403);
+	const rotated = await patch(rotate);
+	assert.equal(rotated.status, 200);
+	const rotationText = await rotated.text();
+	assert.ok(!rotationText.includes(rotate.credential));
+	assert.equal((await patch(rotate)).status, 409);
+	revision = JSON.parse(rotationText).revision;
+	const rotatedRow = JSON.parse(await readFile(manifest, 'utf8')).find(({ id }) => id === 'basic');
+	assert.match(rotatedRow.credentialVersion, /^[a-f0-9]{32}$/);
+	const rotatedPath = join(home, `mcp-upstream-basic-${rotatedRow.credentialVersion}.credential`);
+	assert.equal(await readFile(rotatedPath, 'utf8'), rotate.credential);
+	assert.equal((await stat(rotatedPath)).mode & 0o777, 0o600);
+	await assert.rejects(readFile(join(home, 'mcp-upstream-basic.credential')), { code: 'ENOENT' });
+	assert.equal(
+		(
+			await patch({
+				...rotate,
+				revision,
+				url: 'https://changed.example.invalid/mcp',
+				credential: undefined
+			})
+		).status,
+		400
+	);
+
 	assert.equal(
 		(
 			await add({

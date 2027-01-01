@@ -24,3 +24,12 @@ export function addedRemoteTools(before: GatewayConnection, after: GatewayConnec
 		? after.allowed.filter((tool) => !old.includes(tool))
 		: [];
 }
+
+/** Non-secret details returned only by the authenticated connection editor. */
+export interface GatewayConnectionDetails {
+	url: string;
+	auth: 'none' | 'basic' | 'bearer' | 'oauth';
+	username?: string;
+	oauth?: { issuer: string; clientId: string; scope?: string };
+	revision: string;
+}

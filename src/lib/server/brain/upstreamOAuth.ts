@@ -18,6 +18,7 @@ export interface OAuthConnection {
 	id: string;
 	url: string;
 	oauth: GatewayOAuth;
+	version?: string;
 }
 
 const CALLBACK = '/api/settings/mcp-gateway/oauth/callback';
@@ -51,7 +52,14 @@ export function parseOAuth(issuer: unknown, clientId: unknown, scope: unknown): 
 /** Bind client registration and saved tokens to this exact resource and issuer. */
 export function oauthIdentity(connection: OAuthConnection): string {
 	return createHash('sha256')
-		.update(JSON.stringify([connection.id, connection.url, connection.oauth]))
+		.update(
+			JSON.stringify([
+				connection.id,
+				connection.url,
+				connection.oauth,
+				...(connection.version ? [connection.version] : [])
+			])
+		)
 		.digest('hex');
 }
 

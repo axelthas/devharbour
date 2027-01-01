@@ -3,6 +3,7 @@ import { json } from '@sveltejs/kit';
 import {
 	applyGatewayPolicy,
 	gatewaySettingsView,
+	gatewayConnectionDetails,
 	isGatewayEditError,
 	probeGatewayConnection
 } from '$lib/server/brain/upstreamConfig';
@@ -13,8 +14,15 @@ const headers = { 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosnif
 let probes = 0;
 
 /** Report host connection policy without connecting to an upstream. */
-export const GET: RequestHandler = async () => {
+export const GET: RequestHandler = async ({ url }) => {
 	try {
+		const id = url.searchParams.get('edit');
+		if (id !== null) {
+			const details = await gatewayConnectionDetails(id);
+			return details
+				? json(details, { headers })
+				: json({ message: 'Connection not configured.' }, { status: 404, headers });
+		}
 		return json(await gatewaySettingsView(), { headers });
 	} catch {
 		return json(
@@ -59,7 +67,7 @@ export const PATCH: RequestHandler = async ({ request, url }) => {
 	} catch (error) {
 		const known = error instanceof SettingsError || isGatewayEditError(error);
 		return json(
-			{ message: known ? error.message : 'Gateway policy could not be saved.' },
+			{ message: known ? error.message : 'Gateway changes could not be saved.' },
 			{ status: known ? error.status : 500, headers }
 		);
 	}

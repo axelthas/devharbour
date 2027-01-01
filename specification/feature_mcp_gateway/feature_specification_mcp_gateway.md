@@ -24,3 +24,7 @@ Connection IDs, addresses, authentication and token files remain host-managed. T
 Select **OAuth** when adding a connection. Enter an HTTPS issuer URL, a pre-registered public client ID, and any scopes the provider requires. Register the callback URL shown in Settings. DevHarbour supports authorization code with PKCE (S256) and requires the issuer metadata, authorization endpoint, and token endpoint to use the same HTTPS origin. Public client registration and authorization must allow the exact callback and MCP resource.
 
 Save the disabled connection. Select **Sign in to OAuth**, approve at the provider, and select **Continue to DevHarbour**. DevHarbour completes sign-in only in the original dashboard session. The access token is stored privately and bound to the connection. Test the connection and approve tools separately. For an expired token, disable the connection, sign in again, and reapply its policy. This version does not support dynamic registration, confidential clients, or automatic refresh.
+
+## Edit a connection
+
+Select **Edit connection** to change its URL or authentication. The ID does not change. For Basic or Bearer authentication, enter a fresh credential. Stored credentials are never returned to the browser. A saved edit disables the connection immediately. Credential rotation alone preserves the tool and listener selections. Changing the URL or authentication settings clears those selections. Test the connection and re-enable it under **Edit policy**. Sign in again after changing OAuth settings.

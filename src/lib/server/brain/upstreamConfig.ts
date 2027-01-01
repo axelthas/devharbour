@@ -6,6 +6,7 @@ import { dirname, isAbsolute, join } from 'node:path';
 import {
 	addedRemoteTools,
 	type GatewayConnection,
+	type GatewayConnectionDetails,
 	type GatewayProbe,
 	type GatewaySettingsView
 } from '../../settings/mcpGateway.js';
@@ -37,6 +38,8 @@ interface Connection extends GatewayConnection {
 	auth: 'none' | 'basic' | 'bearer' | 'oauth';
 	oauth?: GatewayOAuth;
 	username?: string;
+	credentialVersion?: string;
+	oauthVersion?: string;
 }
 
 /** Bound reads and reject symlinks, devices, and files accessible by group or others. */
@@ -81,6 +84,8 @@ function parseConnections(value: unknown): Connection[] {
 			auth = 'none',
 			oauth,
 			username,
+			credentialVersion,
+			oauthVersion,
 			enabled = false,
 			audiences = [],
 			allowed = []
@@ -99,6 +104,9 @@ function parseConnections(value: unknown): Connection[] {
 					!username ||
 					username.length > 128 ||
 					!/^[ -9;-~]+$/.test(username))) ||
+			[credentialVersion, oauthVersion].some(
+				(v) => v !== undefined && (typeof v !== 'string' || !/^[a-f0-9]{32}$/.test(v))
+			) ||
 			typeof enabled !== 'boolean' ||
 			!Array.isArray(audiences) ||
 			audiences.length > 2 ||
@@ -125,6 +133,8 @@ function parseConnections(value: unknown): Connection[] {
 			auth,
 			oauth: auth === 'oauth' ? oauthOptions(oauth) : undefined,
 			username: auth === 'basic' ? String(username) : undefined,
+			credentialVersion: credentialVersion as string | undefined,
+			oauthVersion: oauthVersion as string | undefined,
 			enabled,
 			audiences: [...new Set(audiences)],
 			allowed: [...new Set(allowed)]
@@ -176,6 +186,17 @@ export async function gatewaySettingsView(): Promise<GatewaySettingsView> {
 	return settingsView(rows, revision, !!path && !!runtime.apply);
 }
 
+/** Read editable details without reading any stored credential. */
+export async function gatewayConnectionDetails(
+	id: string
+): Promise<GatewayConnectionDetails | null> {
+	const { rows, revision } = await readManifest();
+	const row = rows.find((entry) => entry.id === id);
+	return row
+		? { url: row.url, auth: row.auth, username: row.username, oauth: row.oauth, revision }
+		: null;
+}
+
 /** Validate credentials without normalizing meaningful password characters. */
 function validCredential(auth: Connection['auth'], value: unknown): value is string {
 	if (typeof value !== 'string' || !value.length || Buffer.byteLength(value) > MAX_TOKEN_BYTES)
@@ -186,17 +207,26 @@ function validCredential(auth: Connection['auth'], value: unknown): value is str
 }
 
 /** Resolve a private credential path from a validated ID, not from browser input. */
-function credentialPath(directory: string, id: string) {
-	return join(directory, `mcp-upstream-${id}.credential`);
+function credentialPath(directory: string, id: string, version?: string) {
+	return join(directory, `mcp-upstream-${id}${version ? `-${version}` : ''}.credential`);
 }
 
 /** Read the write-only Settings credential, with legacy host-token compatibility. */
 async function gatewayCredential(row: Connection, config: string): Promise<string> {
 	const directory = dirname(config);
 	try {
-		return await privateFile(credentialPath(directory, row.id), MAX_TOKEN_BYTES);
+		return await privateFile(
+			credentialPath(directory, row.id, row.credentialVersion),
+			MAX_TOKEN_BYTES
+		);
 	} catch (error) {
-		if (!error || typeof error !== 'object' || !('code' in error) || error.code !== 'ENOENT')
+		if (
+			row.credentialVersion ||
+			!error ||
+			typeof error !== 'object' ||
+			!('code' in error) ||
+			error.code !== 'ENOENT'
+		)
 			throw error;
 		return (
 			await privateFile(join(directory, `mcp-upstream-${row.id}.token`), MAX_TOKEN_BYTES)
@@ -214,7 +244,7 @@ async function oauthConnection(id: string, config: string): Promise<OAuthConnect
 	const row = (await connections(config)).find((item) => item.id === id);
 	if (!row?.oauth || row.enabled)
 		throw new Error('Disable the OAuth connection before signing in.');
-	return { id: row.id, url: row.url, oauth: row.oauth };
+	return { id: row.id, url: row.url, oauth: row.oauth, version: row.oauthVersion };
 }
 
 /** Start or finish OAuth for a saved disabled connection and the current operator. */
@@ -257,7 +287,7 @@ async function endpoint(row: Connection, config?: string): Promise<UpstreamEndpo
 	if (row.auth === 'none') return { url: row.url };
 	if (!config || !isAbsolute(config)) throw new Error('Managed MCP credentials are unavailable.');
 	if (row.oauth) {
-		const connection = { id: row.id, url: row.url, oauth: row.oauth };
+		const connection = { id: row.id, url: row.url, oauth: row.oauth, version: row.oauthVersion };
 		const identity = oauthIdentity(connection);
 		const saved = JSON.parse(await privateFile(oauthTokenPath(config, connection), 16_384));
 		if (
@@ -309,7 +339,14 @@ type Stage = (providers: readonly McpProvider[]) => () => void;
 
 /** Identify the host-owned endpoint behind a cached catalog entry. */
 function targetKey(row: Connection): string {
-	return JSON.stringify([row.url, row.auth, row.username, row.oauth]);
+	return JSON.stringify([
+		row.url,
+		row.auth,
+		row.username,
+		row.oauth,
+		row.credentialVersion,
+		row.oauthVersion
+	]);
 }
 
 /** Discover a provider and reject ambiguous tool names before activation. */
@@ -461,7 +498,7 @@ async function persistConnection(
 	}
 	if (!validCredential(connection.auth, credential))
 		throw new GatewayEditError('Enter a valid token or password for this authentication type.');
-	const secret = credentialPath(dirname(path), connection.id);
+	const secret = credentialPath(dirname(path), connection.id, connection.credentialVersion);
 	const file = await open(secret, 'wx', 0o600);
 	let saved = false;
 	try {
@@ -531,6 +568,71 @@ export function startGatewayEditor(stage: Stage, config = process.env.DEVHARBOUR
 
 			const row = rows.find((item) => item.id === body.id);
 			if (!row) throw new GatewayEditError('Connection not configured.', 404);
+			if (body.action === 'edit') {
+				const fields = [
+					'action',
+					'revision',
+					'id',
+					'url',
+					'auth',
+					'username',
+					'credential',
+					'oauth'
+				];
+				if (Object.keys(body).some((key) => !fields.includes(key)))
+					throw new GatewayEditError('Only connection details are accepted.');
+				if (typeof body.auth !== 'string')
+					throw new GatewayEditError('Select an authentication type.');
+				const change = parseNewConnection(body);
+				const bindingChanged =
+					JSON.stringify([row.url, row.auth, row.username, row.oauth]) !==
+					JSON.stringify([change.url, change.auth, change.username, change.oauth]);
+				if (!bindingChanged && body.credential === undefined)
+					return settingsView(rows, revision, true);
+				const staticAuth = change.auth === 'basic' || change.auth === 'bearer';
+				if (staticAuth && !validCredential(change.auth, body.credential))
+					throw new GatewayEditError(
+						'Enter a new token or password. Stored credentials are not reused for connection edits.'
+					);
+				if (!staticAuth && body.credential !== undefined)
+					throw new GatewayEditError(
+						'This authentication type does not accept a token or password.'
+					);
+				if (staticAuth) change.credentialVersion = randomUUID().replace(/-/g, '');
+				if (change.oauth) change.oauthVersion = randomUUID().replace(/-/g, '');
+				if (!bindingChanged) {
+					change.audiences = row.audiences;
+					change.allowed = row.allowed;
+				}
+				const next = providers.filter((item) => item.prefix !== row.id);
+				const publish = stage(next);
+				const updated = rows.map((item) => (item.id === row.id ? change : item));
+				const saved = await persistConnection(
+					path,
+					updated,
+					revision,
+					config,
+					change,
+					body.credential
+				);
+				publish();
+				providers = next;
+				if (row.auth === 'basic' || row.auth === 'bearer')
+					await unlink(credentialPath(dirname(path), row.id, row.credentialVersion)).catch(
+						() => {}
+					);
+				if (row.oauth && config)
+					await unlink(
+						oauthTokenPath(config, {
+							id: row.id,
+							url: row.url,
+							oauth: row.oauth,
+							version: row.oauthVersion
+						})
+					).catch(() => {});
+				return settingsView(updated, saved, true);
+			}
+
 			const change = editedConnection(body, row);
 			const current = providers.find((item) => item.prefix === row.id);
 			const sameTarget = current?.target === targetKey(row);

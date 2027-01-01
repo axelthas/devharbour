@@ -5,10 +5,13 @@
 		addedRemoteTools,
 		type GatewaySettingsView,
 		type GatewayConnection,
+		type GatewayConnectionDetails,
 		type GatewayProbe
 	} from './mcpGateway';
 	let rows = $state<GatewayConnection[]>([]);
 	let adding = $state(false);
+	let editing = $state(false);
+	let detailsRevision = $state('');
 	let connectionId = $state('');
 	let connectionUrl = $state('');
 	let auth = $state<'none' | 'basic' | 'bearer' | 'oauth'>('none');
@@ -79,6 +82,7 @@
 	/** Open a blank connection form. */
 	function beginAdd() {
 		adding = true;
+		editing = false;
 		connectionId = '';
 		connectionUrl = '';
 		auth = 'none';
@@ -91,8 +95,36 @@
 		saveError = '';
 	}
 
+	/** Open the shared form with non-secret details and a blank replacement credential. */
+	async function editConnection(id: string) {
+		beginAdd();
+		editing = true;
+		connectionId = id;
+		saving = true;
+		try {
+			const response = await fetch(
+				`${resolve('/api/settings/mcp-gateway')}?${new URLSearchParams({ edit: id })}`
+			);
+			if (!response.ok) throw new Error();
+			const details: GatewayConnectionDetails = await response.json();
+			connectionUrl = details.url;
+			auth = details.auth;
+			username = details.username ?? '';
+			issuer = details.oauth?.issuer ?? '';
+			clientId = details.oauth?.clientId ?? '';
+			scope = details.oauth?.scope ?? '';
+			detailsRevision = details.revision;
+		} catch {
+			adding = false;
+			notice = '';
+			saveError = 'Connection details could not be loaded.';
+		} finally {
+			saving = false;
+		}
+	}
+
 	/** Save the connection with all tool access off. */
-	async function addConnection() {
+	async function saveConnection() {
 		if (saving) return;
 		saving = true;
 		saveError = '';
@@ -101,33 +133,41 @@
 				method: 'PATCH',
 				headers: { 'Content-Type': 'application/json' },
 				body: JSON.stringify({
-					action: 'add',
+					action: editing ? 'edit' : 'add',
 					id: connectionId.trim(),
 					url: connectionUrl.trim(),
 					auth,
 					username: auth === 'basic' ? username.trim() : undefined,
-					credential: auth === 'basic' || auth === 'bearer' ? credential : undefined,
+					credential:
+						(auth === 'basic' || auth === 'bearer') && (!editing || credential)
+							? credential
+							: undefined,
 					oauth:
 						auth === 'oauth'
 							? { issuer: issuer.trim(), clientId: clientId.trim(), scope: scope.trim() }
 							: undefined,
-					revision
+					revision: editing ? detailsRevision : revision
 				})
 			});
 			const body = await response.json();
 			if (!response.ok) {
-				saveError = body.message || 'Connection could not be added.';
+				saveError = body.message || 'Connection could not be saved.';
 				return;
 			}
+			const changed = editing && body.revision !== detailsRevision;
 			receive(body);
+			results = {};
 			credential = '';
 			adding = false;
-			notice =
-				auth === 'oauth'
+			notice = editing
+				? changed
+					? 'Changes saved. Test the connection before enabling tool access again.'
+					: 'No changes to save.'
+				: auth === 'oauth'
 					? `${connectionId.trim()} added. Select Sign in to OAuth to connect.`
 					: `${connectionId.trim()} added. Test the connection to discover tools. No tools are exposed.`;
 		} catch {
-			saveError = 'Connection could not be added.';
+			saveError = 'Connection could not be saved.';
 		} finally {
 			saving = false;
 		}
@@ -264,11 +304,11 @@
 		<form
 			onsubmit={(event) => {
 				event.preventDefault();
-				void addConnection();
+				void saveConnection();
 			}}
 		>
 			<fieldset disabled={saving}>
-				<legend>Add connection</legend>
+				<legend>{editing ? 'Edit connection' : 'Add connection'}</legend>
 				<div class="connection-fields">
 					<label
 						>Connection ID <input
@@ -276,6 +316,7 @@
 							maxlength="32"
 							pattern="[a-z0-9]+(\x2d[a-z0-9]+)*"
 							placeholder="jenkins"
+							readonly={editing}
 							bind:value={connectionId}
 						/></label
 					>
@@ -305,7 +346,7 @@
 							<input
 								type="password"
 								autocomplete="new-password"
-								required
+								required={!editing}
 								maxlength="4096"
 								bind:value={credential}
 							/>
@@ -336,7 +377,19 @@
 						</p>
 					{/if}
 				</div>
-				<p>Transport: Streamable HTTP. The connection starts disabled with no tools exposed.</p>
+				{#if editing}
+					<p>
+						Saving changes disables this connection. Changing the URL, authentication type, or
+						account also clears tool approvals.
+					</p>
+					{#if auth === 'basic' || auth === 'bearer'}<p>
+							Enter a new credential to rotate it or change the connection details. The stored value
+							is never displayed.
+						</p>{/if}
+					{#if auth === 'oauth'}<p>Sign in again after saving changes to the connection.</p>{/if}
+				{:else}<p>
+						Transport: Streamable HTTP. The connection starts disabled with no tools exposed.
+					</p>{/if}
 				{#if auth !== 'none'}<p>
 						Use HTTPS for the server URL. DevHarbour stores this credential privately and never
 						displays it again.
@@ -357,6 +410,7 @@
 		</form>
 	{/if}
 
+	{#if saveError && !adding && !draft}<p role="alert">{saveError}</p>{/if}
 	{#if oauthError}<p role="alert">{oauthError}</p>{/if}
 	{#if notice}<p role="status">{notice}</p>{/if}
 	{#if loading}<p role="status">Loading connections…</p>
@@ -382,6 +436,11 @@
 								onclick={() => signIn(row.id)}>Sign in to OAuth</button
 							>
 						{/if}
+						{#if editable}<button
+								type="button"
+								disabled={saving || !!draft || adding || signingIn || !!checking}
+								onclick={() => editConnection(row.id)}>Edit connection</button
+							>{/if}
 						{#if editable}<button
 								type="button"
 								onclick={() => edit(row)}
