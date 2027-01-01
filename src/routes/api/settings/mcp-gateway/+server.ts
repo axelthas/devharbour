@@ -48,7 +48,7 @@ export const POST: RequestHandler = async ({ request }) => {
 	}
 };
 
-/** Persist and apply only the policy for one configured connection. */
+/** Add a host-approved connection or apply one configured connection’s policy. */
 export const PATCH: RequestHandler = async ({ request }) => {
 	try {
 		const body = await settingsBody(request);

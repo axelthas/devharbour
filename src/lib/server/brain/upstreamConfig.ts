@@ -120,7 +120,7 @@ async function readManifest(config = process.env.DEVHARBOUR_CONFIG) {
 		};
 	} catch (error) {
 		if (error && typeof error === 'object' && 'code' in error && error.code === 'ENOENT')
-			return { rows: [], revision: '', path: null };
+			return { rows: [], revision: '', path };
 		throw Object.assign(new Error('MCP gateway configuration is invalid or unreadable.'), {
 			cause: error
 		});
@@ -137,10 +137,39 @@ function redact({ id, enabled, audiences, allowed }: Connection): GatewayConnect
 	return { id, enabled, audiences, allowed };
 }
 
+/** Read host-approved destinations separately from the live policy manifest. */
+async function approvedTargets(config = process.env.DEVHARBOUR_CONFIG): Promise<Connection[]> {
+	if (!config || !isAbsolute(config)) return [];
+	try {
+		return parseConnections(
+			JSON.parse(await privateFile(join(dirname(config), 'mcp-targets.json'), MAX_CONFIG_BYTES))
+		);
+	} catch (error) {
+		if (error && typeof error === 'object' && 'code' in error && error.code === 'ENOENT') return [];
+		throw Object.assign(new Error('Approved MCP targets could not be read.'), { cause: error });
+	}
+}
+
+/** Show only the IDs of host-approved targets that are not already configured. */
+async function settingsView(
+	rows: Connection[],
+	revision: string,
+	editable: boolean,
+	config?: string
+): Promise<GatewaySettingsView> {
+	const available =
+		editable && rows.length < MAX_CONNECTIONS
+			? (await approvedTargets(config).catch(() => []))
+					.filter((target) => !rows.some((row) => row.id === target.id))
+					.map(({ id }) => id)
+			: [];
+	return { connections: rows.map(redact), available, revision, editable };
+}
+
 /** Report the current policy and the version that an editor must apply against. */
 export async function gatewaySettingsView(): Promise<GatewaySettingsView> {
 	const { rows, revision, path } = await readManifest();
-	return { connections: rows.map(redact), revision, editable: !!path && !!runtime.apply };
+	return settingsView(rows, revision, !!path && !!runtime.apply);
 }
 
 /** Only a fixed name derived from a validated ID can identify a credential file. */
@@ -314,6 +343,22 @@ export function startGatewayEditor(stage: Stage, config = process.env.DEVHARBOUR
 			const { rows, revision, path } = await readManifest(config);
 			if (!path || body.revision !== revision)
 				throw new GatewayEditError('Configuration changed. Reload before applying.', 409);
+			if (body.action === 'add') {
+				if (Object.keys(body).length !== 3 || typeof body.id !== 'string' || body.id.length > 32)
+					throw new GatewayEditError('An approved target ID is required.');
+				if (rows.length >= MAX_CONNECTIONS || rows.some((item) => item.id === body.id))
+					throw new GatewayEditError('Connection already exists or the gateway is full.', 409);
+				const target = (await approvedTargets(config)).find((item) => item.id === body.id);
+				if (!target) throw new GatewayEditError('Target is not approved on the host.', 404);
+				// Adding a connection must not contact it or publish any tools.
+				const updated: Connection[] = [
+					...rows,
+					{ ...target, enabled: false, audiences: [], allowed: [] }
+				];
+				const savedRevision = await persist(path, updated, revision, config);
+				return settingsView(updated, savedRevision, true, config);
+			}
+
 			const row = rows.find((item) => item.id === body.id);
 			if (!row) throw new GatewayEditError('Connection not configured.', 404);
 			const change = editedConnection(body, row);
@@ -366,7 +411,7 @@ export function startGatewayEditor(stage: Stage, config = process.env.DEVHARBOUR
 			const savedRevision = await persist(path, updated, revision, config);
 			publish();
 			providers = next;
-			return { connections: updated.map(redact), revision: savedRevision, editable: true };
+			return settingsView(updated, savedRevision, true, config);
 		} finally {
 			busy = false;
 		}

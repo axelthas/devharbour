@@ -8,6 +8,9 @@
 		type GatewayProbe
 	} from './mcpGateway';
 	let rows = $state<GatewayConnection[]>([]);
+	let available = $state<string[]>([]);
+	let adding = $state(false);
+	let selected = $state('');
 	let revision = $state('');
 	let editable = $state(false);
 	let draft = $state<GatewayConnection | null>(null);
@@ -61,9 +64,44 @@
 	/** Update the display and concurrency version from one server response. */
 	function receive(view: GatewaySettingsView) {
 		rows = view.connections;
+		available = view.available;
 		revision = view.revision;
 		editable = view.editable;
 	}
+	/** Show the currently available host-approved targets. */
+	function beginAdd() {
+		adding = true;
+		selected = '';
+		notice = '';
+		saveError = '';
+	}
+
+	/** Save the selected target with all tool access off. */
+	async function addConnection() {
+		if (!selected || saving) return;
+		saving = true;
+		saveError = '';
+		try {
+			const response = await fetch(resolve('/api/settings/mcp-gateway'), {
+				method: 'PATCH',
+				headers: { 'Content-Type': 'application/json' },
+				body: JSON.stringify({ action: 'add', id: selected, revision })
+			});
+			const body = await response.json();
+			if (!response.ok) {
+				saveError = body.message || 'Connection could not be added.';
+				return;
+			}
+			receive(body);
+			adding = false;
+			notice = `${selected} added. Test the connection to discover tools. No tools are exposed.`;
+		} catch {
+			saveError = 'Connection could not be added.';
+		} finally {
+			saving = false;
+		}
+	}
+
 	/** Start a policy draft without changing the deployed settings. */
 	function edit(row: GatewayConnection) {
 		draft = { ...row, allowed: [...row.allowed], audiences: [...row.audiences] };
@@ -110,16 +148,53 @@
 
 <div class="gateway">
 	<div class="heading">
-		<strong>Upstream connections</strong><button
-			type="button"
-			onclick={reload}
-			disabled={loading || !!checking || !!draft}>Reload list</button
-		>
+		<strong>Upstream connections</strong>
+		<div class="actions">
+			{#if editable}<button
+					type="button"
+					onclick={beginAdd}
+					disabled={loading || !!checking || !!draft || adding}>Add connection</button
+				>{/if}
+			<button type="button" onclick={reload} disabled={loading || !!checking || !!draft || adding}
+				>Reload list</button
+			>
+		</div>
 	</div>
 	<p>
 		DevHarbour serves approved tools on its existing <code>/mcp</code> endpoint. Addresses and credentials
 		stay on the host. Edit tool access here and apply it without restarting.
 	</p>
+	{#if adding}
+		<fieldset disabled={saving}>
+			<legend>Add connection</legend>
+			{#if available.length}
+				<label
+					>Approved upstream <select bind:value={selected}>
+						<option value="">Select a server</option>
+						{#each available as id (id)}<option value={id}>{id}</option>{/each}
+					</select></label
+				>
+				<p>New connections start disabled. This does not expose any tools.</p>
+			{:else}
+				<p>
+					No unused approved targets are available. Check <code>mcp-targets.json</code> on the host and
+					reload the list.
+				</p>
+			{/if}
+			<div class="actions">
+				<button
+					type="button"
+					onclick={() => {
+						adding = false;
+						saveError = '';
+					}}>Cancel</button
+				>
+				<button type="button" onclick={addConnection} disabled={!selected}>Save connection</button>
+			</div>
+			{#if saveError}<p role="alert">{saveError}</p>{/if}
+		</fieldset>
+	{/if}
+
 	{#if notice}<p role="status">{notice}</p>{/if}
 	{#if loading}<p role="status">Loading connections…</p>
 	{:else if failure}<p role="alert">Could not read the gateway configuration.</p>
@@ -134,11 +209,13 @@
 						<button
 							type="button"
 							onclick={() => probe(row.id)}
-							disabled={!!checking || saving || reviewing}
+							disabled={!!checking || saving || reviewing || adding}
 							>{checking === row.id ? 'Testing…' : 'Test connection'}</button
 						>
-						{#if editable}<button type="button" onclick={() => edit(row)} disabled={!!draft}
-								>Edit policy</button
+						{#if editable}<button
+								type="button"
+								onclick={() => edit(row)}
+								disabled={!!draft || adding}>Edit policy</button
 							>{/if}
 					</div>
 				</div>
@@ -261,6 +338,7 @@
 		max-height: 14rem;
 		overflow: auto;
 	}
+	select,
 	button {
 		border: 1px solid var(--settings-edge);
 		color: var(--s-button-fg, inherit);

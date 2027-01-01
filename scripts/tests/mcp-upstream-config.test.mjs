@@ -23,8 +23,10 @@ async function files(t) {
 /** Serve one status tool without accessing a real upstream. */
 async function fixture(t) {
 	const toolCalls = [];
+	const requests = [];
 	let available = true;
 	const server = createServer(async (request, response) => {
+		requests.push(request.method);
 		if (!available) return response.writeHead(503).end();
 		if (request.method !== 'POST') return response.writeHead(405).end();
 		let body = '';
@@ -56,6 +58,7 @@ async function fixture(t) {
 	return {
 		url: `http://127.0.0.1:${server.address().port}/mcp`,
 		toolCalls,
+		requests,
 		offline: () => {
 			available = false;
 		}
@@ -148,9 +151,21 @@ test('built Settings applies and persists approved policies on the running MCP l
 		{ mode: 0o600 }
 	);
 	await writeFile(join(home, 'password'), password, { mode: 0o600 });
-	await writeFile(manifest, JSON.stringify([{ id: 'fixture', url: upstream.url }]), {
-		mode: 0o600
-	});
+	await writeFile(
+		join(home, 'mcp-targets.json'),
+		JSON.stringify([
+			{
+				id: 'fixture',
+				url: upstream.url,
+				enabled: true,
+				audiences: ['remote'],
+				allowed: ['getStatus']
+			}
+		]),
+		{
+			mode: 0o600
+		}
+	);
 	const port = await freePort();
 	const origin = `http://127.0.0.1:${port}`;
 	const mcpPort = await freePort();
@@ -202,11 +217,30 @@ test('built Settings applies and persists approved policies on the running MCP l
 	assert.ok(cookie, 'fixture sign-in did not issue a session');
 	const Cookie = cookie.split(';', 1)[0];
 	const list = await fetch(api, { headers: { Cookie } });
-	const initial = await list.json();
-	assert.equal(initial.editable, true);
+	const empty = await list.json();
+	assert.equal(empty.editable, true);
+	assert.deepEqual(empty.connections, []);
+	assert.deepEqual(empty.available, ['fixture']);
+	const add = (body, site = origin) =>
+		fetch(api, {
+			method: 'PATCH',
+			headers: { Cookie, Origin: site, 'Content-Type': 'application/json' },
+			body: JSON.stringify({ action: 'add', revision: empty.revision, ...body })
+		});
+	assert.equal((await add({ id: 'fixture' }, 'https://untrusted.invalid')).status, 403);
+	assert.equal((await add({ id: 'fixture', url: 'http://example.invalid' })).status, 400);
+	assert.equal((await add({ id: 'unapproved' })).status, 404);
+	const created = await add({ id: 'fixture' });
+	assert.equal(created.status, 200);
+	const initial = await created.json();
+	assert.deepEqual(initial.available, []);
 	assert.deepEqual(initial.connections, [
 		{ id: 'fixture', enabled: false, audiences: [], allowed: [] }
 	]);
+	assert.equal(upstream.requests.length, 0);
+	assert.equal((await stat(manifest)).mode & 0o777, 0o600);
+	assert.equal((await add({ id: 'fixture', revision: initial.revision })).status, 409);
+
 	/** Post one probe to the fixture dashboard. */
 	const post = (value, site = origin) =>
 		fetch(api, {
