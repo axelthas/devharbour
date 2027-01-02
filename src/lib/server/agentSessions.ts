@@ -122,6 +122,14 @@ export function agentMetadata(
 	return { devharbour: { agent: true, worksIn, tools, allowed } };
 }
 
+/** Externally launched Brimi chats keep the chat-only permission profile. */
+export function isExternalBrimiSession(info: unknown): boolean {
+	return (
+		(info as { metadata?: { devharbour?: { externalBrimi?: unknown } } } | undefined)?.metadata
+			?.devharbour?.externalBrimi === true
+	);
+}
+
 /** Tool access of a session; sessions from before tools existed get the defaults. */
 export function toolsOf(info: unknown): AgentTools {
 	const value = (info as { metadata?: { devharbour?: { tools?: unknown } } } | undefined)?.metadata

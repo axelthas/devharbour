@@ -227,13 +227,40 @@ Call `set_session` again with the same `work_id` to change the overall goal.
 Older tool calls retain the goal that was current when they started.
 
 Tools that change state require `work_id` and a short, nonblank call `goal`.
-Read-only tools accept both fields but do not require them. A read without a work
-ID appears as unattributed. Older clients must refresh their tool definitions
-and start a work session before using an acting tool. The work ID is display
-metadata only. It does not prove agent identity or change any grant,
-authorization, or terminal takeover rule. Do not include secrets in names or
+Read-only tools accept both fields but normally do not require them. A read without a work
+ID appears as unattributed. `brimi_read` requires the originating work ID. Older clients must refresh their tool definitions
+and start a work session before using an acting tool. The work ID does not prove agent identity or change any container grant or terminal takeover rule. Remote Brimi uses it to scope access to chats created by that work. Do not include secrets in names or
 goals. Work sessions are bounded and process-local. Start a new one after a
 server restart or when the server no longer recognizes its ID.
+
+### Native Brimi chats from an external AI
+
+The authenticated external MCP listener can create a native Brimi chat without
+opening the browser or a terminal. The local MCP listener used by Brimi does not
+expose these operations. The chat appears in Brimi history and its link requires
+normal dashboard sign-in. The response uses the configured dashboard `ORIGIN`
+when available and otherwise returns a relative dashboard link.
+
+| Tool           | Purpose                                                                                                                                                                                                     |
+| -------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `brimi_create` | Create an idle chat by title. Return the session ID and dashboard link.                                                                                                                                     |
+| `brimi_send`   | Queue text in the chat and return the message ID.                                                                                                                                                           |
+| `brimi_read`   | Return busy state, inbox count and the latest ten messages, newest first. Use the returned cursor for older messages. Only visible user and assistant text is returned, up to 3,500 characters per message. |
+| `brimi_stop`   | Request an interrupt. The chat and transcript remain visible.                                                                                                                                               |
+
+All four use the same `work_id`. Create and send also require a client-generated
+`request_id`. Reuse that ID with identical input after uncertain delivery, not
+for new content. A request with an uncertain result is not replayed automatically.
+The external handle lasts up to four hours and does not survive a dashboard
+restart. Chats remain in normal Brimi history. Each work session can create up to
+eight remote chats; each chat accepts up to 64 remote messages.
+
+These chats are text-only. The caller's container and browser grants do not
+carry over. Neither the caller nor the chat can grant tools or attach to a
+pre-existing Brimi chat. The operator can open the conversation, send messages,
+stop it or archive it in Brimi. Archive prevents further remote interaction.
+Start a separate native chat to use tools. Goals and operation outcomes appear
+in Brain activity; message content stays in the Brimi transcript.
 
 ## Autogrant
 

@@ -94,7 +94,8 @@ export function createMcpUpstreams(reserved: readonly ToolDefinition[] = []) {
 							return unavailable();
 						}
 					},
-					[...extra, ...Array.from(routes.values(), (route) => route.definition)]
+					[...extra, ...Array.from(routes.values(), (route) => route.definition)],
+					audience
 				);
 			};
 		}

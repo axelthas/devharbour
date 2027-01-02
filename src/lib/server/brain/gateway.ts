@@ -150,10 +150,14 @@ function readBody(request: IncomingMessage): Promise<string> {
 /** Create the listener. The caller decides the port and address. */
 export function createBrainServer(
 	settings: BrainSettings,
-	handle: (message: unknown) => Promise<JsonRpcResponse | null> = handleMcpMessage,
+	handle: ((message: unknown) => Promise<JsonRpcResponse | null>) | undefined = undefined,
 	registerGateway = true,
 	localOnly = false
 ): Server {
+	const handleMessage =
+		handle ??
+		((message: unknown) =>
+			handleMcpMessage(message, undefined, [], localOnly ? 'local' : 'remote'));
 	const gateway = { publicUrl: settings.publicUrl, localOnly };
 	if (registerGateway) brainState.gateway = gateway;
 	let active = 0;
@@ -335,8 +339,10 @@ export function createBrainServer(
 				recordingScope.run(recordings, () =>
 					screenshotFileScope.run(files, () =>
 						publicFiles && origin
-							? publicScreenshotScope.run({ files: publicFiles, origin }, () => handle(message))
-							: handle(message)
+							? publicScreenshotScope.run({ files: publicFiles, origin }, () =>
+									handleMessage(message)
+								)
+							: handleMessage(message)
 					)
 				);
 			const dispatchUpload = () =>

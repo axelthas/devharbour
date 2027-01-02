@@ -16,6 +16,7 @@
  * its page, and `navigate_browser` opens dashboard paths when the grant allows input.
  */
 import { randomUUID } from 'node:crypto';
+import { BRIMI_TOOLS, BrimiError, runBrimi } from './brimi.js';
 import { uploadScope } from './uploads.js';
 import { MAX_UPLOAD_BYTES, UploadError } from '../containerUpload.js';
 import {
@@ -145,6 +146,7 @@ const DISPLAY_PROPERTIES = {
 const DISPLAY_ARGUMENTS = ['target_id', 'brighten', 'quality', 'delivery', 'crop'];
 
 const TOOL_DEFINITIONS: ToolDefinition[] = [
+	...BRIMI_TOOLS,
 	{
 		name: 'prepare_file_upload',
 		title: 'Prepare a container file upload',
@@ -848,15 +850,17 @@ export async function callTool(name: string, input: unknown): Promise<ToolResult
 			throw new ToolInputError('Set an overall goal with set_session and pass work_id.');
 		policyFailure = undefined;
 		if (name === 'execute') args.goal = links.goal;
-		const result = await runTool(
-			name,
-			args,
-			(value, description) => {
-				target = value;
-				detail = description;
-			},
-			links
-		);
+		const result = name.startsWith('brimi_')
+			? await brimiTool(name, args, work)
+			: await runTool(
+					name,
+					args,
+					(value, description) => {
+						target = value;
+						detail = description;
+					},
+					links
+				);
 		recordAudit({
 			callId,
 			work,
@@ -871,6 +875,7 @@ export async function callTool(name: string, input: unknown): Promise<ToolResult
 	} catch (cause) {
 		const known =
 			cause instanceof ToolInputError ||
+			cause instanceof BrimiError ||
 			cause instanceof UploadError ||
 			cause instanceof BrainAccessError ||
 			cause instanceof ScreenshotError ||
@@ -893,6 +898,12 @@ export async function callTool(name: string, input: unknown): Promise<ToolResult
 		if (!known) console.error('[brain] tool failed', cause);
 		return failure(message);
 	}
+}
+
+/** Check the work binding for reads as well as mutations. Never audit transcript text. */
+async function brimiTool(name: string, args: Arguments, work: BrainWorkContext | undefined) {
+	if (!work) throw new ToolInputError('Pass the work_id that created the Brimi chat.');
+	return success(await runBrimi(name, args, work.id));
 }
 
 /**

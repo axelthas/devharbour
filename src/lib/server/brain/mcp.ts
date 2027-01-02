@@ -43,8 +43,13 @@ function isObject(value: unknown): value is Record<string, unknown> {
 export async function handleMcpMessage(
 	message: unknown,
 	call: ToolCaller = callTool,
-	extra: readonly ToolDefinition[] = []
+	extra: readonly ToolDefinition[] = [],
+	audience: 'local' | 'remote' = 'remote'
 ): Promise<JsonRpcResponse | null> {
+	const builtIn =
+		audience === 'remote'
+			? BRAIN_TOOLS
+			: BRAIN_TOOLS.filter((tool) => !tool.name.startsWith('brimi_'));
 	if (Array.isArray(message)) return rpcError(null, -32600, 'Batch requests are not supported');
 	if (!isObject(message) || message.jsonrpc !== '2.0')
 		return rpcError(null, -32600, 'Invalid JSON-RPC message');
@@ -77,20 +82,22 @@ export async function handleMcpMessage(
 						protocolVersion,
 						capabilities: { tools: { listChanged: false } },
 						serverInfo: SERVER_INFO,
-						instructions: INSTRUCTIONS
+						instructions:
+							audience === 'remote'
+								? `${INSTRUCTIONS} Use brimi_create for a native chat, not a shell. Keep the same work_id for brimi_send, brimi_read and brimi_stop.`
+								: INSTRUCTIONS
 					}
 				};
 			}
 			case 'ping':
 				return { jsonrpc: '2.0', id, result: {} };
 			case 'tools/list':
-				return { jsonrpc: '2.0', id, result: { tools: [...BRAIN_TOOLS, ...extra] } };
+				return { jsonrpc: '2.0', id, result: { tools: [...builtIn, ...extra] } };
 			case 'tools/call': {
 				const name = params.name;
 				if (
 					typeof name !== 'string' ||
-					(!BRAIN_TOOLS.some((tool) => tool.name === name) &&
-						!extra.some((tool) => tool.name === name))
+					(!builtIn.some((tool) => tool.name === name) && !extra.some((tool) => tool.name === name))
 				)
 					return rpcError(id, -32602, `Unknown tool: ${String(name).slice(0, 64)}`);
 				return { jsonrpc: '2.0', id, result: await call(name, params.arguments) };

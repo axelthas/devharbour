@@ -29,6 +29,7 @@ import {
 	publicAgentTurn,
 	createScratch,
 	isAgentSession,
+	isExternalBrimiSession,
 	listArtifacts,
 	readArtifact,
 	scratchOf,
@@ -530,6 +531,11 @@ export const POST: RequestHandler = async ({ request }) => {
 	}
 	const { base, info } = await agentSession(body.session);
 	const editor = artifactEditorOf(info);
+	if (
+		isExternalBrimiSession(info) &&
+		['tools', 'worksIn', 'permission', 'agent'].includes(String(body.action))
+	)
+		error(403, 'External Brimi chats are chat-only. Start a separate chat to enable tools.');
 	if (editor && ['tools', 'worksIn', 'permission', 'agent'].includes(String(body.action)))
 		error(403, 'Artifact editing access is fixed to this artifact.');
 	if (body.action === 'prompt') {
