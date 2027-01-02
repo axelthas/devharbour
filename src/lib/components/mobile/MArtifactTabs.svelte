@@ -14,7 +14,7 @@
 	{#each links as link (link.id)}
 		<a
 			href={link.href}
-			data-sveltekit-preload-data="off"
+			data-sveltekit-preload-data="false"
 			aria-current={current === link.id ? 'page' : undefined}
 			class="grid min-h-11 place-items-center rounded-lg {current === link.id
 				? 'bg-m-surface text-m-ink shadow-sm'

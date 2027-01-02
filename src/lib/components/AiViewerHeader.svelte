@@ -18,7 +18,7 @@
 		<span class="service-name">{label}</span>
 	</div>
 	<nav class="bar-right" aria-label="Viewer actions">
-		<a class="btn" href={resolve('/')}><LayoutDashboard size={14} />Dashboard</a>
+		<a class="btn" href={resolve('/(desktop)')}><LayoutDashboard size={14} />Dashboard</a>
 	</nav>
 </header>
 

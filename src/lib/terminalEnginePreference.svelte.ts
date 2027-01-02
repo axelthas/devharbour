@@ -2,7 +2,7 @@
  * Engine for new shell tabs (#42): the engine of the most recent switch.
  * The value is a non-sensitive UI preference stored only in this browser.
  */
-import { browser } from '$app/environment';
+import { browser } from '$app/env';
 import {
 	DEFAULT_TERMINAL_ENGINE,
 	TERMINAL_ENGINE_STORAGE_KEY,

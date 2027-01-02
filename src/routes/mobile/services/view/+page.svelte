@@ -138,7 +138,7 @@
 			},
 			page.url.hostname
 		);
-		void goto(resolve(href), { replaceState: true, noScroll: true });
+		void goto(resolve(href), { replace: true, reset: false });
 	}
 
 	function reload() {
@@ -148,7 +148,7 @@
 
 	/** The address that another browser opens: the direct URL, else the embedded one. */
 	const address = $derived(
-		viewer.directUrl ?? (viewer.target ? new URL(viewer.target, page.url).href : '')
+		viewer.directUrl ?? (viewer.target ? new URL(viewer.target, page.url.href).href : '')
 	);
 
 	async function copyAddress() {

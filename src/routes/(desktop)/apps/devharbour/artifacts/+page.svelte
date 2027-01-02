@@ -212,7 +212,7 @@
 	const draft = $derived(
 		page.url.searchParams.get('working') === '1' || page.url.searchParams.get('draft') === '1'
 	);
-	const library = resolve('/apps/devharbour/artifacts');
+	const library = resolve('/(desktop)/apps/devharbour/artifacts');
 	const stripTab =
 		'inline-flex h-8 shrink-0 items-center gap-1.5 rounded-t-md border-t-2 border-transparent px-3 opacity-75 hover:bg-[#d8dee9]/70 hover:opacity-100 dark:hover:bg-[#434c5e]/60';
 	const stripTabOn = 'border-t-[#5e81ac]! bg-[#eceff4] opacity-100! dark:bg-[#2e3440]';
@@ -698,7 +698,7 @@
 			type="button"
 			onclick={() => forkDialog?.showModal()}><GitFork size={14} /> Fork to edit</button
 		>
-	{:else}<a class={btn} href={`${resolve('/apps/devharbour/artifacts')}?view=marketplace`}
+	{:else}<a class={btn} href={`${resolve('/(desktop)/apps/devharbour/artifacts')}?view=marketplace`}
 			>Find source in Marketplace</a
 		>{/if}
 {/snippet}
@@ -1260,7 +1260,7 @@
 	<section class="h-full overflow-auto p-6" aria-label="Review Git install">
 		<div class="mx-auto max-w-3xl space-y-4">
 			<a
-				href={resolve('/apps/devharbour/artifacts')}
+				href={resolve('/(desktop)/apps/devharbour/artifacts')}
 				class="inline-flex items-center gap-1 text-sm underline"><ArrowLeft size={16} /> Library</a
 			>
 			<h2 class="text-2xl font-semibold">
@@ -1398,7 +1398,7 @@
 			>
 			{#if detail.session}<a
 					class={btn}
-					href={`${resolve('/apps/devharbour/agent')}?${new URLSearchParams({ session: detail.session })}`}
+					href={`${resolve('/(desktop)/apps/devharbour/agent')}?${new URLSearchParams({ session: detail.session })}`}
 					><Bot size={14} /> Continue in Agent</a
 				>{/if}
 			{@render inspectorToggle(detail.id)}
@@ -1503,7 +1503,7 @@
 				<a
 					class="{segment} inline-flex items-center gap-1.5"
 					href={`${library}?view=marketplace`}
-					data-sveltekit-preload-data="off"
+					data-sveltekit-preload-data="false"
 					aria-current={view === 'marketplace' ? 'page' : undefined}
 					><Store size={13} /> Marketplace</a
 				>
@@ -1589,7 +1589,7 @@
 							>
 								<a
 									href={variant.href}
-									data-sveltekit-preload-data="off"
+									data-sveltekit-preload-data="false"
 									class="block overflow-hidden rounded-t-xl hover:opacity-90 focus-visible:ring-2 focus-visible:ring-[#5e81ac]"
 									aria-label={`Open ${variant.name} in DevHarbour`}
 								>
@@ -1747,7 +1747,7 @@
 								<button type="button" class={primary} onclick={() => openCreate('template')}
 									><Plus size={16} /> New web app</button
 								>
-								<a class={btn} href={resolve('/apps/devharbour/agent')}
+								<a class={btn} href={resolve('/(desktop)/apps/devharbour/agent')}
 									><Bot size={16} /> Open Agent</a
 								>
 							</div>
@@ -1961,8 +1961,9 @@
 			</form>
 		{/if}
 		<p class="border-t border-[#d8dee9] pt-3 text-xs opacity-70 dark:border-[#434c5e]">
-			Pages come from Agent sessions. <a class="underline" href={resolve('/apps/devharbour/agent')}
-				>Open Agent</a
+			Pages come from Agent sessions. <a
+				class="underline"
+				href={resolve('/(desktop)/apps/devharbour/agent')}>Open Agent</a
 			>
 		</p>
 	</div>
@@ -2369,7 +2370,7 @@
 				<a
 					class="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-xs opacity-80 hover:bg-[#e5e9f0] hover:opacity-100 dark:hover:bg-[#434c5e]"
 					aria-label="Refresh versions"
-					data-sveltekit-preload-data="off"
+					data-sveltekit-preload-data="false"
 					href={`${library}?${new URLSearchParams({ app: card.id, inspector: 'versions', refreshVersions: '1', ...(draft ? { working: '1' } : {}) })}`}
 					><RefreshCw size={12} /> Refresh</a
 				>

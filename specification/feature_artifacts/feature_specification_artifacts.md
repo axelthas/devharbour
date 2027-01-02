@@ -80,7 +80,7 @@ DevHarbour has exactly two artifact kinds. Each kind has a fixed contract.
 | Kind    | Content                                                                                                | Network                                        | Runs in                                 |
 | ------- | ------------------------------------------------------------------------------------------------------ | ---------------------------------------------- | --------------------------------------- |
 | Page    | One self-contained HTML file with inline CSS and JavaScript                                            | None. The current artifact CSP blocks requests | A sandboxed frame with an opaque origin |
-| Web app | A SvelteKit 2 project from the DevHarbour template: Svelte 5, TypeScript, Tailwind CSS 4, adapter-node | Only the services bound to its needs           | Its own runner container                |
+| Web app | A SvelteKit 3 project from the DevHarbour template: Svelte 5, TypeScript, Tailwind CSS 4, adapter-node | Only the services bound to its needs           | Its own runner container                |
 
 - The agent must create artifacts through DevHarbour MCP tools whose schema names the kind
   as `page` or `webapp`. DevHarbour must refuse any other kind.

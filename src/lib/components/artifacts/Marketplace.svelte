@@ -4,7 +4,7 @@
 	import { page } from '$app/state';
 	import { untrack } from 'svelte';
 	import { fade, fly } from 'svelte/transition';
-	import type { SubmitFunction } from '@sveltejs/kit';
+	import type { SubmitFunction } from '$app/forms';
 	import {
 		Check,
 		Download,
@@ -50,7 +50,7 @@
 	}
 
 	let { listing, market, apps, query, pending, submit, message }: Props = $props();
-	const library = resolve('/apps/devharbour/artifacts');
+	const library = resolve('/(desktop)/apps/devharbour/artifacts');
 	// Resolved library links, built like the card links of the library page.
 	const links = {
 		rescan: `${library}?view=marketplace&rescan=1`,
@@ -173,7 +173,7 @@
 	<span class="flex-1"></span>
 	{#if market.source && market.hasToken}
 		<!-- eslint-disable-next-line svelte/no-navigation-without-resolve -- the library path comes from resolve() -->
-		<a class="{btn} h-7 text-xs" href={links.rescan} data-sveltekit-preload-data="off"
+		<a class="{btn} h-7 text-xs" href={links.rescan} data-sveltekit-preload-data="false"
 			><RefreshCw size={13} /> Rescan</a
 		>
 	{/if}
@@ -402,7 +402,7 @@
 				<form
 					method="POST"
 					action="?/marketplaceFork"
-					use:enhance={submit}
+					{@attach enhance(submit)}
 					class="min-h-0 space-y-3 overflow-auto border-t border-[#d8dee9] p-4 dark:border-[#434c5e]"
 				>
 					<input type="hidden" name="project" value={variant.projectId} />
@@ -459,7 +459,7 @@
 					<!-- eslint-disable-next-line svelte/no-navigation-without-resolve -- the library path comes from resolve() -->
 					<a class={primary} href={links.app(installed)}><Check size={14} /> Open</a>
 				{:else}
-					<form method="POST" action="?/marketplaceInstall" use:enhance={submit}>
+					<form method="POST" action="?/marketplaceInstall" {@attach enhance(submit)}>
 						<input type="hidden" name="project" value={variant.projectId} />
 						<button class={primary} disabled={pending}><Download size={14} /> Install</button>
 					</form>
@@ -496,7 +496,12 @@
 		<h2 id="marketplace-source-title" class="text-sm font-semibold">Marketplace source</h2>
 		<form method="dialog"><button class={iconBtn} aria-label="Close"><X size={16} /></button></form>
 	</div>
-	<form method="POST" action="?/marketplaceSource" use:enhance={saveSource} class="space-y-3 p-4">
+	<form
+		method="POST"
+		action="?/marketplaceSource"
+		{@attach enhance(saveSource)}
+		class="space-y-3 p-4"
+	>
 		{#if message}<p role="alert" class="rounded-md bg-[#bf616a]/10 px-2 py-1.5 text-sm">
 				{message}
 			</p>{/if}

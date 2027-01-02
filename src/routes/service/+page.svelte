@@ -61,7 +61,7 @@
 		const hostPort = allPorts?.[containerPort];
 		if (!hostPort) return;
 		const newUrl = `http://${page.url.hostname}:${hostPort}`;
-		const params = new SvelteURLSearchParams(page.url.searchParams);
+		const params = new SvelteURLSearchParams(page.url.searchParams.toString());
 		params.set('url', newUrl);
 		params.set('label', newLabel);
 		goto(resolve(`/service?${params}`), { replaceState: true });
@@ -135,7 +135,7 @@
 				</div>
 				<span class="divider"></span>
 			{/if}
-			<a href={resolve('/')} class="btn">
+			<a href={resolve('/(desktop)')} class="btn">
 				<LayoutDashboard size={14} />
 				Dashboard
 			</a>

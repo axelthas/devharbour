@@ -4,6 +4,9 @@
 	let { data, form }: PageProps = $props();
 	const title = $derived(data.app?.name ?? 'Sign in to DevHarbour');
 	const query = $derived(data.query ? `&${data.query}` : '');
+	const retryHref = $derived(
+		`${resolve('/artifact-app/[id]', { id: data.id })}/${data.query ? `?${data.query}` : ''}`
+	);
 </script>
 
 <svelte:head>
@@ -48,10 +51,8 @@
 				app ports, and your tailnet access. Local app viewing does not provide private HTTPS to a
 				phone.
 			</p>
-			<a
-				class="block py-2 font-semibold text-[#88c0d0]"
-				href={resolve(data.path)}
-				data-sveltekit-reload>Retry</a
+			<a class="block py-2 font-semibold text-[#88c0d0]" href={retryHref} data-sveltekit-reload
+				>Retry</a
 			>
 		{:else if data.running}
 			<p>The requested runner is running. Retry the private app link.</p>
@@ -67,10 +68,8 @@
 					>Start runner</button
 				>
 			</form>
-			<a
-				class="block py-2 font-semibold text-[#88c0d0]"
-				href={resolve(data.path)}
-				data-sveltekit-reload>Retry</a
+			<a class="block py-2 font-semibold text-[#88c0d0]" href={retryHref} data-sveltekit-reload
+				>Retry</a
 			>
 		{/if}
 	</section>

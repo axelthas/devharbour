@@ -40,7 +40,7 @@
 		const base = resolve('/mobile/workspaces/bootstrap/guided');
 		const href = id ? `${base}?run=${encodeURIComponent(id)}` : base;
 		// eslint-disable-next-line svelte/no-navigation-without-resolve -- resolve() output plus a query
-		void goto(href, { replaceState: true, keepFocus: true, noScroll: true });
+		void goto(href, { replace: true, reset: false });
 	}
 
 	/** Leave the setup. A finished run goes to the workspace list, which has the new folder. */
