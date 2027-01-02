@@ -9,6 +9,7 @@ import {
 	beginOAuth,
 	finishOAuth,
 	oauthCallback,
+	oauthIdentity,
 	parseOAuth,
 	saveOAuthToken
 } from '../../build/lib/server/brain/upstreamOAuth.js';
@@ -20,6 +21,23 @@ const connection = {
 	url: 'https://mcp.example.invalid/mcp',
 	oauth: parseOAuth(host, 'fixture-public', 'read')
 };
+
+test('OAuth identity binds only the exact public connection metadata', () => {
+	const identity = oauthIdentity(connection);
+	assert.equal(
+		oauthIdentity({ ...connection, oauth: { ...connection.oauth, accessToken: 'not-public' } }),
+		identity
+	);
+	for (const change of [
+		{ id: 'other' },
+		{ url: 'https://other.example.invalid/mcp' },
+		{ oauth: { ...connection.oauth, issuer: 'https://other.example.invalid/' } },
+		{ oauth: { ...connection.oauth, clientId: 'other-client' } },
+		{ oauth: { ...connection.oauth, scope: 'write' } },
+		{ version: 'a'.repeat(32) }
+	])
+		assert.notEqual(oauthIdentity({ ...connection, ...change }), identity);
+});
 
 /** Return standard discovery metadata for the disposable test provider. */
 function metadata(patch = {}) {
@@ -64,6 +82,15 @@ test('OAuth binds the code to the original session, resource, redirect URI, and 
 	await assert.rejects(
 		finishOAuth(
 			{ ...connection, url: 'https://other.example.invalid/mcp' },
+			origin,
+			'operator-one',
+			state,
+			'fixture-code'
+		)
+	);
+	await assert.rejects(
+		finishOAuth(
+			{ ...connection, version: 'a'.repeat(32) },
 			origin,
 			'operator-one',
 			state,

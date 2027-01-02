@@ -234,9 +234,9 @@ async function gatewayCredential(row: Connection, config: string): Promise<strin
 	}
 }
 
-/** OAuth files are separate from static credentials and bound to a connection identity. */
-function oauthTokenPath(config: string, row: OAuthConnection): string {
-	return join(dirname(config), `mcp-oauth-${oauthIdentity(row)}.json`);
+/** Name OAuth files by validated ID and generation; check the full binding on read. */
+function oauthTokenPath(config: string, id: string, version?: string): string {
+	return join(dirname(config), `mcp-oauth-${id}${version ? `.${version}` : ''}.json`);
 }
 
 /** Return a validated OAuth connection without accepting provider details from the request. */
@@ -278,7 +278,7 @@ export async function gatewayOAuth(
 	const ticket = await finishOAuth(row, origin, session, body.state, body.code);
 	const current = await oauthConnection(row.id, config);
 	if (oauthIdentity(current) !== ticket.identity) throw new Error('The connection changed.');
-	await saveOAuthToken(oauthTokenPath(config, current), ticket);
+	await saveOAuthToken(oauthTokenPath(config, current.id, current.version), ticket);
 	return { connected: true };
 }
 
@@ -289,7 +289,9 @@ async function endpoint(row: Connection, config?: string): Promise<UpstreamEndpo
 	if (row.oauth) {
 		const connection = { id: row.id, url: row.url, oauth: row.oauth, version: row.oauthVersion };
 		const identity = oauthIdentity(connection);
-		const saved = JSON.parse(await privateFile(oauthTokenPath(config, connection), 16_384));
+		const saved = JSON.parse(
+			await privateFile(oauthTokenPath(config, row.id, row.oauthVersion), 16_384)
+		);
 		if (
 			saved.identity !== identity ||
 			typeof saved.token !== 'string' ||
@@ -622,14 +624,7 @@ export function startGatewayEditor(stage: Stage, config = process.env.DEVHARBOUR
 						() => {}
 					);
 				if (row.oauth && config)
-					await unlink(
-						oauthTokenPath(config, {
-							id: row.id,
-							url: row.url,
-							oauth: row.oauth,
-							version: row.oauthVersion
-						})
-					).catch(() => {});
+					await unlink(oauthTokenPath(config, row.id, row.oauthVersion)).catch(() => {});
 				return settingsView(updated, saved, true);
 			}
 

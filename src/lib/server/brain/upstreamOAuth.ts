@@ -1,5 +1,5 @@
 /** OAuth for operator-managed MCP connections with a registered public client. */
-import { createHash, randomBytes } from 'node:crypto';
+import { randomBytes } from 'node:crypto';
 import { open, rename, unlink } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import {
@@ -49,18 +49,9 @@ export function parseOAuth(issuer: unknown, clientId: unknown, scope: unknown): 
 	return { issuer: httpsUrl(issuer).href, clientId, scope: scope?.trim() || undefined };
 }
 
-/** Bind client registration and saved tokens to this exact resource and issuer. */
-export function oauthIdentity(connection: OAuthConnection): string {
-	return createHash('sha256')
-		.update(
-			JSON.stringify([
-				connection.id,
-				connection.url,
-				connection.oauth,
-				...(connection.version ? [connection.version] : [])
-			])
-		)
-		.digest('hex');
+/** Serialize the public metadata that binds a sign-in and token to one connection. */
+export function oauthIdentity({ id, url, oauth, version }: OAuthConnection): string {
+	return JSON.stringify([id, url, oauth.issuer, oauth.clientId, oauth.scope, version]);
 }
 
 /** Compute the callback only from the dashboard origin already checked by its write policy. */
