@@ -27,6 +27,7 @@ const BRAIN_MODULES = [
 	'recordings',
 	'tools',
 	'mcp',
+	'upstreams',
 	'gateway',
 	'uploads',
 	'local',

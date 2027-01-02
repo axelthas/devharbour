@@ -3,6 +3,7 @@
  * Streamable HTTP transport answers each POST with one JSON response; this server never
  * opens an SSE stream and never sends requests to the client.
  */
+import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
 import { BRAIN_TOOLS, callTool, type ToolDefinition, type ToolResult } from './tools.js';
 
 export const SUPPORTED_PROTOCOL_VERSIONS = ['2025-11-25', '2025-06-18', '2025-03-26', '2024-11-05'];
@@ -23,7 +24,7 @@ export interface JsonRpcResponse {
 	error?: { code: number; message: string };
 }
 
-type ToolCaller = (name: string, input: unknown) => Promise<ToolResult>;
+type ToolCaller = (name: string, input: unknown) => Promise<ToolResult | CallToolResult>;
 
 /** Build a JSON-RPC error response. */
 function rpcError(id: JsonRpcId, code: number, message: string): JsonRpcResponse {

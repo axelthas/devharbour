@@ -83,13 +83,19 @@ export const handle: Handle = async ({ event, resolve }) => {
 	// The app launcher signs in inside its own scope and gates its data and start action.
 	if (
 		PUBLIC_PATHS.has(event.url.pathname) ||
+		event.route.id === '/api/settings/mcp-gateway/oauth/callback' ||
 		event.route.id === '/artifact-app/[id]' ||
 		event.url.pathname.startsWith('/_app/')
 	)
 		return protectDocument(await resolve(event), event.route.id);
 	const session = event.cookies.get(AUTH_COOKIE_NAME);
 	// A Brain browser acts as the operator but must not change Brain access or watch itself.
-	if (session && browserAuthTokens.has(session) && event.url.pathname.startsWith('/api/brain/'))
+	if (
+		session &&
+		browserAuthTokens.has(session) &&
+		(event.url.pathname.startsWith('/api/brain/') ||
+			event.url.pathname.startsWith('/api/settings/mcp-gateway'))
+	)
 		return new Response(
 			JSON.stringify({ message: 'The Brain browser cannot manage Brain access.' }),
 			{

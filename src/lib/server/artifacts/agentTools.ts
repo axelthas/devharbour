@@ -5,7 +5,7 @@ import { BrainAccessError, createGrant, liveGrant } from '../brain/access.js';
 import { analyzeExposure, requiresAcceptance } from '../brain/exposure.js';
 import { brainDocker, brainState } from '../brain/state.js';
 import type { BrainGrantTarget } from '../brain/access.js';
-import { handleMcpMessage } from '../brain/mcp.js';
+import { createMcpUpstreams } from '../brain/upstreams.js';
 import {
 	registerBrainWork,
 	callTool,
@@ -561,14 +561,6 @@ async function editorWork(input: unknown): Promise<ToolResult> {
 	}
 }
 
-export function handleLocalArtifactMcp(message: unknown) {
-	return handleMcpMessage(
-		message,
-		(name, args) => (name === 'artifact_work' ? editorWork(args) : dispatch(name, args)),
-		[...artifactTools, ...editorTools]
-	);
-}
-
 /** Dispatch the authenticated artifact tool set. Keep unexpected Git, Docker, or filesystem diagnostics private. */
 async function dispatch(name: string, input: unknown): Promise<ToolResult> {
 	if (!artifactTools.some((tool) => tool.name === name)) {
@@ -618,7 +610,11 @@ async function dispatch(name: string, input: unknown): Promise<ToolResult> {
 	}
 }
 
-/** Register tools on both authenticated MCP listeners. */
-export function handleArtifactMcp(message: unknown) {
-	return handleMcpMessage(message, dispatch, artifactTools);
-}
+/** Both authenticated listeners share a registry, but see separate approved catalogs. */
+export const mcpUpstreams = createMcpUpstreams([...artifactTools, ...editorTools]);
+export const handleLocalArtifactMcp = mcpUpstreams.handler(
+	'local',
+	(name, args) => (name === 'artifact_work' ? editorWork(args) : dispatch(name, args)),
+	[...artifactTools, ...editorTools]
+);
+export const handleArtifactMcp = mcpUpstreams.handler('remote', dispatch, artifactTools);

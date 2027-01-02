@@ -39,7 +39,12 @@ import {
 import { createBrainServer } from './lib/server/brain/gateway.js';
 import { startLocalAiMcp } from './lib/server/brain/local.js';
 import { resolveWebAppLaunchRunner } from './lib/server/artifacts/webapps.js';
-import { handleArtifactMcp, handleLocalArtifactMcp } from './lib/server/artifacts/agentTools.js';
+import {
+	handleArtifactMcp,
+	handleLocalArtifactMcp,
+	mcpUpstreams
+} from './lib/server/artifacts/agentTools.js';
+import { startGatewayEditor } from './lib/server/brain/upstreamConfig.js';
 import { closeAllBrowserSessions } from './lib/server/brain/browser.js';
 import { stopAllExecutions } from './lib/server/brain/executions.js';
 import {
@@ -220,6 +225,8 @@ async function closeResources() {
 		}
 	}
 }
+// Built-in tools stay available while approved upstreams are discovered.
+startGatewayEditor(mcpUpstreams.stage);
 try {
 	localAiMcp = await startLocalAiMcp(!brain, handleLocalArtifactMcp);
 	ai = startAi(localAiMcp);

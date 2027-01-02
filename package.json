@@ -15,6 +15,8 @@
 		"lint": "prettier --check . && eslint .",
 		"format": "prettier --write .",
 		"test:unit": "vitest",
+		"test:mcp-upstream:production": "node --test scripts/tests/mcp-upstream-config.test.mjs scripts/tests/mcp-upstream-oauth.test.mjs",
+		"test:mcp-upstream": "node --experimental-strip-types --test scripts/tests/mcp-upstream-http.test.mjs",
 		"test:ai": "node --experimental-strip-types --test scripts/tests/ai.test.mjs",
 		"test:brain": "node --experimental-strip-types --test scripts/tests/brain-access.test.mjs scripts/tests/brain-autogrant.test.mjs scripts/tests/brain-browser.test.mjs scripts/tests/brain-executions.test.mjs scripts/tests/brain-gateway.test.mjs scripts/tests/brain-mcp.test.mjs scripts/tests/brain-shells.test.mjs scripts/tests/brain-startup.test.mjs scripts/tests/brain-viewers.test.mjs scripts/tests/display-input.test.mjs scripts/tests/display-recording.test.mjs",
 		"test:compose": "node --experimental-strip-types --test scripts/tests/compose-sandbox.test.mjs scripts/tests/compose-query.test.mjs",
@@ -25,7 +27,7 @@
 		"test:gateway": "node --test scripts/tests/service-gateway.test.mjs && npm run test:tailscale && npm run test:ai && npm run test:brain",
 		"test:local-dock": "node --test scripts/tests/local-service-dock.test.mjs",
 		"test:tailscale": "node --experimental-strip-types --test scripts/tests/tailscale-*.test.mjs",
-		"test": "npm run test:cli && npm run test:settings && npm run test:deployment && npm run test:ssh && npm run test:ai && npm run test:brain && npm run test:compose && npm run test:terminal-engines && npm run test:unit -- --run && npm run test:e2e",
+		"test": "npm run test:cli && npm run test:settings && npm run test:deployment && npm run test:ssh && npm run test:ai && npm run test:brain && npm run test:mcp-upstream && npm run test:compose && npm run test:terminal-engines && npm run test:unit -- --run && npm run test:e2e",
 		"test:e2e": "playwright install && playwright test",
 		"test:settings:production": "node scripts/tests/settings-production.mjs",
 		"test:settings": "node --test scripts/tests/settings.test.mjs scripts/tests/apply.test.mjs",
@@ -66,6 +68,7 @@
 		"vitest-browser-svelte": "^2.1.0"
 	},
 	"dependencies": {
+		"@modelcontextprotocol/sdk": "1.32.3",
 		"@wterm/dom": "0.6.0",
 		"@xterm/addon-fit": "^0.11.0",
 		"@xterm/xterm": "^6.0.0",
