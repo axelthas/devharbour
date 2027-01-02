@@ -48,6 +48,7 @@ import {
 	preflightBrainFunnel,
 	startBrainFunnel
 } from './lib/server/brain/startup.js';
+import { DASHBOARD_UPLOAD, dashboardUpload } from './lib/server/containerUploadHttp.js';
 import { brainState } from './lib/server/brain/state.js';
 
 const PORT = parseInt(process.env.PORT ?? '3000', 10);
@@ -167,6 +168,11 @@ const server = createServer((request, response) => {
 	if (!proxyConfigured) request.headers[INTERNAL_PROTOCOL_HEADER] = 'http';
 	if (serviceGateway?.matches(request.url)) {
 		void serviceGateway.handle(request, response);
+		return;
+	}
+	const upload = DASHBOARD_UPLOAD.exec(request.url ?? '');
+	if (upload) {
+		void dashboardUpload(request, response, upload[1]);
 		return;
 	}
 	handler(request, response);

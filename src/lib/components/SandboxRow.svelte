@@ -8,6 +8,7 @@
 	import { serviceShellCommand } from '$lib/containerOpenTargets';
 	import { setDockPromotion } from '$lib/dockPromotion';
 	import BrainAccessButton from './BrainAccessButton.svelte';
+	import ContainerUpload from './ContainerUpload.svelte';
 	import ContainerScreenshot from './ContainerScreenshot.svelte';
 	import DevcontainerControls from './DevcontainerControls.svelte';
 	import PortList from './PortList.svelte';
@@ -95,11 +96,48 @@
 			showStatus('Copy failed: select the command and copy it manually.');
 		}
 	}
+	let fileUpload = $state<ContainerUpload>();
+	let fileDrag = $state(false);
+
+	/** Mark this row as the destination for desktop file drops. */
+	function dragFiles(event: DragEvent) {
+		if (
+			!transition &&
+			container.state === 'running' &&
+			event.dataTransfer?.types.includes('Files')
+		) {
+			event.preventDefault();
+			event.dataTransfer.dropEffect = 'copy';
+			fileDrag = true;
+		}
+	}
+
+	/** Send dropped files to the same destination as the row's file picker. */
+	function dropFiles(event: DragEvent) {
+		fileDrag = false;
+		if (!event.dataTransfer?.files.length) return;
+		event.preventDefault();
+		if (!transition && container.state === 'running')
+			void fileUpload?.upload(event.dataTransfer.files);
+	}
 </script>
 
 <!-- Same skeleton as a devcontainer row: chevron, identity, marks, then the action pill. -->
 <div
 	data-container-id={container.id}
+	role="group"
+	ondragover={dragFiles}
+	ondragleave={(event) => {
+		if (
+			!(event.relatedTarget instanceof Node) ||
+			!event.currentTarget.contains(event.relatedTarget)
+		)
+			fileDrag = false;
+	}}
+	ondrop={dropFiles}
+	class:outline={fileDrag}
+	class:outline-offset-[-2px]={fileDrag}
+	class:outline-[#88c0d0]={fileDrag}
 	class="transition-colors duration-300
 		{isRunning
 		? 'hover:bg-[#eceff4]/50 dark:hover:bg-[#434c5e]/50'
@@ -176,6 +214,9 @@
 					<span>{container.isPromoted ? 'In dock' : 'Add to dock'}</span>
 				</button>
 				<BrainAccessButton {container} />
+			{/if}
+			{#if !transition && container.state === 'running'}
+				<ContainerUpload bind:this={fileUpload} id={container.id} name={containerName} />
 			{/if}
 			{#if !transition && container.hasVnc && container.state === 'running'}
 				<ContainerScreenshot {container} />

@@ -36,6 +36,7 @@
 	import { serviceActions, serviceGraphic } from '$lib/servicePresentation';
 	import ServiceIdentityDialog from '$lib/components/ServiceIdentityDialog.svelte';
 	import { buildContainerVscodeUri } from '$lib/vscode';
+	import ContainerUpload from '$lib/components/ContainerUpload.svelte';
 	import BrainAccessDialog from '$lib/components/BrainAccessDialog.svelte';
 	import MBanner from '$lib/components/mobile/MBanner.svelte';
 	import MButton from '$lib/components/mobile/MButton.svelte';
@@ -250,6 +251,10 @@
 				Rebuild is unavailable: the build labels of this container are missing.
 			</p>{/if}
 	</section>
+
+	{#if running && !transition}
+		{#key container.id}<ContainerUpload id={container.id} name={container.projectName} />{/key}
+	{/if}
 
 	{#key container.id}<MContainerNetworks {container} />{/key}
 

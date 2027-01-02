@@ -408,6 +408,25 @@
 				{/if}
 			</header>
 
+			{#if group.grant && open && !compact && group.grant.kind !== 'browser'}
+				{@const uploads = (access.status?.audit ?? [])
+					.filter(
+						(entry) =>
+							entry.grantId === group.grantId &&
+							entry.tool === 'upload_file' &&
+							entry.outcome === 'ok'
+					)
+					.slice(-10)
+					.reverse()}
+				<details class="px-4 pb-2 text-xs text-[#4c566a] dark:text-[#d8dee9]/70">
+					<summary class="cursor-pointer">File inbox · {uploads.length} recent</summary>
+					{#if !uploads.length}<p class="mt-1">No recent AI uploads for this grant.</p>{/if}
+					{#each uploads as upload (upload.callId)}
+						<p class="mt-1 font-mono break-all">{upload.result}</p>
+					{/each}
+				</details>
+			{/if}
+
 			{#if group.grant && ending}
 				{@const grant = group.grant}
 				<div

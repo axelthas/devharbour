@@ -17,6 +17,7 @@
 	import NetworkChips from './NetworkChips.svelte';
 	import DevcontainerControls from './DevcontainerControls.svelte';
 	import BrainAccessButton from './BrainAccessButton.svelte';
+	import ContainerUpload from './ContainerUpload.svelte';
 	import ContainerScreenshot from './ContainerScreenshot.svelte';
 	import ServiceIdentityDialog from './ServiceIdentityDialog.svelte';
 
@@ -124,11 +125,48 @@
 			isDefault: DEFAULT_NETWORKS.has(network.name)
 		}))
 	);
+	let fileUpload = $state<ContainerUpload>();
+	let fileDrag = $state(false);
+
+	/** Mark this row as the destination for desktop file drops. */
+	function dragFiles(event: DragEvent) {
+		if (
+			!transition &&
+			container.state === 'running' &&
+			event.dataTransfer?.types.includes('Files')
+		) {
+			event.preventDefault();
+			event.dataTransfer.dropEffect = 'copy';
+			fileDrag = true;
+		}
+	}
+
+	/** Send dropped files to the same destination as the row's file picker. */
+	function dropFiles(event: DragEvent) {
+		fileDrag = false;
+		if (!event.dataTransfer?.files.length) return;
+		event.preventDefault();
+		if (!transition && container.state === 'running')
+			void fileUpload?.upload(event.dataTransfer.files);
+	}
 </script>
 
 <!-- Same skeleton as a local workspace row: chevron, identity, chips, then the action pill. -->
 <div
 	data-container-id={container.id}
+	role="group"
+	ondragover={dragFiles}
+	ondragleave={(event) => {
+		if (
+			!(event.relatedTarget instanceof Node) ||
+			!event.currentTarget.contains(event.relatedTarget)
+		)
+			fileDrag = false;
+	}}
+	ondrop={dropFiles}
+	class:outline={fileDrag}
+	class:outline-offset-[-2px]={fileDrag}
+	class:outline-[#88c0d0]={fileDrag}
 	class="transition-colors duration-300
 		{isRunning
 		? 'hover:bg-[#eceff4]/50 dark:hover:bg-[#434c5e]/50'
@@ -191,6 +229,9 @@
 				</span>
 			{/if}
 			{#if !transition}<BrainAccessButton {container} />{/if}
+			{#if !transition && container.state === 'running'}
+				<ContainerUpload bind:this={fileUpload} id={container.id} name={container.projectName} />
+			{/if}
 			{#if !transition && container.hasVnc && container.state === 'running'}
 				<ContainerScreenshot {container} />
 			{/if}

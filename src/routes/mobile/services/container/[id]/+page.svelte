@@ -41,6 +41,7 @@
 	import ServiceIdentityDialog from '$lib/components/ServiceIdentityDialog.svelte';
 	import { sandboxOwner } from '$lib/mobile/serviceContext';
 	import { buildContainerVscodeUri } from '$lib/vscode';
+	import ContainerUpload from '$lib/components/ContainerUpload.svelte';
 	import BrainAccessDialog from '$lib/components/BrainAccessDialog.svelte';
 	import MBanner from '$lib/components/mobile/MBanner.svelte';
 	import MButton from '$lib/components/mobile/MButton.svelte';
@@ -280,6 +281,10 @@
 				: 'DevHarbour does not rebuild plain Docker containers.'}
 		</p>
 	</section>
+
+	{#if running && !transition}
+		{#key container.id}<ContainerUpload id={container.id} name={container.projectName} />{/key}
+	{/if}
 
 	{#key container.id}<MContainerNetworks {container} readonly />{/key}
 

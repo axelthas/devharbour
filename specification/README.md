@@ -12,6 +12,7 @@ work log or a list of implementation steps.
 - [Local workspaces, terminals, and bootstrap](feature_bootstrap/feature_specification_bootstrap.md)
 - [Brain shell access over MCP](feature_brain_access/feature_specification_brain_access.md)
 - [Container screenshots](feature_container_screenshots/feature_specification_container_screenshots.md)
+- [Container file uploads](feature_container_uploads/feature_specification_container_uploads.md)
 - [Display input](feature_display_input/feature_specification_display_input.md)
 - [Display recording](feature_display_recording/feature_specification_display_recording.md)
 - [Compose sandboxes](feature_compose_sandbox/feature_specification_compose_sandbox.md)
