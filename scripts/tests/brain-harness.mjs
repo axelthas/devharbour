@@ -25,6 +25,7 @@ const BRAIN_MODULES = [
 	'autogrant',
 	'screenshotFiles',
 	'recordings',
+	'brimi',
 	'tools',
 	'mcp',
 	'upstreams',
@@ -48,6 +49,11 @@ export async function loadBrain() {
 	await mkdir(join(root, 'server/brain'), { recursive: true });
 	await mkdir(join(root, 'server/editor'));
 	await copyStripped('src/lib/server/editor/exec.ts', join(root, 'server/editor/exec.js'));
+	await copyStripped('src/lib/server/agentSessions.ts', join(root, 'server/agentSessions.js'));
+	await writeFile(
+		join(root, 'server/aiRuntime.js'),
+		'export const fetchAiChat = (...args) => globalThis.__brainTestChatFetch(...args);\n'
+	);
 	await copyStripped('src/lib/server/containerUpload.ts', join(root, 'server/containerUpload.js'));
 	await writeFile(join(root, 'server/docker.js'), 'export default {};\n');
 	await copyStripped('src/lib/brainTypes.ts', join(root, 'brainTypes.js'));
