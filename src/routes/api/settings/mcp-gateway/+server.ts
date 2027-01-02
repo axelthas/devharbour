@@ -56,7 +56,7 @@ export const POST: RequestHandler = async ({ request }) => {
 	}
 };
 
-/** Add an operator-configured connection or apply one configured connection’s policy. */
+/** Add, edit or remove an operator-configured connection, or apply its tool policy. */
 export const PATCH: RequestHandler = async ({ request, url }) => {
 	try {
 		const body = await settingsBody(request);

@@ -11,13 +11,17 @@ For **Basic**, enter the username and password or API token. For **Bearer token*
 To submit credentials, open DevHarbour over HTTPS or local loopback. Authenticated upstreams require HTTPS with a certificate trusted by DevHarbour. Redirects are refused. Only a human dashboard session can configure the upstream URL or credentials. Agents can call only approved tools.
 
 1. Open **Settings > MCP gateway > Add connection**. Enter a connection ID, the complete MCP endpoint URL, and the authentication type. Enter a username for Basic authentication. Select **Save connection**. DevHarbour creates or updates `mcp-upstreams.json`. The connection starts disabled with no tool approvals. No restart is necessary.
-2. Open **Settings > MCP gateway** and select **Test connection**. This discovers tools without calling or exposing them.
-3. Select **Edit policy**. Enable the connection, select the exact tools to allow, and choose **Local AI**, **Remote MCP**, or both. Start with a least-privilege service account and a single read tool.
-4. Select **Apply policy**. Review any new remote exposure before confirming. All clients with the shared Remote MCP token get the same approved remote tools.
+2. Select **Manage tools** on the connection. The tool sheet discovers tools without calling or exposing them. **Test connection** in the connection menu (**⋯**) does the same without opening the sheet.
+3. Enable the connection, choose **Local AI**, **Remote MCP**, or both, and select the exact tools to allow. **Filter tools** narrows the list. **Select all** and **Clear selection** change only the tools that the filter shows. **Selected only** shows the current selection. Start with a least-privilege service account and a single read tool.
+4. Select **Apply changes**. Review any new remote exposure before confirming. All clients with the shared Remote MCP token get the same approved remote tools.
 
 Apply writes the policy to the private manifest and updates the catalog used by the existing listeners without restarting DevHarbour. A stale edit is rejected: discard the draft, reload, and edit against the new policy. A failed discovery leaves the policy unchanged. Removing access does not require a successful upstream connection. A call already in progress can still finish. MCP clients that cache their tool catalog may need to refresh or reconnect.
 
-Connection IDs, addresses, authentication and token files remain host-managed. To remove an existing endpoint or change its address or credentials, update the host configuration and restart DevHarbour. Do not edit the manifest on the host while an operator is applying browser policy changes. The page lists saved policy, not runtime health. **Test connection** discovers tools without changing the manifest, exposing tools, or calling an upstream tool. If an upstream was unavailable at startup, test it once it recovers and apply its policy to publish it, or restart DevHarbour. The gateway does not automatically replay a failed tool invocation.
+Do not edit the manifest on the host while an operator is applying browser policy changes. The page lists saved policy, not runtime health. **Test connection** discovers tools without changing the manifest, exposing tools, or calling an upstream tool. If an upstream was unavailable at startup, test it once it recovers and apply its policy to publish it, or restart DevHarbour. The gateway does not automatically replay a failed tool invocation.
+
+## Remove a connection
+
+Open the connection menu (**⋯**) and select **Remove connection**. Confirm in the dialog. DevHarbour unpublishes the connection's tools at once, removes it from `mcp-upstreams.json`, and deletes the credential or OAuth token that Settings stored for it. A host-supplied `mcp-upstream-<id>.token` file stays. Nothing changes on the upstream server. A stale removal is rejected like any other edit.
 
 ## OAuth sign-in
 
@@ -27,4 +31,4 @@ Save the disabled connection. Select **Sign in to OAuth**, approve at the provid
 
 ## Edit a connection
 
-Select **Edit connection** to change its URL or authentication. The ID does not change. For Basic or Bearer authentication, enter a fresh credential. Stored credentials are never returned to the browser. A saved edit disables the connection immediately. Credential rotation alone preserves the tool and listener selections. Changing the URL or authentication settings clears those selections. Test the connection and re-enable it under **Edit policy**. Sign in again after changing OAuth settings.
+Select **Edit connection** to change its URL or authentication. The ID does not change. For Basic or Bearer authentication, enter a fresh credential. Stored credentials are never returned to the browser. A saved edit disables the connection immediately. Credential rotation alone preserves the tool and listener selections. Changing the URL or authentication settings clears those selections. Test the connection and re-enable it under **Manage tools**. Sign in again after changing OAuth settings.

@@ -239,6 +239,14 @@ function oauthTokenPath(config: string, id: string, version?: string): string {
 	return join(dirname(config), `mcp-oauth-${id}${version ? `.${version}` : ''}.json`);
 }
 
+/** Delete the secrets that Settings wrote for one connection. Host-supplied token files stay. */
+async function removeSecrets(path: string, config: string | undefined, row: Connection) {
+	if (row.auth === 'basic' || row.auth === 'bearer')
+		await unlink(credentialPath(dirname(path), row.id, row.credentialVersion)).catch(() => {});
+	if (row.oauth && config)
+		await unlink(oauthTokenPath(config, row.id, row.oauthVersion)).catch(() => {});
+}
+
 /** Return a validated OAuth connection without accepting provider details from the request. */
 async function oauthConnection(id: string, config: string): Promise<OAuthConnection> {
 	const row = (await connections(config)).find((item) => item.id === id);
@@ -570,6 +578,19 @@ export function startGatewayEditor(stage: Stage, config = process.env.DEVHARBOUR
 
 			const row = rows.find((item) => item.id === body.id);
 			if (!row) throw new GatewayEditError('Connection not configured.', 404);
+			if (body.action === 'remove') {
+				if (Object.keys(body).some((key) => !['action', 'revision', 'id'].includes(key)))
+					throw new GatewayEditError('Only a connection ID is accepted.');
+				// Unpublish first so no client can call a tool of a connection that no longer exists.
+				const next = providers.filter((item) => item.prefix !== row.id);
+				const publish = stage(next);
+				const updated = rows.filter((item) => item.id !== row.id);
+				const saved = await persist(path, updated, revision, config);
+				publish();
+				providers = next;
+				await removeSecrets(path, config, row);
+				return settingsView(updated, saved, true);
+			}
 			if (body.action === 'edit') {
 				const fields = [
 					'action',
@@ -619,12 +640,7 @@ export function startGatewayEditor(stage: Stage, config = process.env.DEVHARBOUR
 				);
 				publish();
 				providers = next;
-				if (row.auth === 'basic' || row.auth === 'bearer')
-					await unlink(credentialPath(dirname(path), row.id, row.credentialVersion)).catch(
-						() => {}
-					);
-				if (row.oauth && config)
-					await unlink(oauthTokenPath(config, row.id, row.oauthVersion)).catch(() => {});
+				await removeSecrets(path, config, row);
 				return settingsView(updated, saved, true);
 			}
 

@@ -341,7 +341,35 @@ test('built Settings applies and persists approved policies on the running MCP l
 		confirmRemote: true
 	});
 	assert.equal(reenabled.status, 200);
-	const reenabledRevision = (await reenabled.json()).revision;
+	let reenabledRevision = (await reenabled.json()).revision;
+
+	// Removal unpublishes the tools at once and is revision-checked like every other edit.
+	assert.equal(await named(), true);
+	const removal = { action: 'remove', id: 'fixture', revision: reenabledRevision };
+	assert.equal((await patch(removal, 'https://untrusted.invalid')).status, 403);
+	assert.equal((await patch({ ...removal, url: upstream.url })).status, 400);
+	assert.equal((await patch({ ...removal, id: 'missing' })).status, 404);
+	assert.equal((await patch({ ...removal, revision: initial.revision })).status, 409);
+	assert.equal(await named(), true);
+	const removed = await patch(removal);
+	assert.equal(removed.status, 200);
+	const removedView = await removed.json();
+	assert.deepEqual(removedView.connections, []);
+	assert.equal(await named(), false);
+	assert.ok((await rpc('tools/call', { name: 'fixture__getStatus', arguments: {} })).error);
+	assert.deepEqual(JSON.parse(await readFile(manifest, 'utf8')), []);
+	assert.deepEqual(upstream.toolCalls, ['getStatus']);
+	// Add the connection again for the revocation checks below.
+	const readded = await add({ ...connection, revision: removedView.revision });
+	assert.equal(readded.status, 200);
+	const republished = await patch({
+		...edit,
+		revision: (await readded.json()).revision,
+		confirmRemote: true
+	});
+	assert.equal(republished.status, 200);
+	assert.equal(await named(), true);
+	reenabledRevision = (await republished.json()).revision;
 
 	upstream.offline();
 	const revoked = await patch({ ...edit, revision: reenabledRevision, audiences: [] });
@@ -458,4 +486,24 @@ test('built Settings applies and persists approved policies on the running MCP l
 		})
 	});
 	assert.equal(rejected.status, 422);
+
+	// Removal deletes the credentials that Settings wrote and keeps host-supplied token files.
+	const hostToken = join(home, 'mcp-upstream-bearer.token');
+	await writeFile(hostToken, 'host-token-not-production', { mode: 0o600 });
+	let view = await (await fetch(api, { headers: { Cookie } })).json();
+	for (const id of ['basic', 'bearer', 'oauth-fixture']) {
+		const response = await patch({ action: 'remove', id, revision: view.revision });
+		assert.equal(response.status, 200);
+		view = await response.json();
+		assert.ok(!view.connections.some((row) => row.id === id));
+	}
+	await assert.rejects(readFile(rotatedPath), { code: 'ENOENT' });
+	await assert.rejects(readFile(join(home, 'mcp-upstream-bearer.credential')), {
+		code: 'ENOENT'
+	});
+	assert.equal(await readFile(hostToken, 'utf8'), 'host-token-not-production');
+	assert.deepEqual(
+		JSON.parse(await readFile(manifest, 'utf8')).map(({ id }) => id),
+		['fixture']
+	);
 });
