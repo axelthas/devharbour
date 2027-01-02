@@ -1,3 +1,4 @@
+import svelteConfig from './svelte-options.js';
 import tailwindcss from '@tailwindcss/vite';
 import { defineConfig } from 'vitest/config';
 import { playwright } from '@vitest/browser-playwright';
@@ -38,7 +39,7 @@ function terminalDevPlugin(): Plugin {
 
 export default defineConfig({
 	// wraith() keeps Wraith's worker, Wasm, and font URLs intact during dependency prebundling.
-	plugins: [tailwindcss(), sveltekit(), wraith(), terminalDevPlugin()],
+	plugins: [tailwindcss(), sveltekit(svelteConfig), wraith(), terminalDevPlugin()],
 	build: {
 		// The pixel puffin is small enough to inline. Keep it a file, so the favicon is cacheable
 		// and loads from a URL before sign-in.

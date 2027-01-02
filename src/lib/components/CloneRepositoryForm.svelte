@@ -63,7 +63,8 @@
 			An SSH URL uses the SSH agent of the host. Without an agent, select one in
 			<!-- eslint-disable svelte/no-navigation-without-resolve -- the href is already resolved --><a
 				class="underline"
-				href={`${resolve('/apps/devharbour/settings')}?section=host`}>Settings, Workspace and SSH</a
+				href={`${resolve('/(desktop)/apps/devharbour/settings')}?section=host`}
+				>Settings, Workspace and SSH</a
 			><!-- eslint-enable svelte/no-navigation-without-resolve -->.
 		{:else}
 			An HTTPS URL of a public repository works at once. A private repository needs an SSH URL, for

@@ -94,7 +94,7 @@
 	const editorHref = $derived(
 		container && inContainer
 			? resolve('/(desktop)/containers/[id]/[app]', { id: container.id, app: 'editor' })
-			: `${resolve('/apps/devharbour/editor')}?${new URLSearchParams({ folder: path })}`
+			: `${resolve('/(desktop)/apps/devharbour/editor')}?${new URLSearchParams({ folder: path })}`
 	);
 	// vscode.dev through a VS Code tunnel, when the deployment enables it.
 	const vscodeDev = useVscodeDev();

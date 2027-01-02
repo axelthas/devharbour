@@ -23,9 +23,9 @@ function selection(id: string, url: URL) {
 
 /** Render only sign-in or a recovery screen. A running app is always its own document. */
 export const load: PageServerLoad = async ({ cookies, params, url, setHeaders }) => {
-	const { launch, path, query } = selection(params.id, url);
+	const { launch, query } = selection(params.id, url);
 	setHeaders({ 'cache-control': 'private, no-store', 'referrer-policy': 'no-referrer' });
-	if (!isSessionValid(cookies.get(AUTH_COOKIE_NAME))) return { app: null, path, query };
+	if (!isSessionValid(cookies.get(AUTH_COOKIE_NAME))) return { app: null, id: params.id, query };
 	const app = await findWebAppLaunch(params.id, launch);
 	if (!app) error(404, 'This app, branch, or version is no longer installed.');
 	const target = await launchTailscaleArtifact(app.id, launch).catch(() => null);
@@ -35,14 +35,16 @@ export const load: PageServerLoad = async ({ cookies, params, url, setHeaders })
 			: launch.kind === 'branch'
 				? `Branch: ${launch.ref}`
 				: `Version: ${Object.entries(app.installedVersions ?? {}).find(([, commit]) => commit === launch.ref)?.[0] ?? launch.ref.slice(0, 12)}`;
-	if (target && url.searchParams.get('retry') !== '1') redirect(303, target);
+	if (target && url.searchParams.get('retry') !== '1') {
+		redirect(303, target, { external: [new URL(target).origin] });
+	}
 	const running = target
 		? Boolean(await resolveWebAppLaunchRunner(params.id, launch).catch(() => null))
 		: false;
 	const missingNetworks = await missingWebAppNetworks(app).catch(() => []);
 	return {
 		app: { name: app.name, commit: app.commit, label },
-		path,
+		id: params.id,
 		query,
 		target,
 		running,

@@ -1,7 +1,7 @@
 import { AUTH_COOKIE_NAME, assertAuthConfigured, isSessionValid } from '$lib/server/auth';
 import { browserAuthTokens } from '$lib/server/brain/browser';
 import { sameOrigin } from '$lib/server/requestPolicy';
-import type { Handle } from '@sveltejs/kit';
+import type { Handle } from '@sveltejs/kit/hooks';
 import { MARKETPLACE_OAUTH_CALLBACK_PATH } from '$lib/artifactMarketplace';
 import { registerAutograntHandlers } from '$lib/server/brain/autogrant';
 import { AUTOGRANT_SETTING, autograntEnabled } from '$lib/server/brain/autograntConfig';

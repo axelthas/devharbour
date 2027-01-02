@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { artifactLaunchPath, type ArtifactLaunch } from '$lib/artifactLaunch';
+	import { artifactLaunchQuery, type ArtifactLaunch } from '$lib/artifactLaunch';
 	import { resolve } from '$app/paths';
 	import { page } from '$app/state';
 	import CopyAppLink from '$lib/components/artifacts/CopyAppLink.svelte';
@@ -21,6 +21,11 @@
 	const installed = $derived(
 		[...data.apps, ...data.pages].find((item) => item.id === page.url.searchParams.get('installed'))
 	);
+	/** Resolve the route ID, retaining the trailing slash and selected runner. */
+	function launchHref(id: string, launch: ArtifactLaunch): string {
+		const query = artifactLaunchQuery(launch);
+		return `${resolve('/artifact-app/[id]', { id })}/${query ? `?${query}` : ''}`;
+	}
 </script>
 
 <MNavBar title="Artifacts" />
@@ -36,9 +41,9 @@
 			{#each apps as app (app.id)}
 				{#each app.runners as runner (`${runner.kind}:${runner.ref}`)}
 					<a
-						href={resolve(artifactLaunchPath(app.id, runner))}
+						href={launchHref(app.id, runner)}
 						data-sveltekit-reload
-						data-sveltekit-preload-data="off"
+						data-sveltekit-preload-data="false"
 						class="block w-40 shrink-0 snap-center overflow-hidden rounded-[14px] bg-m-surface"
 					>
 						<img
@@ -60,9 +65,9 @@
 
 {#snippet openRunner(id: string, name: string, launch: ArtifactLaunch, primary = false)}
 	<a
-		href={resolve(artifactLaunchPath(id, launch))}
+		href={launchHref(id, launch)}
 		data-sveltekit-reload
-		data-sveltekit-preload-data="off"
+		data-sveltekit-preload-data="false"
 		aria-label={`Open ${name}`}
 		class={primary
 			? 'grid min-h-11 shrink-0 place-items-center rounded-full bg-m-frost px-4 text-sm font-semibold text-m-on-frost'

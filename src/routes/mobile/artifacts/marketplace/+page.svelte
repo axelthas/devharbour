@@ -2,7 +2,7 @@
 	import { enhance } from '$app/forms';
 	import { resolve } from '$app/paths';
 	import { Download, GitFork, RefreshCw, Store } from 'lucide-svelte';
-	import type { SubmitFunction } from '@sveltejs/kit';
+	import type { SubmitFunction } from '$app/forms';
 	import MArtifactTabs from '$lib/components/mobile/MArtifactTabs.svelte';
 	import MNavBar from '$lib/components/mobile/MNavBar.svelte';
 	import MSearch from '$lib/components/mobile/MSearch.svelte';
@@ -62,7 +62,7 @@
 		</p>
 		<a
 			href={resolve('/mobile/artifacts/marketplace?rescan=1')}
-			data-sveltekit-preload-data="off"
+			data-sveltekit-preload-data="false"
 			class="flex min-h-11 items-center gap-2 px-3 text-sm font-semibold text-m-frost"
 			><RefreshCw size={16} />Rescan</a
 		>
@@ -108,7 +108,7 @@
 							aria-label={`Open installed ${variant.name}`}>In Library</a
 						>
 					{:else}
-						<form method="POST" action="?/install" use:enhance={submit} class="shrink-0">
+						<form method="POST" action="?/install" {@attach enhance(submit)} class="shrink-0">
 							<input type="hidden" name="project" value={variant.id} />
 							<button
 								disabled={Boolean(busy)}
@@ -144,7 +144,7 @@
 		<form
 			method="POST"
 			action={`?/approve&review=${review.id}`}
-			use:enhance={submit}
+			{@attach enhance(submit)}
 			class="space-y-4"
 		>
 			<input name="id" type="hidden" value={review.id} />
@@ -217,7 +217,7 @@
 			<p class="mt-2 text-m-dim">Check the source connection or try rescanning.</p>
 			<a
 				href={resolve('/mobile/artifacts/marketplace?rescan=1')}
-				data-sveltekit-preload-data="off"
+				data-sveltekit-preload-data="false"
 				class="mt-3 grid min-h-11 place-items-center font-semibold text-m-frost">Rescan</a
 			>
 		{:else}

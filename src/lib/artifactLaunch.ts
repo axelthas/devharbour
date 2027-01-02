@@ -17,8 +17,13 @@ export function artifactLaunchPath(
 	id: string,
 	launch: ArtifactLaunch = { kind: 'release' }
 ): `/artifact-app/${string}/` | `/artifact-app/${string}/?${string}` {
-	const path = `/artifact-app/${id}/` as const;
+	const query = artifactLaunchQuery(launch);
+	return query ? `/artifact-app/${id}/?${query}` : `/artifact-app/${id}/`;
+}
+
+/** Serialize the selected runner for both server redirects and client links. */
+export function artifactLaunchQuery(launch: ArtifactLaunch): string {
 	return launch.kind === 'release'
-		? path
-		: `${path}?${new URLSearchParams({ kind: launch.kind, ref: launch.ref })}`;
+		? ''
+		: new URLSearchParams({ kind: launch.kind, ref: launch.ref }).toString();
 }

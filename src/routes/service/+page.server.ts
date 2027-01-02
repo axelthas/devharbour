@@ -11,7 +11,8 @@ export const load: PageServerLoad = async ({ url }) => {
 		result.viewer.kind === 'proxy' &&
 		result.viewer.containerId
 	) {
-		redirect(303, result.viewer.target);
+		const target = result.viewer.target;
+		redirect(303, target, { external: [new URL(target, url).origin] });
 	}
 	return result;
 };

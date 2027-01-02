@@ -220,7 +220,7 @@
 	/** The route of a session: its container, or the workspace editor. */
 	function editorHref(session: EditorSession) {
 		return session.kind === 'workspace'
-			? resolve('/apps/devharbour/editor')
+			? resolve('/(desktop)/apps/devharbour/editor')
 			: resolve('/(desktop)/containers/[id]/[app]', {
 					id: session.containerId.slice(0, 12),
 					app: 'editor'
@@ -229,13 +229,13 @@
 
 	/** Leave the editor route first, so the route does not start the editor again. */
 	async function stopEditorSession(session: EditorSession) {
-		if (editorSession?.id === session.id) await goto(resolve('/'), { noScroll: true });
+		if (editorSession?.id === session.id) await goto(resolve('/(desktop)'), { reset: false });
 		await editors.stop(session.id);
 	}
 
 	/** Remove the frame and return Home. code-server keeps running until its idle time ends. */
 	async function unloadEditor(session: EditorSession) {
-		await goto(resolve('/'), { noScroll: true });
+		await goto(resolve('/(desktop)'), { reset: false });
 		editors.unload(session.id);
 	}
 	// vscode.dev: one VS Code tunnel per container. vscode.dev opens in a new tab, never in a frame.
@@ -371,7 +371,7 @@
 		resolve('/(desktop)/apps/[serviceRef]/[port]', { serviceRef: ref, port });
 	const appEndpoint = ({ ref, port }: DockService) =>
 		resolve('/api/services/dock/[serviceRef]/[port]', { serviceRef: ref, port });
-	provideDockLaunch((service) => void goto(appHref(service), { noScroll: true }));
+	provideDockLaunch((service) => void goto(appHref(service), { reset: false }));
 
 	$effect(() => {
 		const service = selected;
@@ -391,7 +391,7 @@
 	/** Return Home after closing the selected service. */
 	function closeService(service: DockService) {
 		dock.close(service.ref);
-		void goto(resolve('/'), { noScroll: true });
+		void goto(resolve('/(desktop)'), { reset: false });
 	}
 
 	function externalHref(url: string) {
@@ -468,7 +468,7 @@
 			terminalContainer?.id === container.id ||
 			(selectedContainer && selectedContainer.id === container.id)
 		)
-			await goto(resolve('/'));
+			await goto(resolve('/(desktop)'));
 		await refreshContainersAndNetworks();
 	}
 
@@ -527,7 +527,7 @@
 	);
 
 	// Running artifacts: each web app runner has a dock row and a frame in the main area.
-	const artifactsHref = resolve('/apps/devharbour/artifacts');
+	const artifactsHref = resolve('/(desktop)/apps/devharbour/artifacts');
 	const artifactReads = latestRequest();
 	let runningArtifacts = $state<RunningArtifact[]>([]);
 	let runningArtifactsLoaded = $state(false);
@@ -681,8 +681,8 @@
 			await refreshRunningArtifacts();
 			if (!stageRoute || page.params.id !== id || stageRunner) return;
 			const artifact = runningArtifacts.find((entry) => entry.id === id);
-			await goto(artifact ? stageHref(artifact, artifact.runners[0]) : resolve('/'), {
-				noScroll: true
+			await goto(artifact ? stageHref(artifact, artifact.runners[0]) : resolve('/(desktop)'), {
+				reset: false
 			});
 		};
 	};
@@ -959,7 +959,7 @@
 	/** Select a session without disconnecting the other terminal viewers. */
 	function openTerminalWith(id: string) {
 		activeTerminalId = id;
-		if (!localTerminalRoute) void goto(resolve('/apps/devharbour/terminal'));
+		if (!localTerminalRoute) void goto(resolve('/(desktop)/apps/devharbour/terminal'));
 	}
 
 	$effect(() => {
@@ -1286,7 +1286,7 @@
 						>{/if}
 				</button>
 				<a
-					href={resolve('/')}
+					href={resolve('/(desktop)')}
 					class="dock-control"
 					aria-label="Home"
 					aria-current={!inApp ? 'page' : undefined}
@@ -1295,7 +1295,7 @@
 					><House size={19} />{#if dockExpanded}<span>Home</span>{/if}</a
 				>
 				<a
-					href={resolve('/apps/devharbour/agent')}
+					href={resolve('/(desktop)/apps/devharbour/agent')}
 					class="dock-control"
 					aria-current={agentRoute ? 'page' : undefined}
 					title="Brimi"
@@ -1305,7 +1305,7 @@
 				>
 				<!-- Built-in apps stay at the top; only container groups scroll. -->
 				<a
-					href={resolve('/apps/devharbour/terminal')}
+					href={resolve('/(desktop)/apps/devharbour/terminal')}
 					class="dock-control"
 					aria-current={localTerminalRoute ? 'page' : undefined}
 					title="Terminal in the DevHarbour container"
@@ -1313,7 +1313,7 @@
 					><Terminal size={19} />{#if dockExpanded}<span>Terminal</span>{/if}</a
 				>
 				<a
-					href={resolve('/apps/devharbour/editor')}
+					href={resolve('/(desktop)/apps/devharbour/editor')}
 					class="dock-control"
 					aria-current={workspaceEditorRoute ? 'page' : undefined}
 					title="Editor for the local workspaces"
@@ -1322,7 +1322,7 @@
 					><Files size={19} />{#if dockExpanded}<span>Editor</span>{/if}</a
 				>
 				<a
-					href={resolve('/apps/devharbour/artifacts')}
+					href={resolve('/(desktop)/apps/devharbour/artifacts')}
 					class="dock-control"
 					aria-current={artifactsRoute ? 'page' : undefined}
 					title="Artifacts"
@@ -1335,7 +1335,7 @@
 						>{/if}</a
 				>
 				<a
-					href={resolve('/apps/devharbour/activity')}
+					href={resolve('/(desktop)/apps/devharbour/activity')}
 					class="dock-control"
 					aria-current={activityRoute ? 'page' : undefined}
 					title="Activity"
@@ -1872,7 +1872,7 @@
 							onclick={() => (maximized = true)}><Maximize2 size={18} /></button
 						>
 						<a
-							href={resolve('/apps/devharbour/settings')}
+							href={resolve('/(desktop)/apps/devharbour/settings')}
 							class="dock-action {settingsRoute ? 'bg-[#d8dee9] dark:bg-[#434c5e]' : ''}"
 							aria-current={settingsRoute ? 'page' : undefined}
 							aria-label="Settings"
@@ -2190,7 +2190,8 @@
 													>{/if}
 												{#if newTab}<p class="text-sm opacity-80">
 														Use Open in new tab in the toolbar.
-													</p>{:else}<a class="underline" href={resolve('/')}>Return Home</a
+													</p>{:else}<a class="underline" href={resolve('/(desktop)')}
+														>Return Home</a
 													>{/if}{/if}
 										</div>
 									</div>
@@ -2244,10 +2245,10 @@
 						sessions={editors.status.sessions}
 						version={editors.status.version}
 						loaded={editors.frames.map((frame) => frame.session)}
-						onShow={(session) => void goto(editorHref(session), { noScroll: true })}
+						onShow={(session) => void goto(editorHref(session), { reset: false })}
 						onStop={(session) => void stopEditorSession(session)}
 						tunnels={vscodeDev.status.tunnels}
-						onShowTunnel={(tunnel) => void goto(tunnelHref(tunnel), { noScroll: true })}
+						onShowTunnel={(tunnel) => void goto(tunnelHref(tunnel), { reset: false })}
 						onStopTunnel={(tunnel) => void vscodeDev.stop(tunnel.containerId.slice(0, 12))}
 					/>
 				{/if}

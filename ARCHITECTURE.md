@@ -25,7 +25,7 @@ MCP server identifier remain compatible.
 ├── plugins/
 ├── package.json
 ├── playwright.config.ts
-├── svelte.config.js
+├── svelte-options.js
 ├── vite.config.ts
 ├── src/
 │   ├── server.ts

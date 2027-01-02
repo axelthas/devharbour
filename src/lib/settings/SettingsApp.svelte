@@ -361,7 +361,7 @@
 						aria-label="Reload Settings"><RefreshCw size={17} /></button
 					><button type="button" onclick={theme} aria-label="Toggle theme"
 						>{#if dark}<Sun size={17} />{:else}<Moon size={17} />{/if}</button
-					><a href={resolve('/')}><ArrowLeft size={16} /> Containers</a>
+					><a href={resolve('/(desktop)')}><ArrowLeft size={16} /> Containers</a>
 				</div>
 			</div>
 		</header>{/if}
